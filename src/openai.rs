@@ -286,14 +286,29 @@ pub fn compact_chunks(
 /// Runs `/compact` for `id` (ADR 0021): one request per chunk, each carrying the summary so
 /// far, with a hard output budget of a quarter of the window. A summary cut off or empty
 /// fails the whole compaction. Nothing goes to the chat or the history: the result is
-/// returned, and errors are its `Err`.
+/// returned, and errors are its `Err`; with it, the tokens every request used.
 pub async fn compact(
     id: String,
-    mut chat: Chat,
+    chat: Chat,
     exchanges: Vec<(String, String)>,
     previous: Option<String>,
     tx: mpsc::Sender<Event>,
     cancel: CancellationToken,
+) -> (Result<String, String>, (u64, u64)) {
+    let usage = std::sync::Mutex::new((0, 0));
+    let result = summarize(&id, chat, exchanges, previous, &tx, &cancel, &usage).await;
+    let used = *usage.lock().expect("usage");
+    (result, used)
+}
+
+async fn summarize(
+    id: &str,
+    mut chat: Chat,
+    exchanges: Vec<(String, String)>,
+    previous: Option<String>,
+    tx: &mpsc::Sender<Event>,
+    cancel: &CancellationToken,
+    usage: &std::sync::Mutex<(u64, u64)>,
 ) -> Result<String, String> {
     let errors = std::sync::Mutex::new(Vec::<String>::new());
     let text = std::sync::Mutex::new(String::new());
@@ -301,6 +316,11 @@ pub async fn compact(
         match event {
             PEvent::TextDelta(delta) => text.lock().expect("text").push_str(&delta),
             PEvent::Error(why) => errors.lock().expect("errors").push(why),
+            PEvent::Usage { input, output, .. } => {
+                let mut used = usage.lock().expect("usage");
+                used.0 += input;
+                used.1 += output;
+            }
             _ => {}
         }
         std::future::ready(())
@@ -309,17 +329,15 @@ pub async fn compact(
         Outcome::Interrupted => "cancelled".to_string(),
         _ => errors.lock().expect("errors").join("; "),
     };
-    let (client, key) = connect(&chat, &tx, &cancel, &collect)
-        .await
-        .map_err(failed)?;
+    let (client, key) = connect(&chat, tx, cancel, &collect).await.map_err(failed)?;
     let window = chat.context_window;
     chat.max_output = window / 4;
-    chat.system = compact_system(&id);
+    chat.system = compact_system(id);
     chat.summary = None;
     chat.history = Arc::default();
     let carried = previous.as_deref().map_or(0, estimate).max(chat.max_output);
     let mut summary = previous;
-    for chunk in compact_chunks(&id, window, carried, &exchanges)? {
+    for chunk in compact_chunks(id, window, carried, &exchanges)? {
         chat.prompt = match &summary {
             Some(earlier) => {
                 format!("Earlier summary:\n{earlier}\n\nThe conversation since:\n{chunk}")
@@ -950,7 +968,7 @@ mod tests {
         let sent = server
             .await
             .map(|got| got.into_iter().map(|g| g.0).collect());
-        (result, sent.unwrap_or_default())
+        (result.0, sent.unwrap_or_default())
     }
 
     #[tokio::test]
@@ -970,7 +988,12 @@ mod tests {
             CancellationToken::new(),
         )
         .await;
-        assert_eq!(result.as_deref(), Ok("S2"));
+        assert_eq!(result.0.as_deref(), Ok("S2"));
+        assert!(
+            result.1.0 > 0 && result.1.1 > 0,
+            "both chunks counted: {:?}",
+            result.1
+        );
         let sent = server.await.unwrap();
         assert_eq!(sent.len(), 2, "two chunks");
         let prompt = |n: usize| {
