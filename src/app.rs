@@ -77,9 +77,15 @@ pub enum Event {
     /// thread and seq of the last event it covers, as the loop resolved them.
     Compacted {
         id: String,
+        key: u64,
         upto: (String, u64),
         result: Result<String, String>,
+        /// Tokens in and out over every chunk's request, failed ones included.
+        usage: (u64, u64),
     },
+    /// The checkpoint recorded with this `Link` key is on disk (ADR 0021): only now does it
+    /// take effect.
+    CheckpointSaved(u64),
     /// `/worktrees` finished: the loop frees the mirrors it reserved, then shows the report.
     WorktreesDone {
         ids: Vec<String>,
@@ -199,6 +205,8 @@ pub enum Effect {
     /// chunks, on top of `previous`; answered by `Event::Compacted`.
     Compact {
         id: String,
+        /// This run's key: its cancel token and its result carry it.
+        key: u64,
         base_url: String,
         model: String,
         key_ref: Option<String>,
@@ -449,11 +457,29 @@ struct Compaction {
     at: Vec<At>,
     /// The latest checkpoint: its summary and the seq it covers up to.
     checkpoint: Option<(String, u64)>,
-    /// A compaction under way: the identity it was started for and how many exchanges
-    /// of `history` it covers.
-    running: Option<(String, usize)>,
+    /// A compaction under way: its key (results of older runs are dropped), the identity
+    /// it was started for and how many exchanges of `history` it covers.
+    running: Option<(u64, String, usize)>,
+    /// A finished summary whose checkpoint is being written: it takes effect only when the
+    /// loop says it is on disk (`CheckpointSaved` with this key).
+    saving: Option<Saving>,
     /// `/compact` was suggested in this thread already.
     suggested: bool,
+}
+
+/// A checkpoint on its way to disk (ADR 0021).
+#[derive(Debug)]
+struct Saving {
+    key: u64,
+    summary: String,
+    seq: u64,
+    covered: usize,
+    line: String,
+}
+
+/// The cancel token of a `/compact` run in the loop's turn map, beside the model's own turn.
+pub fn compact_key(id: &str, key: u64) -> String {
+    format!("{id}/compact/{key}")
 }
 
 /// Runtime state of one participant; survives registry reloads for as long as it runs.
@@ -511,9 +537,12 @@ impl Seat {
     }
 
     /// A fresh start for a free model's memory: no history, no checkpoint (ADR 0005, 0021).
-    fn forget(&mut self) {
+    /// A compaction still running is cancelled: its result would belong to nothing.
+    fn forget(&mut self) -> Option<Effect> {
         self.history = Default::default();
+        let running = self.compaction.running.take();
         self.compaction = Compaction::default();
+        running.map(|(key, ..)| Effect::CancelTurn(compact_key(&self.id, key)))
     }
 }
 
@@ -839,7 +868,14 @@ impl App {
                 );
                 self.test_model(&id)
             }
-            Event::Compacted { id, upto, result } => self.compacted(&id, upto, result),
+            Event::Compacted {
+                id,
+                key,
+                upto,
+                result,
+                usage,
+            } => self.compacted(&id, key, upto, result, usage),
+            Event::CheckpointSaved(key) => self.checkpoint_saved(key),
             Event::Report(text) | Event::WorktreesDone { report: text, .. } => {
                 self.push("roundtable", text, LineKind::Info);
                 vec![]
@@ -1487,9 +1523,10 @@ impl App {
         self.handoff = None;
         self.scroll = 0;
         self.grants.clear();
+        let mut cancels = vec![];
         for seat in &mut self.seats {
             seat.session = None;
-            seat.forget();
+            cancels.extend(seat.forget());
             seat.queue.clear();
             seat.thread_tokens = (0, 0);
         }
@@ -1629,7 +1666,7 @@ impl App {
         };
         self.read_only = elsewhere;
         self.push("roundtable", note, LineKind::Info);
-        vec![]
+        cancels
     }
 
     fn usage_error(&mut self, usage: &str) -> Vec<Effect> {
@@ -1658,14 +1695,15 @@ impl App {
         self.read_only = None;
         self.handoff = None;
         self.grants.clear();
+        let mut effects = vec![Effect::NewThread];
         for seat in &mut self.seats {
             seat.session = None;
-            seat.forget();
+            effects.extend(seat.forget());
             seat.queue.clear();
             seat.thread_tokens = (0, 0);
         }
         self.push("roundtable", "new thread".into(), LineKind::Info);
-        vec![Effect::NewThread]
+        effects
     }
 
     fn status_text(&self) -> String {
@@ -2202,7 +2240,9 @@ impl App {
             }
             let covered = seat.history.len();
             let upto = *seat.compaction.at.last().expect("parallel to history");
-            seat.compaction.running = Some((p.identity.clone(), covered));
+            let key = self.next_key();
+            let seat = self.seat_mut(&p.id).expect("seat");
+            seat.compaction.running = Some((key, p.identity.clone(), covered));
             let previous = seat.compaction.checkpoint.as_ref().map(|(s, _)| s.clone());
             let exchanges = seat.history.to_vec();
             self.push(
@@ -2212,6 +2252,7 @@ impl App {
             );
             effects.push(Effect::Compact {
                 id: p.id.clone(),
+                key,
                 base_url: p.base_url.clone().unwrap_or_default(),
                 model: p.model.clone().unwrap_or_default(),
                 key_ref: p.key.clone(),
@@ -2237,18 +2278,33 @@ impl App {
     fn compacted(
         &mut self,
         id: &str,
+        key: u64,
         upto: (String, u64),
         result: Result<String, String>,
+        usage: (u64, u64),
     ) -> Vec<Effect> {
         let current = self.registry.get(id).map(|p| p.identity.clone());
         let Some(seat) = self.seat_mut(id) else {
             return vec![];
         };
-        // Gone: `/clear`, `/resume` or a repoint since; the result belongs to nothing now.
-        let Some((identity, covered)) = seat.compaction.running.take() else {
+        // What the summary cost counts whatever became of it (`/context`, `/usage`).
+        seat.thread_tokens.0 += usage.0;
+        seat.thread_tokens.1 += usage.1;
+        // Only this run's result: `/clear`, `/resume` or a repoint since cancelled it, and
+        // a later run may be under way.
+        let Some((_, identity, covered)) = seat
+            .compaction
+            .running
+            .take_if(|(running, ..)| *running == key)
+        else {
             return vec![];
         };
         if current.as_ref() != Some(&identity) {
+            self.push(
+                "roundtable",
+                format!("{id}: compaction dropped, it now points to a new destination"),
+                LineKind::Info,
+            );
             return vec![];
         }
         let summary = match result {
@@ -2267,7 +2323,7 @@ impl App {
             "{id} compacted {covered} exchanges up to #{seq} (summary ~{} tokens)",
             crate::openai::estimate(&summary)
         );
-        let checkpoint = record(
+        let mut checkpoint = record(
             router(),
             vec![self.party(id)],
             transcript::Kind::Status,
@@ -2280,13 +2336,44 @@ impl App {
                 "summary": summary,
             }),
         )
-        .durable();
-        let seat = self.seat_mut(id).expect("seat");
-        std::sync::Arc::make_mut(&mut seat.history).drain(..covered);
-        seat.compaction.at.drain(..covered);
-        seat.compaction.checkpoint = Some((summary, seq));
-        self.push("roundtable", line, LineKind::Info);
+        .durable()
+        .linked(Link {
+            key,
+            turn: 0,
+            parent: 0,
+        });
+        if let Effect::Record { event, .. } = &mut checkpoint {
+            event.tokens_in = Some(usage.0);
+            event.tokens_out = Some(usage.1);
+        }
+        // Applied by `checkpoint_saved`, once the loop has it on disk.
+        self.seat_mut(id).expect("seat").compaction.saving = Some(Saving {
+            key,
+            summary,
+            seq,
+            covered,
+            line,
+        });
         vec![checkpoint]
+    }
+
+    /// The checkpoint is on disk: from now on the model gets the summary instead of the
+    /// exchanges it covers (ADR 0021).
+    fn checkpoint_saved(&mut self, key: u64) -> Vec<Effect> {
+        let Some(seat) = self.seats.iter_mut().find(|s| {
+            s.compaction
+                .saving
+                .as_ref()
+                .is_some_and(|saving| saving.key == key)
+        }) else {
+            return vec![];
+        };
+        let saving = seat.compaction.saving.take().expect("found");
+        std::sync::Arc::make_mut(&mut seat.history).drain(..saving.covered);
+        seat.compaction.at.drain(..saving.covered);
+        seat.compaction.checkpoint = Some((saving.summary, saving.seq));
+        self.push("roundtable", saving.line, LineKind::Info);
+        vec![]
     }
 
     /// Suggests `/compact <id>` once per thread when fitting would drop more than a
@@ -2304,7 +2391,7 @@ impl App {
         let Some(seat) = self.seat_mut(id) else {
             return;
         };
-        if seat.compaction.suggested {
+        if seat.compaction.suggested || seat.compaction.running.is_some() {
             return;
         }
         let room = window
@@ -2745,7 +2832,7 @@ impl App {
             }
             if identity_changed && let Some(seat) = self.seat_mut(&p.id) {
                 seat.session = None;
-                seat.forget();
+                effects.extend(seat.forget());
             }
         }
         let gone: Vec<String> = self
@@ -2761,7 +2848,7 @@ impl App {
             // Coming back later is a fresh start, whatever it points to then.
             if let Some(seat) = self.seat_mut(&id) {
                 seat.session = None;
-                seat.forget();
+                effects.extend(seat.forget());
             }
         }
         for p in &next.participants {
@@ -3072,7 +3159,8 @@ impl App {
         for seat in &mut self.seats {
             seat.queue.clear();
             seat.held = false;
-            any |= seat.busy;
+            // Esc stops a `/compact` too (ADR 0021): its result then fails, changing nothing.
+            any |= seat.busy || seat.compaction.running.is_some();
         }
         if any {
             vec![Effect::CancelTurns]
@@ -4928,11 +5016,22 @@ mod tests {
         app.update(agent("llama", PEvent::Done(Outcome::Complete)));
     }
 
-    fn compacted(id: &str, seq: u64, result: Result<&str, &str>) -> Event {
+    /// The key of `id`'s running `/compact`, 0 if none.
+    fn run_key(app: &App, id: &str) -> u64 {
+        app.seats
+            .iter()
+            .find(|s| s.id == id)
+            .and_then(|s| s.compaction.running.as_ref())
+            .map_or(0, |r| r.0)
+    }
+
+    fn compacted(key: u64, seq: u64, result: Result<&str, &str>) -> Event {
         Event::Compacted {
-            id: id.into(),
+            id: "llama".into(),
+            key,
             upto: ("T1".into(), seq),
             result: result.map(str::to_string).map_err(str::to_string),
+            usage: (100, 20),
         }
     }
 
@@ -4966,14 +5065,15 @@ mod tests {
         type_line(&mut app, "/compact llama");
         assert_eq!(last_text(&app), "llama: already compacting");
 
-        // The checkpoint is recorded, synced, before it takes effect.
-        let effects = app.update(compacted("llama", 7, Ok("S1")));
+        // The checkpoint is recorded, synced, and takes effect only once it is on disk.
+        let key = run_key(&app, "llama");
+        let effects = app.update(compacted(key, 7, Ok("S1")));
         match &effects[..] {
             [
                 Effect::Record {
                     event,
                     durable: true,
-                    ..
+                    link,
                 },
             ] => {
                 assert_eq!(event.kind, transcript::Kind::Status);
@@ -4981,9 +5081,18 @@ mod tests {
                 assert_eq!(event.payload["for"], "llama");
                 assert_eq!(event.payload["upto"], json!({"thread": "T1", "seq": 7}));
                 assert_eq!(event.payload["summary"], "S1");
+                assert_eq!((event.tokens_in, event.tokens_out), (Some(100), Some(20)));
+                assert_eq!(link.key, key);
             }
             other => panic!("{other:?}"),
         }
+        assert_eq!(
+            replayed(&type_line(&mut app, "@llama early")),
+            None,
+            "not on disk yet: nothing changed"
+        );
+        app.update(agent("llama", PEvent::Done(Outcome::Failed)));
+        app.update(Event::CheckpointSaved(key));
         let effects = type_line(&mut app, "@llama next");
         assert!(chats(&effects)[0].1.is_empty(), "the summary replaces them");
         assert_eq!(
@@ -5002,7 +5111,8 @@ mod tests {
             &effects[..],
             [Effect::Compact { previous: Some(p), exchanges, .. }] if p == "S1" && exchanges.len() == 1
         ));
-        assert!(app.update(compacted("llama", 9, Err("cut off"))).is_empty());
+        let key = run_key(&app, "llama");
+        assert!(app.update(compacted(key, 9, Err("cut off"))).is_empty());
         assert!(last_text(&app).contains("nothing changed: cut off"));
         let effects = type_line(&mut app, "@llama more");
         assert_eq!(chats(&effects)[0].1.len(), 1);
@@ -5015,9 +5125,14 @@ mod tests {
         reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
         exchange(&mut app, "hi", "hello");
         type_line(&mut app, "/compact llama");
+        let run = run_key(&app, "llama");
         let hosted = LLAMA.replace("http://localhost:11434/v1", "https://openrouter.ai/api/v1");
-        reload(&mut app, &format!("{DEFAULT_FILE}{hosted}"));
-        assert!(app.update(compacted("llama", 3, Ok("S"))).is_empty());
+        let effects = reload(&mut app, &format!("{DEFAULT_FILE}{hosted}"));
+        assert!(
+            effects.contains(&Effect::CancelTurn(compact_key("llama", run))),
+            "a repoint stops it"
+        );
+        assert!(app.update(compacted(run, 3, Ok("S"))).is_empty());
         let effects = type_line(&mut app, "@llama hi");
         assert_eq!(
             replayed(&effects),
@@ -5026,11 +5141,27 @@ mod tests {
         );
         app.update(agent("llama", PEvent::Done(Outcome::Complete)));
 
-        // `/clear` drops a compaction under way too.
+        // `/clear` stops a compaction under way, and its late result never lands on a
+        // newer run.
         exchange(&mut app, "a", "b");
         type_line(&mut app, "/compact llama");
-        type_line(&mut app, "/clear");
-        assert!(app.update(compacted("llama", 3, Ok("S"))).is_empty());
+        let old = run_key(&app, "llama");
+        let effects = type_line(&mut app, "/clear");
+        assert!(effects.contains(&Effect::CancelTurn(compact_key("llama", old))));
+        exchange(&mut app, "c", "d");
+        type_line(&mut app, "/compact llama");
+        let new = run_key(&app, "llama");
+        assert!(app.update(compacted(old, 3, Ok("old thread"))).is_empty());
+        assert_eq!(run_key(&app, "llama"), new, "the newer run still waits");
+        assert!(!app.update(compacted(new, 4, Ok("S"))).is_empty());
+
+        // Esc stops a compaction even when no reply is running.
+        exchange(&mut app, "e", "f");
+        type_line(&mut app, "/compact llama");
+        assert_eq!(
+            app.update(key(KeyCode::Esc, KeyModifiers::NONE)),
+            [Effect::CancelTurns]
+        );
     }
 
     #[test]

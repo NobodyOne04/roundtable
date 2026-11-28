@@ -25,7 +25,9 @@ use tracing_subscriber::EnvFilter;
 use notify_debouncer_mini::notify::RecursiveMode;
 use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, new_debouncer};
 use roundtable::agent::{self, AskBridge, Outcome, PEvent, Turn};
-use roundtable::app::{App, At, Checks, EditLock, Effect, Event, FileEdit, Link, TestTarget, WIDE};
+use roundtable::app::{
+    App, At, Checks, EditLock, Effect, Event, FileEdit, Link, TestTarget, WIDE, compact_key,
+};
 use roundtable::mcp::{self, AskAnswer};
 use roundtable::openai;
 use roundtable::registry::{self, Adapter, Registry};
@@ -850,11 +852,6 @@ impl Runtime {
     }
 }
 
-/// A `/compact`'s cancel token in `Runtime::turns`: beside the model's own turn, never it.
-fn compact_key(id: &str) -> String {
-    format!("{id}/compact")
-}
-
 async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Result<()> {
     let (tx, mut rx) = mpsc::channel(CHANNEL_CAPACITY);
     // Events the loop raises itself: handled before the channel, never dropped (a full
@@ -957,15 +954,27 @@ async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Re
                 None => continue,
             },
             // A summary is participant output too: cleaned before the app sees it.
-            Event::Compacted { id, upto, result } => {
-                rt.turns.remove(&compact_key(&id));
+            Event::Compacted {
+                id,
+                key,
+                upto,
+                result,
+                usage,
+            } => {
+                rt.turns.remove(&compact_key(&id, key));
                 let clean = |text: String| {
                     let mut value = serde_json::Value::String(text);
                     transcript::redact(&mut value, &rt.secrets);
                     value.as_str().unwrap_or_default().to_string()
                 };
                 let result = result.map(clean).map_err(clean);
-                Event::Compacted { id, upto, result }
+                Event::Compacted {
+                    id,
+                    key,
+                    upto,
+                    result,
+                    usage,
+                }
             }
             other => other,
         };
@@ -1243,6 +1252,7 @@ async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Re
                 }
                 Effect::Compact {
                     id,
+                    key,
                     base_url,
                     model,
                     key_ref,
@@ -1262,13 +1272,15 @@ async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Re
                     let (Some(thread), Some(seq)) = (thread, seq) else {
                         local.push_back(Event::Compacted {
                             id,
+                            key,
                             upto: (String::new(), 0),
                             result: Err("its history is not in this thread's transcript".into()),
+                            usage: (0, 0),
                         });
                         continue;
                     };
                     let token = CancellationToken::new();
-                    rt.turns.insert(compact_key(&id), token.clone());
+                    rt.turns.insert(compact_key(&id, key), token.clone());
                     let chat = openai::Chat {
                         base_url,
                         model,
@@ -1284,7 +1296,7 @@ async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Re
                     };
                     let tx = tx.clone();
                     tokio::spawn(async move {
-                        let result = openai::compact(
+                        let (result, usage) = openai::compact(
                             id.clone(),
                             chat,
                             exchanges,
@@ -1294,7 +1306,15 @@ async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Re
                         )
                         .await;
                         let upto = (thread, seq);
-                        let _ = tx.send(Event::Compacted { id, upto, result }).await;
+                        let _ = tx
+                            .send(Event::Compacted {
+                                id,
+                                key,
+                                upto,
+                                result,
+                                usage,
+                            })
+                            .await;
                     });
                 }
                 Effect::CancelTurn(id) => {
@@ -1481,8 +1501,13 @@ async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Re
                         && event.payload["writable"] == true
                         && rt.writers.contains_key(&event.from.id))
                     .then(|| event.from.id.clone());
+                    // A `/compact` checkpoint takes effect only once it is on disk (ADR 0021).
+                    let checkpoint = (event.payload["subkind"] == "compact").then_some(link.key);
                     match rt.record(event, durable, link) {
                         Ok(()) => {
+                            if let Some(key) = checkpoint {
+                                local.push_back(Event::CheckpointSaved(key));
+                            }
                             if let Some(id) = reply_of
                                 && let Err(err) = rt.end_writer(&id)
                             {
