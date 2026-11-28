@@ -664,6 +664,12 @@ pub async fn list_models(
     let response = request.send().await.map_err(|e| without_url(&e))?;
     let status = response.status();
     let mut text = bounded_body(response, MAX_MODEL_LIST).await;
+    if text.len() >= MAX_MODEL_LIST {
+        return Err(format!(
+            "the model list is over {} MiB",
+            MAX_MODEL_LIST / 1024 / 1024
+        ));
+    }
     if let Some(key) = &key {
         text = text.replace(key.as_str(), "[redacted]");
     }
@@ -687,7 +693,8 @@ fn parse_models(text: &str) -> Result<Vec<(String, Option<u64>)>, String> {
             let name = m["id"].as_str()?.to_string();
             let window = ["context_length", "context_window"]
                 .iter()
-                .find_map(|k| m[k].as_u64());
+                .find_map(|k| m[k].as_u64())
+                .filter(|w| *w > 0);
             Some((name, window))
         })
         .collect();
@@ -830,8 +837,7 @@ mod tests {
 
     #[test]
     fn model_lists_come_with_a_window_when_the_provider_says() {
-        let text =
-            r#"{"data": [{"id": "b/x", "context_length": 32768}, {"id": "a:8b"}, {"no": 1}]}"#;
+        let text = r#"{"data": [{"id": "b/x", "context_length": 32768}, {"id": "a:8b", "context_length": 0}, {"no": 1}]}"#;
         assert_eq!(
             parse_models(text).unwrap(),
             [("a:8b".to_string(), None), ("b/x".to_string(), Some(32768))]

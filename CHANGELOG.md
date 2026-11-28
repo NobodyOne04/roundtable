@@ -28,6 +28,7 @@
 - Proposed ADR 0010 (JSONL files as the transcript) and 0011 (hot in-memory model registry)
 
 ### Fixed
+- `/model add` (ADR 0022): Esc closes the wizard without cancelling running replies; a pasted key after `env:`/`keyring:` and unsafe keyring names are refused; reserved ids are asked again instead of failing at the write; only shown numbers pick a model; a provider's window of 0 is ignored; an over-size model list says so
 - `/compact` (ADR 0021): a compaction from before `/clear`, `/resume` or a repoint is cancelled and its late result never lands on a newer one; Esc stops it; its tokens count in `/context` and the transcript; the checkpoint takes effect only once it is on disk; no hint to compact while one runs
 - Approvals (ADR 0018): a second `Ctrl-A` no longer counts as `a` (a thread-wide grant); `[a]` is offered only for a rule roundtable can match; a request roundtable can't read is denied at once instead of leaving Claude waiting; a repointed model is told its request expired, not that the owner denied it
 - After Codex's review: `/log` files live in a temp folder of their own per data folder, and only that folder is cleaned at start (before, any `roundtable-*.md` in the temp dir was deleted); Ctrl-C meant for the editor no longer kills roundtable; `/log` works on a thread resumed from another checkout

@@ -61,7 +61,7 @@ budget_tokens = 50000
 allow = { claude = ["codex"], codex = [] }
 "#;
 
-const RESERVED: [&str; 4] = ["all", "user", "router", "you"];
+pub const RESERVED: [&str; 4] = ["all", "user", "router", "you"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]

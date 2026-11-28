@@ -573,6 +573,9 @@ enum Stage {
     Dispatch,
 }
 
+/// How many of a `/models` list `/model add` shows; the rest are picked by name.
+const SHOWN_MODELS: usize = 40;
+
 /// `/model add` presets (ADR 0022): name, base URL, whether it takes a key.
 const PROVIDERS: [(&str, &str, bool); 3] = [
     ("ollama", "http://localhost:11434/v1", false),
@@ -982,6 +985,16 @@ impl App {
             }
             KeyCode::Enter => self.submit(),
             // To Normal mode; running replies are cancelled as `Esc` always did.
+            // With `/model add` open, Esc only closes it: replies keep running.
+            KeyCode::Esc if self.adding.is_some() => {
+                self.adding = None;
+                self.push(
+                    "roundtable",
+                    "model add cancelled, nothing written".into(),
+                    LineKind::Info,
+                );
+                vec![]
+            }
             KeyCode::Esc => {
                 // Leaving an untouched command line abandons it: the draft comes back.
                 if self.input == "/"
@@ -1997,20 +2010,25 @@ impl App {
             }
             AddStep::Model if a.models.is_empty() => "model name?".into(),
             AddStep::Model => {
-                const SHOWN: usize = 40;
                 let mut rows: Vec<String> = a
                     .models
                     .iter()
-                    .take(SHOWN)
+                    .take(SHOWN_MODELS)
                     .enumerate()
                     .map(|(n, (name, _))| format!("{}. {name}", n + 1))
                     .collect();
-                if a.models.len() > SHOWN {
-                    rows.push(format!("…{} more: type the name", a.models.len() - SHOWN));
+                if a.models.len() > SHOWN_MODELS {
+                    rows.push(format!(
+                        "…{} more: type the name",
+                        a.models.len() - SHOWN_MODELS
+                    ));
                 }
                 format!("model? a number or a name\n{}", rows.join("\n"))
             }
-            AddStep::Id => format!("id? Enter for `{}`", suggest_id(&a.model)),
+            AddStep::Id => match suggest_id(&a.model) {
+                id if id.is_empty() => "id? (lowercase letters, digits and -)".into(),
+                id => format!("id? Enter for `{id}`"),
+            },
             AddStep::Window => "context window in tokens? Enter for 8192".into(),
         };
         self.push("roundtable", question, LineKind::Info);
@@ -2060,7 +2078,31 @@ impl App {
                 _ => return retry(self, "y or n".into()),
             },
             AddStep::Key => {
-                if let Some(name) = answer.strip_prefix("keyring:").filter(|n| !n.is_empty()) {
+                // Names only: a pasted key after the prefix would land in models.toml, and
+                // the keyring name goes into a command the owner copies to a shell.
+                let env_name = |n: &str| {
+                    n.chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                };
+                let keyring_name = |n: &str| {
+                    !n.is_empty()
+                        && n.len() <= 64
+                        && n.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                };
+                if answer.strip_prefix("env:").is_some_and(|n| !env_name(n))
+                    || answer
+                        .strip_prefix("keyring:")
+                        .is_some_and(|n| !keyring_name(n))
+                {
+                    return retry(
+                        self,
+                        "a name, not the key: env:VAR (letters, digits, _) or keyring:<name> (letters, digits, . _ -)".into(),
+                    );
+                }
+                if let Some(name) = answer.strip_prefix("keyring:") {
                     let store = if cfg!(target_os = "macos") {
                         format!("security add-generic-password -s roundtable -a {name} -w")
                     } else {
@@ -2073,7 +2115,7 @@ impl App {
                         format!("store the key outside roundtable, if you haven't: {store}"),
                         LineKind::Info,
                     );
-                } else if answer.strip_prefix("env:").is_none_or(str::is_empty) {
+                } else if !answer.starts_with("env:") {
                     return retry(self, "a reference: env:VAR or keyring:<name>".into());
                 }
                 a.key = Some(answer.to_string());
@@ -2088,14 +2130,21 @@ impl App {
                 return vec![];
             }
             AddStep::Model => {
+                // Only numbers that were shown: the rest of a long list is picked by name.
                 let picked = answer
                     .parse::<usize>()
                     .ok()
+                    .filter(|n| *n <= SHOWN_MODELS)
                     .and_then(|n| n.checked_sub(1))
                     .and_then(|n| a.models.get(n))
                     .cloned();
                 let (name, window) = match picked {
                     Some(entry) => entry,
+                    // A number that names no shown entry is a mistake, not a model name.
+                    None if answer.parse::<usize>().is_ok() => {
+                        let shown = a.models.len().min(SHOWN_MODELS);
+                        return retry(self, format!("pick 1-{shown}, or type a model name"));
+                    }
                     None if !answer.is_empty() && !answer.contains(char::is_whitespace) => {
                         let window = a.models.iter().find(|(n, _)| n == answer).and_then(|e| e.1);
                         (answer.to_string(), window)
@@ -2113,6 +2162,9 @@ impl App {
                 };
                 if self.registry.get(&id).is_some() {
                     return retry(self, format!("`{id}` exists already"));
+                }
+                if crate::registry::RESERVED.contains(&id.as_str()) {
+                    return retry(self, format!("`{id}` is reserved"));
                 }
                 if id.is_empty()
                     || !id
@@ -4992,6 +5044,48 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Effect::StartTurn { .. }))
         );
+    }
+
+    #[test]
+    fn model_add_refuses_keys_reserved_ids_and_hidden_numbers() {
+        let mut app = App::default();
+        reload(&mut app, DEFAULT_FILE);
+        // Esc closes the wizard and nothing else: a running reply goes on.
+        type_line(&mut app, "@claude go");
+        type_line(&mut app, "/model add");
+        assert!(app.update(key(KeyCode::Esc, KeyModifiers::NONE)).is_empty());
+        assert!(app.seats.iter().any(|s| s.id == "claude" && s.busy));
+
+        type_line(&mut app, "/model add");
+        type_line(&mut app, "openrouter");
+        for pasted in [
+            "env:sk-or-v1-abc123",
+            "keyring:my key",
+            "keyring:$(rm x)",
+            "env:",
+        ] {
+            type_line(&mut app, pasted);
+            assert!(last_text(&app).starts_with("key reference?"), "{pasted}");
+        }
+        let effects = type_line(&mut app, "env:OPENROUTER_KEY");
+        let many: Vec<(String, Option<u64>)> =
+            (0..50).map(|n| (format!("m{n:02}"), Some(0))).collect();
+        let wizard = effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::ListModels { wizard, .. } => Some(*wizard),
+                _ => None,
+            })
+            .unwrap();
+        app.update(Event::ModelList {
+            wizard,
+            result: Ok(many),
+        });
+        type_line(&mut app, "45");
+        assert!(last_text(&app).starts_with("model?"), "45 was never shown");
+        type_line(&mut app, "m45");
+        type_line(&mut app, "all");
+        assert!(app.lines.iter().any(|l| l.text == "`all` is reserved"));
     }
 
     #[test]
