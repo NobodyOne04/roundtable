@@ -28,6 +28,7 @@
 - Proposed ADR 0010 (JSONL files as the transcript) and 0011 (hot in-memory model registry)
 
 ### Fixed
+- Approvals (ADR 0018): a second `Ctrl-A` no longer counts as `a` (a thread-wide grant); `[a]` is offered only for a rule roundtable can match; a request roundtable can't read is denied at once instead of leaving Claude waiting; a repointed model is told its request expired, not that the owner denied it
 - After Codex's review: `/log` files live in a temp folder of their own per data folder, and only that folder is cleaned at start (before, any `roundtable-*.md` in the temp dir was deleted); Ctrl-C meant for the editor no longer kills roundtable; `/log` works on a thread resumed from another checkout
 - After Codex's review: paging (`PgUp`, `Ctrl-U`) moves the view even with a line selected; `h`/`Tab` skip a threads pane the narrow layout hides; the picked thread stays in view; `/` or `:` in Normal mode puts a half-typed message aside instead of sending it with the command; input wraps by grapheme (joined emoji stay whole); a broadcast nobody can answer keeps the prompt and says so
 - After Codex's review: plan limits belong to the destination that reported them (a repointed, disabled or removed model shows none), use Codex's own sample time, read only the end of Codex's session file, keep the last reading when Claude reports no windows, and show `limited until` in the context pane; parsers tested against recorded CLI lines
