@@ -68,6 +68,9 @@ pub enum PEvent {
     /// Claude asks before using a tool (ADR 0018, writer turns only): it waits until the
     /// loop answers `request_id` on its stdin.
     Approval(ApprovalRequest),
+    /// A `can_use_tool` request roundtable can't read (no tool name, say): denied at once
+    /// with this `request_id`, so Claude never waits on an answer that can't come.
+    Unreadable(String),
     /// Always the last event of a turn, sent after the process and its group are gone.
     Done(Outcome),
 }
@@ -332,9 +335,11 @@ fn parse_claude(v: &Value) -> Vec<PEvent> {
         (Some("control_request"), _)
             if str_at(v, &["request", "subtype"]) == Some("can_use_tool") =>
         {
-            approval_request(v)
-                .map(|r| vec![PEvent::Approval(r)])
-                .unwrap_or_default()
+            match (approval_request(v), str_at(v, &["request_id"])) {
+                (Some(r), _) => vec![PEvent::Approval(r)],
+                (None, Some(id)) => vec![PEvent::Unreadable(id.to_string())],
+                (None, None) => vec![],
+            }
         }
         (Some("rate_limit_event"), _) => crate::limits::from_claude(v, now_ms())
             .map(|l| vec![PEvent::Limits(l)])
@@ -1144,6 +1149,9 @@ mod tests {
         };
         assert_eq!(request.tool, "Bash");
         assert_eq!(request.summary, "echo done > b.txt");
+        // Unreadable (no tool name): answered, never left waiting.
+        let odd = r#"{"type":"control_request","request_id":"Q","request":{"subtype":"can_use_tool","input":{}}}"#;
+        assert_eq!(parse(Kind::Claude, odd), [PEvent::Unreadable("Q".into())]);
         // A long command is marked as shortened on the card.
         let long = format!(
             r#"{{"type":"control_request","request_id":"L","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"{}"}}}}}}"#,

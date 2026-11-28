@@ -863,7 +863,14 @@ impl App {
             return vec![];
         }
         // An approval card has the keys (ADR 0018): only these answer, nothing else acts.
+        // Plain keys only: a second Ctrl-A must not count as `a` (a thread-wide grant).
         if self.approving {
+            if key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            {
+                return vec![];
+            }
             return match key.code {
                 KeyCode::Char('y') => self.answer_approval(true, false),
                 KeyCode::Char('a')
@@ -3165,6 +3172,17 @@ impl App {
                 let identity = seat.turn_identity.clone();
                 self.approval_requested(id, identity, request, link)
             }
+            PEvent::Unreadable(request_id) => {
+                let why = "asked for a tool in a form roundtable can't read; denied";
+                self.push(id, why.into(), LineKind::Error);
+                vec![Effect::AnswerApproval {
+                    id: id.into(),
+                    request_id,
+                    allow: false,
+                    input: serde_json::Value::Null,
+                    message: format!("{why} (update roundtable for this Claude version)"),
+                }]
+            }
             PEvent::Limits(mut limits) => {
                 limits.identity = seat.turn_identity.clone();
                 // Never replace a newer reading of the same destination with an older one.
@@ -3507,9 +3525,18 @@ impl App {
         &mut self,
         id: &str,
         identity: Option<String>,
-        request: agent::ApprovalRequest,
+        mut request: agent::ApprovalRequest,
         link: Link,
     ) -> Vec<Effect> {
+        // `[a]` only for a rule roundtable can match, starting with this very request: a
+        // grant that would ask again next time is not offered.
+        if request
+            .rule
+            .as_ref()
+            .is_some_and(|rule| !rule_covers(rule, &request))
+        {
+            request.rule = None;
+        }
         let grant = identity.as_ref().and_then(|ident| {
             self.grants
                 .iter()
@@ -3599,7 +3626,11 @@ impl App {
                 request_id: p.request.request_id.clone(),
                 allow,
                 input: p.request.input.clone(),
-                message: "denied by the owner in roundtable".into(),
+                message: if repointed {
+                    "expired in roundtable: this model was repointed before the answer".into()
+                } else {
+                    "denied by the owner in roundtable".into()
+                },
             },
             self.approval_event(&p.id, &p.request, decision, "you", event_grant, link),
         ];
@@ -6040,6 +6071,47 @@ mod tests {
             app.status_line().ends_with("tokens"),
             "nothing waits any more"
         );
+    }
+
+    #[test]
+    fn only_plain_keys_answer_a_card_and_only_matchable_rules_are_offered() {
+        let mut app = App::default();
+        type_line(&mut app, "write it");
+        let ctrl_a = || key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        app.update(agent(
+            "claude",
+            bash("R1", "cargo test --locked", Some("cargo test:*")),
+        ));
+        app.update(ctrl_a());
+        // A second Ctrl-A is not `a`: no thread-wide grant by a double press.
+        assert!(app.update(ctrl_a()).is_empty());
+        assert!(app.approving, "still waiting for the owner");
+        app.update(key(KeyCode::Char('n'), KeyModifiers::NONE));
+
+        // The recorded case: `echo done *` can never match a command with `>`.
+        app.update(agent(
+            "claude",
+            bash("R2", "echo done > b.txt", Some("echo done *")),
+        ));
+        assert!(!last_text(&app).contains("[a]"), "{}", last_text(&app));
+        app.update(ctrl_a());
+        assert!(
+            app.update(key(KeyCode::Char('a'), KeyModifiers::NONE))
+                .is_empty()
+        );
+        let effects = app.update(key(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert_eq!(answers(&effects), [("R2".to_string(), true)]);
+        assert!(approval_payloads(&effects)[0]["grant"].is_null());
+    }
+
+    #[test]
+    fn an_unreadable_request_is_denied_at_once() {
+        let mut app = App::default();
+        type_line(&mut app, "write it");
+        let effects = app.update(agent("claude", PEvent::Unreadable("R9".into())));
+        assert_eq!(answers(&effects), [("R9".to_string(), false)]);
+        assert!(last_text(&app).contains("can't read; denied"));
+        assert!(!app.approving && app.approvals.is_empty());
     }
 
     #[test]
