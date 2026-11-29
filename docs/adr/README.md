@@ -29,6 +29,8 @@ Implementation order: see the note under the table.
 | [0022](0022-model-add.adr) | `/model add`: add a free model from the chat | Accepted |
 | [0023](0023-acp-adapter.adr) | An ACP adapter for other coding agents | Accepted |
 | [0024](0024-log-command.adr) | `/log`: the whole thread as Markdown in the configured editor (replaces 0013) | Accepted |
+| [0025](0025-console-visual-refresh.adr) | Console visual refresh, in steps (amends 0009) | Rejected |
+| [0026](0026-archminimal-colours.adr) | Archminimal colours on the ANSI palette, rounded borders (amends 0009) | Accepted |
 
 Implementation order follows dependencies, not numbers: 0001, 0002, 0010, 0004, 0011,
 0005, 0007, 0008, 0009; 0012 lands with the writer fixes (0010 and 0011 replace earlier numbers that others depend on).

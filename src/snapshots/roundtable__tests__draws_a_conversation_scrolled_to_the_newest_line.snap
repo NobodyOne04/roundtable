@@ -2,13 +2,13 @@
 source: src/main.rs
 expression: "render(&app, 60, 10)"
 ---
-"┌ roundtable ──────────────────────────────────────────────┐"
+"╭ roundtable ──────────────────────────────────────────────╮"
 "│claude › Two notes:                                       │"
 "│1. a …                                                    │"
-"│  ↳ codex ran [tool ▸] cat CLAUDE.md                      │"
+"│  ⎿ codex ran [tool ▸] cat CLAUDE.md                      │"
 "│codex › Looks fine.                                       │"
-"└──────────────────────────────────────────────────────────┘"
-"┌──────────────────────────────────────────────────────────┐"
+"╰──────────────────────────────────────────────────────────╯"
+"╭──────────────────────────────────────────────────────────╮"
 "│>                                                         │"
-"└ Enter send · Alt-Enter new line · Esc normal mode · /help┘"
+"╰ Enter send · Alt-Enter new line · Esc normal mode · /help╯"
 " -- INSERT -- · talk:on · 0/6 turns · 0/50000 tokens        "

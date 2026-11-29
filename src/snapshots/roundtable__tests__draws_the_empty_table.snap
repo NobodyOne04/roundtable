@@ -2,11 +2,11 @@
 source: src/main.rs
 expression: "render(&App::default(), 60, 8)"
 ---
-"┌ roundtable ──────────────────────────────────────────────┐"
+"╭ roundtable ──────────────────────────────────────────────╮"
 "│Nothing at the table yet. Type to Claude, start with      │"
 "│@codex or @all, or /help.                                 │"
-"└──────────────────────────────────────────────────────────┘"
-"┌──────────────────────────────────────────────────────────┐"
+"╰──────────────────────────────────────────────────────────╯"
+"╭──────────────────────────────────────────────────────────╮"
 "│>                                                         │"
-"└ Enter send · Alt-Enter new line · Esc normal mode · /help┘"
+"╰ Enter send · Alt-Enter new line · Esc normal mode · /help╯"
 " -- INSERT -- · talk:on · 0/6 turns · 0/50000 tokens        "

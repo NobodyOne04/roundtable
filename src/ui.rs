@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -78,7 +78,12 @@ pub fn draw(frame: &mut Frame, app: &App) -> usize {
                 Line::styled(c.clone(), style)
             })
             .collect();
-        let popup = Paragraph::new(items).block(Block::bordered().title(" Tab completes "));
+        let popup = Paragraph::new(items).block(
+            Block::bordered()
+                .border_type(BorderType::Rounded)
+                .border_style(Style::new().fg(Color::DarkGray))
+                .title(" Tab completes "),
+        );
         frame.render_widget(popup, popup_area);
     }
 
@@ -108,9 +113,17 @@ pub fn draw(frame: &mut Frame, app: &App) -> usize {
         "-- NORMAL --"
     };
     let status = Paragraph::new(Line::from(vec![
+        // Insert is a solid accent pill; Normal is accent text (archminimal, ADR 0009 palette).
         Span::styled(
             format!(" {mode} "),
-            Style::new().add_modifier(Modifier::BOLD),
+            if app.focus == Focus::Input {
+                Style::new()
+                    .bg(Color::Cyan)
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+            },
         ),
         Span::styled(
             format!("· {}", app.status_line()),
@@ -170,13 +183,13 @@ fn input_lines(input: &str, width: usize) -> Vec<String> {
     rows
 }
 
-/// The focused pane's border is bold.
+/// Rounded borders; the focused pane's is cyan (the archminimal accent, palette 6), the
+/// others dark grey (palette 8). Colours are ANSI, so the terminal's theme maps them.
 fn focused(block: Block<'static>, focus: bool) -> Block<'static> {
-    if focus {
-        block.border_style(Style::new().add_modifier(Modifier::BOLD))
-    } else {
-        block.border_style(Style::new().add_modifier(Modifier::DIM))
-    }
+    let colour = if focus { Color::Cyan } else { Color::DarkGray };
+    block
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(colour))
 }
 
 fn draw_chat(frame: &mut Frame, app: &App, area: Rect) -> usize {
@@ -377,8 +390,9 @@ fn draw_context(frame: &mut Frame, app: &App, area: Rect) {
         }
     }
     let block = Block::bordered()
+        .border_type(BorderType::Rounded)
         .title(" context ")
-        .border_style(Style::new().add_modifier(Modifier::DIM));
+        .border_style(Style::new().fg(Color::DarkGray));
     frame.render_widget(Paragraph::new(rows).block(block), area);
 }
 
@@ -406,14 +420,16 @@ fn clip(text: &str, width: usize) -> String {
     }
 }
 
-/// Stable colour per speaker, from the 16-colour palette so light and dark themes work.
+/// Stable colour per speaker, from the 16-colour palette (ADR 0009). With archminimal in
+/// Ghostty these are its own colours: claude magenta, codex blue, free models green, you
+/// the plain foreground, roundtable's notes dark grey.
 fn colour(who: &str) -> Color {
     match who.split(' ').next() {
-        Some("claude") => Color::Yellow,
-        Some("codex") => Color::Green,
+        Some("claude") => Color::Magenta,
+        Some("codex") => Color::Blue,
         Some("roundtable") => Color::DarkGray,
-        Some("you") => Color::Cyan,
-        Some(_) => Color::Magenta,
+        Some("you") => Color::Reset,
+        Some(_) => Color::Green,
         None => Color::Reset,
     }
 }
@@ -429,8 +445,8 @@ pub fn chat_lines(line: &ChatLine, selected: bool) -> Vec<Line<'static>> {
     // Tool and handoff lines: one row until expanded (ADR 0009).
     if line.expandable() {
         let (head, marker) = match line.kind {
-            LineKind::Tool => (format!("  ↳ {} ran ", line.who), "tool"),
-            _ => (format!("  ↳ {} ", line.who), "handoff"),
+            LineKind::Tool => (format!("  ⎿ {} ran ", line.who), "tool"),
+            _ => (format!("  ⎿ {} ", line.who), "handoff"),
         };
         let arrow = if line.expanded { "▾" } else { "▸" };
         let mut out = vec![Line::from(vec![
