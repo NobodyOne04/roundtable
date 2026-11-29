@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>roundtable · archminimal colour preview</title>
+<style>
+  /* archminimal palette, from ~/projects/ghostty/config */
+  :root {
+    --bg: #18191d;
+    --fg: #d0d2d0;
+    --bright: #f2f3f2;
+    --accent: #00e5ff;
+    --dim: #4a4c54;
+    --divider: #3a3c44;
+    --muted: #7b7e88;   /* ANSI 8 is #4a4c54 (too dark for body text); this is a lighter mute for readable dim text: review */
+    --red: #ff2a6d;
+    --green: #9ece6a;
+    --yellow: #e0af68;
+    --blue: #5ab0f6;
+    --magenta: #b48ef7;
+    --cyan-soft: #7af2ff;
+    --sel: #00e5ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); }
+  body {
+    font-family: "JetBrains Mono", ui-monospace, Menlo, monospace;
+    font-size: 14px; line-height: 1.5; padding: 32px;
+  }
+  h1 { font-size: 15px; font-weight: 600; color: var(--bright); margin: 0 0 4px; }
+  .lede { color: var(--muted); margin: 0 0 24px; }
+  .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 28px; }
+  .sw { width: 128px; border: 1px solid var(--divider); border-radius: 8px; overflow: hidden; }
+  .sw i { display: block; height: 34px; }
+  .sw span { display: block; padding: 4px 8px; font-size: 12px; color: var(--muted); }
+  .sw b { color: var(--fg); font-weight: 500; }
+
+  /* the screen: three panes, one frame per pane, rounded */
+  .screen {
+    display: grid;
+    grid-template-columns: 200px 1fr 220px;
+    grid-template-rows: 1fr auto auto;
+    gap: 0;
+    height: 560px;
+    border: 1px solid var(--divider);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .pane { padding: 14px 16px; overflow: hidden; }
+  .threads { border-right: 1px solid var(--divider); }
+  .context { border-left: 1px solid var(--divider); }
+  .pane h2 {
+    margin: 0 0 10px; font-size: 11px; font-weight: 600;
+    letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+  }
+  .thread { padding: 4px 8px; border-radius: 6px; color: var(--fg); margin-bottom: 2px; }
+  .thread.on { background: rgba(0,229,255,.12); color: var(--accent); }
+  .thread small { display: block; color: var(--muted); font-size: 11px; }
+
+  .chat { padding: 14px 22px; overflow: hidden; }
+  .turn { margin-bottom: 14px; }
+  .who { font-weight: 600; }
+  .who.you { color: var(--bright); }
+  .who.claude { color: var(--magenta); }
+  .who.codex { color: var(--blue); }
+  .who.free { color: var(--green); }
+  .body { margin: 2px 0 0 0; padding-left: 0; white-space: pre-wrap; color: var(--fg); }
+  .body.dim { color: var(--muted); }
+  .line-meta { color: var(--muted); font-size: 12px; }
+  .handoff {
+    display: inline-block; margin: 6px 0 2px; padding: 1px 8px;
+    border: 1px solid var(--yellow); border-radius: 999px;
+    color: var(--yellow); font-size: 12px;
+  }
+  .tool { color: var(--muted); font-size: 12px; }
+  .tool::before { content: "⎿ "; color: var(--dim); }
+  .code {
+    margin: 6px 0; padding: 8px 10px; border-radius: 8px;
+    background: rgba(255,255,255,.03); border: 1px solid var(--divider);
+    white-space: pre; font-size: 13px;
+  }
+  .add { color: var(--green); }
+  .del { color: var(--red); }
+  .ctx-row { display: flex; justify-content: space-between; margin: 0 0 8px; }
+  .bar { height: 4px; border-radius: 2px; background: var(--divider); margin: 4px 0 12px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); }
+
+  .input {
+    grid-column: 1 / -1; border-top: 1px solid var(--divider);
+    padding: 10px 16px 6px;
+  }
+  .prompt-box {
+    border: 1px solid var(--accent); border-radius: 10px; padding: 8px 12px;
+    color: var(--bright); white-space: pre-wrap;
+  }
+  .prompt-box .caret { color: var(--accent); }
+  .hints { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .hints kbd { color: var(--fg); font-family: inherit; }
+
+  .status {
+    grid-column: 1 / -1; display: flex; align-items: center; gap: 12px;
+    padding: 6px 12px; border-top: 1px solid var(--divider);
+    font-size: 12px; color: var(--muted);
+  }
+  .pill {
+    background: var(--accent); color: #000; font-weight: 700;
+    padding: 1px 10px; border-radius: 999px;
+  }
+  .pill.normal { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+  .warn { color: var(--yellow); }
+  .spacer { flex: 1; }
+  .right { color: var(--fg); }
+
+  .note { margin-top: 28px; color: var(--muted); font-size: 12px; max-width: 760px; }
+  .note b { color: var(--fg); font-weight: 500; }
+  .tag { color: var(--accent); }
+</style>
+</head>
+<body>
+
+<h1>roundtable · colour preview</h1>
+<p class="lede">Layout unchanged (ADR 0009). Only colours, glyphs and weights change. Palette: archminimal, from the Ghostty config. Each element has a label (<span class="tag">#name</span>) so you can point at what to fix.</p>
+
+<div class="swatches">
+  <div class="sw"><i style="background:#18191d"></i><span><b>bg</b> #18191d</span></div>
+  <div class="sw"><i style="background:#d0d2d0"></i><span><b>fg</b> #d0d2d0</span></div>
+  <div class="sw"><i style="background:#f2f3f2"></i><span><b>bright</b> #f2f3f2</span></div>
+  <div class="sw"><i style="background:#00e5ff"></i><span><b>accent</b> #00e5ff</span></div>
+  <div class="sw"><i style="background:#3a3c44"></i><span><b>divider</b> #3a3c44</span></div>
+  <div class="sw"><i style="background:#4a4c54"></i><span><b>dim</b> #4a4c54</span></div>
+  <div class="sw"><i style="background:#7b7e88"></i><span><b>muted</b> #7b7e88 (new)</span></div>
+  <div class="sw"><i style="background:#ff2a6d"></i><span><b>red</b> #ff2a6d</span></div>
+  <div class="sw"><i style="background:#e0af68"></i><span><b>yellow</b> #e0af68</span></div>
+  <div class="sw"><i style="background:#9ece6a"></i><span><b>green</b> #9ece6a</span></div>
+  <div class="sw"><i style="background:#5ab0f6"></i><span><b>blue</b> #5ab0f6</span></div>
+  <div class="sw"><i style="background:#b48ef7"></i><span><b>magenta</b> #b48ef7</span></div>
+</div>
+
+<div class="screen" id="screen">
+  <aside class="pane threads" id="threads">
+    <h2>threads</h2>
+    <div class="thread on">fix the login bug<small>3 turns · 2 min ago</small></div>
+    <div class="thread">review in another repo<small>yesterday</small></div>
+  </aside>
+
+  <main class="chat" id="chat">
+    <div class="turn">
+      <div class="who you" id="marker-you">you</div>
+      <div class="body">fix the login bug, check with codex</div>
+    </div>
+    <div class="turn">
+      <div class="who claude" id="marker-claude">claude <span class="line-meta">· may edit</span></div>
+      <div class="tool">Read src/auth/login.rs</div>
+      <div class="body">I'll look at the token refresh path first.</div>
+      <div class="code"><span class="del">- if token.expired() { return Err(Expired) }</span>
+<span class="add">+ if token.expired() { return refresh(token).await }</span></div>
+    </div>
+    <div class="turn">
+      <span class="handoff" id="handoff">claude → codex · handoff</span>
+      <div class="body dim">is the fix right? the refresh can race with a logout.</div>
+    </div>
+    <div class="turn">
+      <div class="who codex" id="marker-codex">codex</div>
+      <div class="body">Yes, but take the lock before the check. Full reply here, not cut at the pane edge: the wrap, the scroll and the code block all keep their text.</div>
+    </div>
+  </main>
+
+  <aside class="pane context" id="context">
+    <h2>context</h2>
+    <div class="ctx-row"><span class="who claude">claude</span><span class="line-meta">streaming</span></div>
+    <div class="line-meta">? · 41k ↑ 9k ↓</div>
+    <div class="bar"><i style="width:38%"></i></div>
+    <div class="ctx-row"><span class="who codex">codex</span><span class="line-meta">idle</span></div>
+    <div class="line-meta">? · 12k ↑ 3k ↓</div>
+    <div class="ctx-row"><span class="who free">llama</span><span class="line-meta">~38%</span></div>
+    <div class="bar"><i style="width:38%"></i></div>
+  </aside>
+
+  <div class="input" id="input">
+    <div class="prompt-box"><span class="caret">›</span> @codex review this</div>
+    <div class="hints" id="hints"><kbd>Enter</kbd> send · <kbd>Alt-Enter</kbd> new line · <kbd>Esc</kbd> normal mode · <kbd>/help</kbd></div>
+  </div>
+
+  <div class="status" id="status">
+    <span class="pill" id="mode">INSERT</span>
+    <span>talk on · 2/6 turns</span>
+    <span class="spacer"></span>
+    <span class="right">0 / 50000 tokens</span>
+    <span class="warn">· claude plan 82%</span>
+  </div>
+</div>
+
+<p class="note">
+  <b>Review points:</b> #marker-you neutral; #marker-claude / #marker-codex keep a stable colour each (names stay in the text).
+  #handoff a yellow pill. #input rounded in the accent colour, hints muted. #status with the mode as a solid accent pill (INSERT)
+  or outline (NORMAL), #warn in yellow. The muted grey (#7b7e88) is new: archminimal's dim #4a4c54 is too dark to read as body text on #18191d.
+  Tell me which element to change and how.
+</p>
+
+</body>
+</html>

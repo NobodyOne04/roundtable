@@ -1,0 +1,95 @@
+# 0025. Console visual refresh, in steps (amends 0009)
+
+- Status: Rejected
+- Date: 2026-11-30
+
+The screen works, but it reads as a grid of boxes: every pane, the input and the popup
+have full borders, speakers share one weight, and the status line is flat text. ADR 0009
+already asks for "the Claude Code look" (its center pane). This ADR decides how to close
+that gap, in steps, without changing what the screen shows or how keys behave.
+
+## Technical details
+- **Stack**: unchanged. ratatui 0.30 in the binary's `src/ui.rs`; no web or npm frontend
+  ([0001](0001-rust-tokio-ratatui.adr)). The library is untouched.
+- **Palette**: unchanged. Colors stay the 16 ANSI colors of
+  [0009](0009-tui-layout.adr); no hard-coded RGB, so light and dark terminals both work.
+  Styling uses bold, dim, reverse video, underline and glyphs. A brand accent is out of
+  scope; it would need its own ADR and a contrast check on light and dark backgrounds.
+- **Meaning never by color alone**: names, handoff direction, tool labels, expansion state
+  and the literal diff `+`/`-` prefixes stay in the text. Nonempty `NO_COLOR` turns off all
+  foreground and background colors in the screen (step 2, below), keeping labels and
+  modifiers.
+- **Key hints come from the active handler**: each hint lists only keys that the current
+  focus or pending state really handles. Today's Normal hint shows `y copy` for every
+  Normal focus, but `y` is bound only in Chat (`src/app.rs:1140`); in an approval card
+  `y` grants the request (`src/app.rs:917`). Step 1 fixes this: Chat, Threads and approval
+  each get their own hint, taken from the handler. A hint never names what a key cancels
+  unless `App` decides that at the time it is drawn.
+
+### Steps
+
+**Step 1 (this ADR, "small step")**. Within today's sizes and panes:
+- the input's border becomes rounded (`BorderType::Rounded`);
+- the input's hints are corrected per the rule above: Chat, Threads and an approval card
+  each show only the keys they handle (no key-hint text changes elsewhere);
+- the mode label (`-- INSERT --` / `-- NORMAL --`) becomes a reverse-video pill, at the
+  left of the status line, with the same text;
+- nothing else changes: no frames removed, no panes moved, no new state, no new keys.
+
+Verification:
+- `INSTA_UPDATE=always cargo test` for the affected snapshots, reviewed by diff;
+- an explicit matrix: the wide snapshot at 130 columns, the narrow one at 80, and the
+  popup and scrolled ones at 60; each checked for rounded corners and for hint text
+  clipping;
+- buffer assertions (not snapshots): the pill's reverse modifier in both modes, and one
+  hint assertion per focus (Chat, Threads, approval);
+- one manual check in a light and a dark terminal theme.
+
+**Step 2 (a later ADR)**. Frameless chat transcript: a colored speaker marker per
+participant, indented bodies, tool and handoff lines dim with a `⎿` connector, panes
+divided by a thin rule instead of borders, right-aligned counters in the status line.
+Needs its own ADR because it changes the chat geometry. The content rectangle is the
+single measure for rendering, wrapping, paging and selection; today `draw_chat` derives
+its sizes by subtracting the border (`src/ui.rs:183`), so that changes with the border.
+Test the scroll count and the selected entry across the 99/100-column transition. Chat
+and Threads get distinct focus marks, since both say NORMAL while `Enter` does different
+things in each.
+
+Markers: the user keeps a neutral marker, as [0009](0009-tui-layout.adr) asks.
+Participants keep a stable color each, and the name in text tells apart participants
+that share a color (today every custom participant is magenta, `src/ui.rs:410`).
+
+`NO_COLOR` covers the whole screen in this step: a test asserts default foreground and
+background cells with nonempty `NO_COLOR`, and that labels and modifiers survive. Dim text
+and the selection are checked for readability on light and dark themes.
+
+Overflow: when the status line runs out of room, approval and edit-lock state come
+first, then limit warnings, then right-aligned counters. A 60-column test covers an
+approval waiting and a limit warning at the same time.
+
+Width budgets at 99, 100 and 130 columns are set here, with the 60-column chat kept.
+
+**Step 3 (a later ADR)**. A live activity line above the input (spinner, elapsed time,
+tokens, cancel key). Out of scope here: it needs live state and redraw rules. Its ADR
+must define: elapsed time per turn (during `@all`, per participant); unknown usage shown
+as `—`, not `0`, since usage is credited on completion; animation only while a turn is
+live, stopping on completion; and the cancel key taken from the active handler.
+Verification: a deterministic test where a turn emits nothing for several ticks, so
+the spinner is seen to move (clean ticks skip redraws, `src/app.rs:782`), and an `@all`
+test where one participant finishes before another.
+
+Markdown polish (bold headings, dim code gutters, red/green diff lines inside diff fences)
+goes with step 2, since it touches the same transcript code.
+
+## Technologies and alternatives
+- Involved: ratatui `Block`, `BorderType`, `Style` (reverse, dim, bold), `Paragraph`,
+  insta snapshots, buffer assertions.
+- Alternatives:
+  - Truecolor accents (rejected for now): they need a contrast decision for every theme,
+    and most of the look fits the 16-colour rule.
+  - A web or npm frontend: rejected by [0001](0001-rust-tokio-ratatui.adr); the goal is
+    a terminal console.
+  - All three steps in one PR: rejected; step 2 changes geometry, and step 3 changes
+    state. Each needs its own review.
+- Consequences: step 1 is small and reversible: it can be reviewed by eye in an hour.
+  The rest waits for its own ADR, so the screen may look half-finished in between.

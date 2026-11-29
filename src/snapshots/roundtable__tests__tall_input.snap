@@ -2,12 +2,12 @@
 source: src/main.rs
 expression: screen
 ---
-"┌ roundtable ──────────────────────────────────────────────┐"
+"╭ roundtable ──────────────────────────────────────────────╮"
 "│Nothing at the table yet. Type to Claude, start with      │"
 "│@codex or @all, or /help.                                 │"
 "│                                                          │"
-"└──────────────────────────────────────────────────────────┘"
-"┌──────────────────────────────────────────────────────────┐"
+"╰──────────────────────────────────────────────────────────╯"
+"╭──────────────────────────────────────────────────────────╮"
 "│line 5                                                    │"
 "│line 6                                                    │"
 "│line 7                                                    │"
@@ -16,5 +16,5 @@ expression: screen
 "│line 10                                                   │"
 "│line 11                                                   │"
 "│line 12                                                   │"
-"└ Enter send · Alt-Enter new line · Esc normal mode · /help┘"
+"╰ Enter send · Alt-Enter new line · Esc normal mode · /help╯"
 " -- INSERT -- · talk:on · 0/6 turns · 0/50000 tokens        "

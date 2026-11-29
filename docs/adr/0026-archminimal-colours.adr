@@ -1,0 +1,46 @@
+# 0026. Archminimal colours and rounded borders (amends 0009)
+
+- Status: Accepted (owner, 2026-11-30)
+- Date: 2026-11-30
+- Supersedes the plan in [0025](0025-console-visual-refresh.adr) (rejected): this is its
+  colour step only, without the frameless transcript or the activity line
+
+The screen works but looks rough: square borders on every pane, bold borders for focus,
+and a plain status line. The owner's own theme, archminimal (Ghostty, Hyprland, nvim), is
+the target. Its palette is already in the terminal's ANSI slots, so the TUI can take on
+the look by using the ANSI colours, with no RGB.
+
+## Technical details
+- **Palette**: the 16 ANSI colours only, as [0009](0009-tui-layout.adr) requires. The
+  archminimal Ghostty config maps them (`palette = 0..15`), so in that terminal:
+  - accent (focus, Insert pill, code): cyan, `#00e5ff`;
+  - claude: magenta, `#b48ef7`; codex: blue, `#5ab0f6`; free models: green, `#9ece6a`;
+  - warnings and approval cards: yellow, `#e0af68`; errors: red, `#ff2a6d`;
+  - you: the default foreground; roundtable's notes: dark grey (ANSI 8, `#4a4c54`).
+  - Muted body text uses the dim attribute on the default foreground, not ANSI 8: ANSI 8
+    is too dark to read as text (contrast 2.05:1 on `#18191d`).
+  - Other terminals show their own palette: no hard-coded colour anywhere.
+- **Borders**: rounded (`BorderType::Rounded`) on every pane, the input and the completion
+  popup. The focused pane's border is cyan, the others dark grey. The layout and the pane
+  sizes do not change.
+- **Mode**: the status line's mode label is a solid cyan pill in Insert and cyan text in
+  Normal. The words (`-- INSERT --`, `-- NORMAL --`) do not change.
+- **Glyphs**: tool and handoff lines use `⎿` in place of `↳`.
+- **Meaning**: nothing depends on colour alone. Names, handoff direction, tool labels, the
+  diff prefixes and the mode words stay in the text.
+- **Not in this ADR**: truecolor or any RGB value; a light theme of its own; the key
+  hints (`y copy` is still shown in every Normal focus although `y` acts only in Chat, and
+  in an approval card `y` grants the request: a logic fix for its own change); the
+  frameless transcript, the activity line and `NO_COLOR` (each needs its own ADR).
+- **Preview**: `docs/design/theme-preview.html`, the page the owner reviewed.
+
+Consequences: the look now matches the owner's desktop, with no change in behaviour, keys or
+layout, and the snapshots change only in corners and the `⎿` glyph. Cost: the exact colours
+depend on the terminal theme. A terminal without archminimal shows its own accents.
+
+## Technologies and alternatives
+- Involved: ratatui `Color`, `Modifier`, `BorderType`; insta snapshots.
+- Alternatives:
+  - Truecolor archminimal values: rejected; 0009's rule and light-terminal support.
+  - One change with the frameless transcript (0025): rejected by the owner; geometry and
+    state changes need their own review.
