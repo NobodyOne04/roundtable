@@ -329,7 +329,7 @@ fn parse_claude(v: &Value) -> Vec<PEvent> {
             .map(|c| {
                 let name = str_at(c, &["name"]).unwrap_or("tool");
                 let input = c.get("input").map(Value::to_string).unwrap_or_default();
-                PEvent::Tool(format!("{name} {}", truncate(&input, 80)))
+                PEvent::Tool(format!("{name} {}", bounded(&input)))
             })
             .collect(),
         (Some("control_request"), _)
@@ -344,18 +344,21 @@ fn parse_claude(v: &Value) -> Vec<PEvent> {
         (Some("rate_limit_event"), _) => crate::limits::from_claude(v, now_ms())
             .map(|l| vec![PEvent::Limits(l)])
             .unwrap_or_default(),
+        // Claude's `result`: its Usage ends the turn; an error comes first, so the runner
+        // knows the turn failed even though the tokens are still counted.
         (Some("result"), _) => {
-            let mut out = vec![PEvent::Usage {
+            let mut out = vec![];
+            if v.get("is_error").and_then(Value::as_bool) == Some(true) {
+                let msg = str_at(v, &["result"]).unwrap_or("Claude reported an error");
+                out.push(PEvent::Error(msg.into()));
+            }
+            out.push(PEvent::Usage {
                 input: u64_at(v, &["usage", "input_tokens"])
                     + u64_at(v, &["usage", "cache_read_input_tokens"]),
                 output: u64_at(v, &["usage", "output_tokens"]),
                 cost_usd: v.get("total_cost_usd").and_then(Value::as_f64),
                 estimated: false,
-            }];
-            if v.get("is_error").and_then(Value::as_bool) == Some(true) {
-                let msg = str_at(v, &["result"]).unwrap_or("Claude reported an error");
-                out.push(PEvent::Error(msg.into()));
-            }
+            });
             out
         }
         _ => vec![],
@@ -374,7 +377,7 @@ fn parse_codex(v: &Value) -> Vec<PEvent> {
         }
         Some("item.started") if str_at(v, &["item", "type"]) == Some("command_execution") => {
             str_at(v, &["item", "command"])
-                .map(|c| vec![PEvent::Tool(truncate(c, 100))])
+                .map(|c| vec![PEvent::Tool(bounded(c))])
                 .unwrap_or_default()
         }
         Some("turn.completed") => vec![PEvent::Usage {
@@ -405,16 +408,9 @@ fn approval_request(v: &Value) -> Option<ApprovalRequest> {
         .iter()
         .find_map(|k| input.get(k).and_then(Value::as_str))
         .map_or_else(|| input.to_string(), str::to_string);
-    let shown = full.chars().count();
-    let summary = if shown > 500 {
-        format!(
-            "{} [truncated: {} more characters; deny unless you know what it is]",
-            truncate(&full, 500),
-            shown - 500
-        )
-    } else {
-        full
-    };
+    // Cut by the loop, after it hides known keys (`card_text`). Not bounded here: the input
+    // is kept whole in the request anyway, and the count in the card must be exact.
+    let summary = full;
     // Only a rule Claude itself suggests for this very tool.
     let rule = req
         .get("permission_suggestions")
@@ -511,6 +507,38 @@ fn read_back<T>(file: &std::path::Path, chunk: u64, find: impl Fn(&str) -> Optio
         too_long = false;
     }
     None
+}
+
+/// Raw tool text the loop may see, whole: bounds the event queue's memory. Longer text is
+/// left out entirely, never cut: a cut could split a known key into a prefix that survives
+/// redaction.
+const MAX_RAW_TEXT: usize = 16 * 1024;
+
+fn bounded(s: &str) -> String {
+    match s.chars().count() {
+        n if n > MAX_RAW_TEXT => format!("[{n} characters omitted]"),
+        _ => s.to_string(),
+    }
+}
+
+/// A tool line as shown: cut only after the loop has hidden known keys, so no key survives
+/// as a prefix.
+pub fn tool_preview(s: &str) -> String {
+    truncate(s, 100)
+}
+
+/// An approval card's text as shown: cut after redaction, with the owner told so.
+pub fn card_text(full: &str) -> String {
+    let shown = full.chars().count();
+    if shown > 500 {
+        format!(
+            "{} [truncated: {} more characters; deny unless you know what it is]",
+            truncate(full, 500),
+            shown - 500
+        )
+    } else {
+        full.to_string()
+    }
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -621,18 +649,30 @@ pub async fn run_command(
     let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
 
     let mut session: Option<String> = None;
+    // Only the CLI's own end-of-turn event (Claude's `result`, Codex's `turn.completed`) says
+    // the turn finished: a closed pipe alone does not.
+    let mut finished = false;
+    let mut ended_early = false;
+    // An error already reported (e.g. Codex's `turn.failed`): no second, vaguer one.
+    let mut reported = false;
     let mut outcome = loop {
         tokio::select! {
             _ = cancel.cancelled() => break Outcome::Interrupted,
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {
-                    for event in parse(kind, &line) {
+                    let batch = parse(kind, &line);
+                    // A turn ends well only if the line that ends it carries no error.
+                    let batch_failed = batch.iter().any(|e| matches!(e, PEvent::Error(_)));
+                    for event in batch {
+                        reported |= matches!(event, PEvent::Error(_));
                         // Claude's `result` (parsed, never by text: its keys come in any
-                        // order) ends the turn: close stdin or Claude waits for more.
-                        if matches!(event, PEvent::Usage { .. })
-                            && let Some(close) = close_stdin.take()
-                        {
-                            let _ = close.send(());
+                        // order) ends the turn: close stdin or Claude waits for more. The turn
+                        // counts as finished only if no error came with its end event.
+                        if matches!(event, PEvent::Usage { .. }) {
+                            finished = !batch_failed;
+                            if let Some(close) = close_stdin.take() {
+                                let _ = close.send(());
+                            }
                         }
                         if let PEvent::Session(thread) = &event {
                             session = Some(thread.clone());
@@ -640,7 +680,10 @@ pub async fn run_command(
                         emit(event).await;
                     }
                 }
-                Ok(None) => break Outcome::Complete,
+                Ok(None) => {
+                    ended_early = !finished;
+                    break if finished { Outcome::Complete } else { Outcome::Failed };
+                }
                 Err(err) => {
                     emit(PEvent::Error(format!("reading {} output: {err}", kind.cmd()))).await;
                     break Outcome::Failed;
@@ -649,6 +692,10 @@ pub async fn run_command(
         }
     };
 
+    // Whatever ended the output, a writer waiting on its stdin must not wait forever.
+    if let Some(close) = close_stdin.take() {
+        let _ = close.send(());
+    }
     // Output closed is not the end: the CLI may still run. Cancellation stays honoured
     // while waiting for it to exit.
     let status = if outcome == Outcome::Interrupted {
@@ -681,9 +728,16 @@ pub async fn run_command(
         outcome = Outcome::Failed;
     }
     if outcome == Outcome::Failed {
+        // Stderr is always shown: an earlier recoverable error must not hide the real reason.
         let tail = stderr_task.await.unwrap_or_default();
         if !tail.is_empty() {
             emit(PEvent::Error(tail)).await;
+        } else if ended_early && !reported {
+            emit(PEvent::Error(format!(
+                "{} ended before finishing its reply",
+                kind.cmd()
+            )))
+            .await;
         }
     }
     // Codex writes its limits to its own session file, done by now (ADR 0014); a failed
@@ -736,6 +790,10 @@ pub fn preflight(
         .arg("--version")
         .output()
         .map_err(|err| format!("`{cmd}` not found: {err}"))?;
+    // A broken CLI can print a version and still fail: only a clean exit counts as ready.
+    if !output.status.success() {
+        return Err(format!("`{cmd} --version` failed: {}", output.status));
+    }
     let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if kind == Kind::Codex {
         let in_repo = std::process::Command::new("git")
@@ -1123,12 +1181,19 @@ mod tests {
     #[tokio::test]
     async fn runner_reads_the_prompt_from_stdin_and_streams_events() {
         // The fake CLI echoes its stdin back as an agent message.
-        let script = r#"read p; printf '{"type":"item.completed","item":{"type":"agent_message","text":"got %s"}}\n' "$p""#;
+        // A turn counts as finished only with its end event (Codex's `turn.completed`).
+        let script = r#"read p; printf '{"type":"item.completed","item":{"type":"agent_message","text":"got %s"}}\n{"type":"turn.completed"}\n' "$p""#;
         let events = run_fake(script, CancellationToken::new()).await;
         assert_eq!(
             events,
             [
                 PEvent::Message("got prompt".into()),
+                PEvent::Usage {
+                    input: 0,
+                    output: 0,
+                    cost_usd: None,
+                    estimated: false
+                },
                 PEvent::Done(Outcome::Complete)
             ]
         );
@@ -1160,11 +1225,20 @@ mod tests {
         let [PEvent::Approval(r)] = &parse(Kind::Claude, &long)[..] else {
             panic!()
         };
+        // The adapter keeps the whole text; the loop cuts it after hiding keys.
+        assert_eq!(r.summary.chars().count(), 600);
         assert!(
-            r.summary.contains("[truncated: 100 more characters"),
+            card_text(&r.summary).contains("[truncated: 100 more characters"),
             "{}",
-            r.summary
+            card_text(&r.summary)
         );
+        // A key crossing the cut is hidden before the cut, so no prefix of it shows.
+        let key = format!("sk-{}", "S".repeat(20));
+        let full = format!("{}{key}", "x".repeat(490));
+        let mut value = serde_json::Value::String(full);
+        crate::transcript::redact(&mut value, &[(key.clone(), "keyring:k".into())]);
+        let shown = card_text(value.as_str().unwrap());
+        assert!(!shown.contains("sk-"), "{shown}");
         assert_eq!(request.rule.as_deref(), Some("echo done *"));
         // Our answer is exactly what Claude accepted in the recording.
         let ours: Value = serde_json::from_str(&approval_response(
@@ -1244,11 +1318,84 @@ exit 9"#;
         );
     }
 
+    #[test]
+    fn an_error_result_keeps_its_usage_and_says_it_failed() {
+        let line = r#"{"type":"result","is_error":true,"result":"bad","usage":{"input_tokens":1,"output_tokens":2}}"#;
+        assert_eq!(
+            parse(Kind::Claude, line),
+            [
+                PEvent::Error("bad".into()),
+                PEvent::Usage {
+                    input: 1,
+                    output: 2,
+                    cost_usd: None,
+                    estimated: false
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn oversized_tool_input_is_omitted_not_cut() {
+        let big = format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Write","input":{{"content":"{}"}}}}]}}}}"#,
+            "x".repeat(20_000)
+        );
+        let [PEvent::Tool(line)] = &parse(Kind::Claude, &big)[..] else {
+            panic!()
+        };
+        assert!(
+            line.starts_with("Write [") && line.contains("characters omitted"),
+            "{line}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_recovered_error_still_completes_the_turn() {
+        // Codex reports a reconnect, recovers, and completes: the turn is a success.
+        let script =
+            r#"printf '{"type":"error","message":"reconnecting"}\n{"type":"turn.completed"}\n'"#;
+        let events = run_fake(script, CancellationToken::new()).await;
+        assert_eq!(
+            events.last(),
+            Some(&PEvent::Done(Outcome::Complete)),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_failure_is_shown_with_its_stderr() {
+        // Codex's `turn.failed` is the reason; no "ended before" line follows it.
+        let script = r#"printf '{"type":"turn.failed","error":{"message":"usage limit"}}\n'; echo noise >&2"#;
+        let events = run_fake(script, CancellationToken::new()).await;
+        assert_eq!(
+            events,
+            [
+                PEvent::Error("usage limit".into()),
+                PEvent::Error("noise".into()),
+                PEvent::Done(Outcome::Failed)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clean_exit_without_an_end_event_is_a_failure() {
+        // Empty output and a clean exit: not a finished reply.
+        let events = run_fake("true", CancellationToken::new()).await;
+        assert_eq!(
+            events,
+            [
+                PEvent::Error("codex ended before finishing its reply".into()),
+                PEvent::Done(Outcome::Failed)
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn a_large_prompt_does_not_deadlock_a_chatty_cli() {
         // Writes 1 MiB of output before reading any input: with the prompt written first,
         // both sides would block on full pipes.
-        let script = r#"head -c 1048576 /dev/zero | tr '\0' 'x'; echo; cat > /dev/null; printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n'"#;
+        let script = r#"head -c 1048576 /dev/zero | tr '\0' 'x'; echo; cat > /dev/null; printf '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}\n{"type":"turn.completed"}\n'"#;
         let mut cmd = Command::new("sh");
         cmd.args(["-c", script]);
         let (tx, mut rx) = mpsc::channel(64);
@@ -1279,6 +1426,12 @@ exit 9"#;
             events,
             [
                 PEvent::Message("ok".into()),
+                PEvent::Usage {
+                    input: 0,
+                    output: 0,
+                    cost_usd: None,
+                    estimated: false
+                },
                 PEvent::Done(Outcome::Complete)
             ]
         );
