@@ -328,8 +328,7 @@ fn parse_claude(v: &Value) -> Vec<PEvent> {
             .filter(|c| str_at(c, &["type"]) == Some("tool_use"))
             .map(|c| {
                 let name = str_at(c, &["name"]).unwrap_or("tool");
-                let input = c.get("input").map(Value::to_string).unwrap_or_default();
-                PEvent::Tool(format!("{name} {}", bounded(&input)))
+                PEvent::Tool(tool_text(name, c.get("input")))
             })
             .collect(),
         (Some("control_request"), _)
@@ -521,10 +520,42 @@ fn bounded(s: &str) -> String {
     }
 }
 
-/// A tool line as shown: cut only after the loop has hidden known keys, so no key survives
-/// as a prefix.
-pub fn tool_preview(s: &str) -> String {
-    truncate(s, 100)
+/// A Claude tool call as text: the tool and its main argument (a path or command) on the first
+/// line, then each input field on its own lines, strings with real newlines, so an expanded
+/// line shows the code as written. Over `MAX_RAW_TEXT` it is left out, keeping the name.
+fn tool_text(name: &str, input: Option<&Value>) -> String {
+    const MAIN: [&str; 5] = ["file_path", "path", "command", "pattern", "url"];
+    let Some(fields) = input.and_then(Value::as_object) else {
+        return name.to_string();
+    };
+    let main = MAIN
+        .iter()
+        .find_map(|k| fields.get(*k).and_then(Value::as_str).map(|v| (*k, v)));
+    let mut text = match main {
+        Some((_, v)) => format!("{name} {}", v.lines().next().unwrap_or("")),
+        None => name.to_string(),
+    };
+    // Old before new, as in the edit; the rest in key order (the map is sorted).
+    let mut rest: Vec<_> = fields
+        .iter()
+        .filter(|(k, _)| main.is_none_or(|(m, _)| m != k.as_str()))
+        .collect();
+    rest.sort_by_key(|(k, _)| match k.as_str() {
+        "old_string" => 0,
+        "new_string" => 1,
+        _ => 2,
+    });
+    for (key, value) in rest {
+        match value.as_str() {
+            Some(s) if s.contains('\n') => text.push_str(&format!("\n{key}:\n{s}")),
+            Some(s) => text.push_str(&format!("\n{key}: {s}")),
+            None => text.push_str(&format!("\n{key}: {value}")),
+        }
+    }
+    match text.chars().count() {
+        n if n > MAX_RAW_TEXT => format!("{name} [{n} characters omitted]"),
+        _ => text,
+    }
 }
 
 /// An approval card's text as shown: cut after redaction, with the owner told so.
@@ -1332,6 +1363,18 @@ exit 9"#;
                     estimated: false
                 }
             ]
+        );
+    }
+
+    #[test]
+    fn tool_input_keeps_its_code_with_real_newlines() {
+        let edit = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"src/ui.rs","old_string":"let a = 1;\nlet b = 2;","new_string":"let a = 3;"}}]}}"#;
+        let [PEvent::Tool(line)] = &parse(Kind::Claude, edit)[..] else {
+            panic!()
+        };
+        assert_eq!(
+            line,
+            "Edit src/ui.rs\nold_string:\nlet a = 1;\nlet b = 2;\nnew_string: let a = 3;"
         );
     }
 

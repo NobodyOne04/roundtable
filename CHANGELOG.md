@@ -28,6 +28,7 @@
 - Proposed ADR 0010 (JSONL files as the transcript) and 0011 (hot in-memory model registry)
 
 ### Fixed
+- Tool lines show the whole call when expanded: an Edit shows its old and new text with real newlines, not a 100-character cut of raw JSON; the collapsed line names the file or command
 - Codex audit: tool approvals and "allow for this thread" grants bind to the participant as well as its destination; a key in an `ask` prompt or approval rule is hidden, and tool lines and approval cards are cut only after redaction; a CLI turn finishes only on its end event, and a reply is capped at 4 MiB; a CLI whose `--version` fails is not ready
 - `/model add` (ADR 0022): Esc closes the wizard without cancelling running replies; a pasted key after `env:`/`keyring:` and unsafe keyring names are refused; reserved ids are asked again instead of failing at the write; only shown numbers pick a model; a provider's window of 0 is ignored; an over-size model list says so
 - `/compact` (ADR 0021): a compaction from before `/clear`, `/resume` or a repoint is cancelled and its late result never lands on a newer one; Esc stops it; its tokens count in `/context` and the transcript; the checkpoint takes effect only once it is on disk; no hint to compact while one runs
