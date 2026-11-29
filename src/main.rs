@@ -653,7 +653,8 @@ impl Runtime {
             }
             PEvent::Message(text) => Some(PEvent::Message(clean(text))),
             PEvent::Error(text) => Some(PEvent::Error(clean(text))),
-            PEvent::Tool(text) => Some(PEvent::Tool(agent::tool_preview(&clean(text)))),
+            // Whole after redaction: the expanded line shows it; the collapsed one shows the first line.
+            PEvent::Tool(text) => Some(PEvent::Tool(clean(text))),
             // What the card shows is cleaned; the input goes back to Claude as it came.
             PEvent::Approval(mut request) => {
                 request.summary = agent::card_text(&clean(request.summary));
