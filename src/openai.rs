@@ -24,6 +24,8 @@ const MIN_KEY_LEN: usize = 8;
 /// Caps on what a provider may make us hold in memory (ADR 0005 review).
 const MAX_ERROR_BODY: usize = 64 * 1024;
 const MAX_SSE_EVENT: usize = 1024 * 1024;
+/// The whole reply, across all its events: small deltas must not grow it without end.
+const MAX_REPLY: usize = 4 * 1024 * 1024;
 /// OpenRouter's `/models` is about 1 MiB today.
 const MAX_MODEL_LIST: usize = 8 * 1024 * 1024;
 
@@ -525,6 +527,15 @@ where
                 .and_then(Value::as_str)
                 && !text.is_empty()
             {
+                if reply_chars.len() + text.len() > MAX_REPLY {
+                    emit(PEvent::Error(format!(
+                        "{}: the reply exceeded {} MiB",
+                        chat.base_url,
+                        MAX_REPLY / 1024 / 1024
+                    )))
+                    .await;
+                    return Attempt::Done(Outcome::Failed);
+                }
                 reply_chars.push_str(text);
                 emit(PEvent::TextDelta(text.into())).await;
             }

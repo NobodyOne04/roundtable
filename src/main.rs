@@ -644,11 +644,7 @@ impl Runtime {
         local: &mut VecDeque<Event>,
     ) -> Option<PEvent> {
         let secrets = &self.secrets;
-        let clean = |text: String| {
-            let mut value = serde_json::Value::String(text);
-            transcript::redact(&mut value, secrets);
-            value.as_str().unwrap_or_default().to_string()
-        };
+        let clean = |text: String| redact_text(text, secrets);
         let redactor = self.redactors.entry(id.to_string()).or_default();
         match output {
             PEvent::TextDelta(text) => {
@@ -657,14 +653,26 @@ impl Runtime {
             }
             PEvent::Message(text) => Some(PEvent::Message(clean(text))),
             PEvent::Error(text) => Some(PEvent::Error(clean(text))),
-            PEvent::Tool(text) => Some(PEvent::Tool(clean(text))),
+            PEvent::Tool(text) => Some(PEvent::Tool(agent::tool_preview(&clean(text)))),
             // What the card shows is cleaned; the input goes back to Claude as it came.
             PEvent::Approval(mut request) => {
-                request.summary = clean(request.summary);
+                request.summary = agent::card_text(&clean(request.summary));
+                // A rule holding a key would show the key on "allow in this thread": no rule
+                // then, so the card offers no such option.
+                request.rule = request.rule.filter(|rule| clean(rule.clone()) == *rule);
                 Some(PEvent::Approval(request))
             }
             PEvent::Done(outcome) => {
-                let rest = redactor.flush();
+                // A failed reply's held-back tail may be the start of a key: dropped, not shown.
+                // Drained on every path: the redactor is reused by this participant's next turn.
+                // Only a complete reply shows its held tail; any other end drops it, since it
+                // may be the start of a key.
+                let flushed = redactor.flush();
+                let rest = if outcome == Outcome::Complete {
+                    flushed
+                } else {
+                    String::new()
+                };
                 if rest.is_empty() {
                     Some(PEvent::Done(outcome))
                 } else {
@@ -925,14 +933,24 @@ async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Re
                     });
                     continue;
                 }
+                // A target naming a known key never reaches the chat, the handoff or the
+                // transcript's recipient list (redaction doesn't cover those): a placeholder
+                // goes on, and `App::asked` refuses and records it like any unknown target.
+                let to = if redact_text(request.to.clone(), &rt.secrets) == request.to {
+                    request.to
+                } else {
+                    "[redacted]".into()
+                };
+                // The caller's prompt is shown and sent on: any known key in it is hidden first.
+                let prompt = redact_text(request.prompt, &rt.secrets);
                 let ask = rt.next_ask;
                 rt.next_ask += 1;
                 rt.pending_asks.insert(ask, reply.0);
                 Event::Asked {
                     ask,
                     caller: request.caller,
-                    to: request.to,
-                    prompt: request.prompt,
+                    to,
+                    prompt,
                 }
             }
             Event::KeyResolved { reference, value } => {
@@ -1772,6 +1790,23 @@ fn init_logging(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Hides every known key in `text`, raw and as it appears inside JSON: tool input and
+/// approval text are serialized before they get here, which escapes quotes and backslashes.
+fn redact_text(text: String, secrets: &[(String, String)]) -> String {
+    let mut value = serde_json::Value::String(text);
+    transcript::redact(&mut value, secrets);
+    let escaped: Vec<(String, String)> = secrets
+        .iter()
+        .filter_map(|(key, reference)| {
+            let json = serde_json::to_string(key).ok()?;
+            let inner = json.get(1..json.len() - 1)?.to_string();
+            (inner != *key).then_some((inner, reference.clone()))
+        })
+        .collect();
+    transcript::redact(&mut value, &escaped);
+    value.as_str().unwrap_or_default().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2025,6 +2060,15 @@ mod tests {
         let err = run_editor(&sh("kill -INT $$; sleep 5"), file).unwrap_err();
         assert!(err.contains("exited with"), "{err}");
         drop(guard);
+    }
+
+    #[test]
+    fn keys_are_hidden_inside_serialized_tool_input_too() {
+        let key = "ab\"cd\\efgh-SECRET";
+        let input = serde_json::json!({ "command": key }).to_string();
+        let shown = redact_text(input, &[(key.into(), "keyring:k".into())]);
+        assert!(!shown.contains("SECRET"), "{shown}");
+        assert!(shown.contains("[redacted:keyring:k]"), "{shown}");
     }
 
     #[test]

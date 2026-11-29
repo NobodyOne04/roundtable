@@ -379,6 +379,9 @@ struct Pending {
 /// "Allow for this thread" (ADR 0018): matched by roundtable, bound to the destination.
 #[derive(Debug, Clone, PartialEq)]
 struct Grant {
+    /// The participant it was given to: two participants with the same command and model
+    /// share an identity, and must not share approvals.
+    participant: String,
     identity: String,
     tool: String,
     rule: String,
@@ -1559,6 +1562,7 @@ impl App {
                 .is_some_and(|p| p.identity == identity)
             {
                 self.grants.push(Grant {
+                    participant: e.from.id.clone(),
                     identity,
                     tool: tool.into(),
                     rule: rule.into(),
@@ -3681,7 +3685,10 @@ impl App {
             self.grants
                 .iter()
                 .find(|g| {
-                    &g.identity == ident && g.tool == request.tool && rule_covers(&g.rule, &request)
+                    g.participant == id
+                        && &g.identity == ident
+                        && g.tool == request.tool
+                        && rule_covers(&g.rule, &request)
                 })
                 .cloned()
         });
@@ -3742,6 +3749,7 @@ impl App {
             .zip(p.identity.clone());
         if let Some((rule, identity)) = &grant {
             self.grants.push(Grant {
+                participant: p.id.clone(),
                 identity: identity.clone(),
                 tool: p.request.tool.clone(),
                 rule: rule.clone(),
@@ -6415,6 +6423,27 @@ mod tests {
                 .is_empty(),
             "asked again"
         );
+    }
+
+    #[test]
+    fn grants_are_bound_to_the_participant_too() {
+        // Two Claude participants on the same command and model share a destination
+        // identity; a grant given to one must not answer for the other.
+        let two = format!(
+            "{DEFAULT_FILE}\n[[model]]\nid = \"twin\"\nkind = \"cli\"\ncmd = \"claude\"\nrole = \"second\"\nenabled = true\n"
+        );
+        let mut app = App::default();
+        reload(&mut app, &two);
+        type_line(&mut app, "go");
+        app.update(agent("claude", bash("R1", "make", Some("make:*"))));
+        app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        app.update(key(KeyCode::Char('a'), KeyModifiers::NONE));
+        app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+        // The twin's own turn, as its seat knows it: same destination, so same identity.
+        let identity = app.registry.get("twin").unwrap().identity.clone();
+        app.seat_mut("twin").unwrap().turn_identity = Some(identity);
+        app.update(agent("twin", bash("R2", "make all", None)));
+        assert_eq!(app.approvals.len(), 1, "the other participant is asked");
     }
 
     #[test]
