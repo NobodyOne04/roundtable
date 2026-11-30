@@ -1121,6 +1121,13 @@ impl App {
         for id in ids {
             effects.extend(self.settle_queued(&id, "session closing", "refused"));
         }
+        for pending in std::mem::take(&mut self.pending_asks).into_values() {
+            effects.push(Effect::Answer {
+                ask: pending.ask,
+                text: "blocked: session closing".into(),
+                refused: true,
+            });
+        }
         for seat in &mut self.seats {
             seat.queue.clear();
             seat.held = false;
@@ -3347,6 +3354,13 @@ impl App {
         }
         for seat in self.seats.iter_mut().filter(|s| s.busy) {
             seat.cancelled = true;
+        }
+        for pending in std::mem::take(&mut self.pending_asks).into_values() {
+            settled.push(Effect::Answer {
+                ask: pending.ask,
+                text: "interrupted before it started".into(),
+                refused: true,
+            });
         }
         for seat in &mut self.seats {
             seat.queue.clear();
@@ -6097,6 +6111,33 @@ mod tests {
             "{effects:?}"
         );
         assert!(app.seats.iter().find(|s| s.id == "codex").unwrap().busy);
+    }
+
+    #[test]
+    fn esc_before_the_record_is_written_answers_the_ask_once() {
+        let mut app = App::default();
+        type_line(&mut app, "@claude go");
+        let effects = app.update(Event::Asked {
+            ask: 4,
+            caller: "claude".into(),
+            to: "codex".into(),
+            prompt: "q".into(),
+        });
+        let record = effects
+            .iter()
+            .find_map(|e| match e {
+                Effect::Record { link, .. } => Some(link.key),
+                _ => None,
+            })
+            .expect("the ask is recorded");
+        let esc = app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+        let (ask, _, refused) = answer(&esc).expect("the caller is answered");
+        assert_eq!((ask, refused), (4, true));
+        let saved = app.update(Event::AskSaved(record));
+        assert!(
+            answer(&saved).is_none() && started(&saved).is_empty(),
+            "{saved:?}"
+        );
     }
 
     #[test]
