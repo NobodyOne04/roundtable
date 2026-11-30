@@ -240,6 +240,12 @@ may be hosted models. `/talk off` stops all indirect delivery.
 Rust, tokio, ratatui, plain JSONL files for the transcript, MCP for the `ask` tool. Why each:
 [`docs/adr/`](docs/adr/README.md).
 
+## Design
+
+The screen as it is now, in an HTML preview: [docs/design/screen.html](docs/design/screen.html)
+(open it in a browser). The colour decision is [ADR 0026](docs/adr/0026-archminimal-colours.adr),
+and the first colour review is [docs/design/theme-preview.html](docs/design/theme-preview.html).
+
 ## Roadmap
 
 Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
@@ -267,8 +273,32 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 | 19 | [0023](docs/adr/0023-acp-adapter.adr) | An ACP adapter for other coding agents (waits for an agent you want at the table, with a verified read-only mode and a recorded fixture) | |
 | 20 | [0019](docs/adr/0019-fork.adr) | `/fork`: branch the thread (waits for a recorded Codex `exec fork` fixture) | |
 | 21 | [0026](docs/adr/0026-archminimal-colours.adr) | Archminimal colours on the ANSI palette, rounded borders | done |
+| 22 | [0035](docs/adr/0035-shared-space-and-point-to-point-messages.adr) | Asks between models: async, queued, owed replies, notes, nesting by depth (temporary; live check pending) | done |
 
-Later, each with its own ADR first.
+### Next, by priority (each with its own ADR; proposals await review)
+
+**Priority 1: safety, before several instances**
+
+- [0029](docs/adr/0029-instance-identity.adr): instance identity. A re-added instance must not inherit old approvals.
+- [0032](docs/adr/0032-instance-lifecycle.adr): removing an instance. Refused while it is the default, the writer, or in `[talk].allow`.
+- [0031](docs/adr/0031-writer-with-several-instances.adr): one writer per checkout. A re-added instance does not regain the writer role.
+
+**Priority 2: the instance model**
+
+- [0027](docs/adr/0027-agent-instances.adr): an instance is one registry entry, with a `name` field.
+- [0030](docs/adr/0030-instance-display-names.adr): display names, set once and unique.
+- [0028](docs/adr/0028-cli-model-selection.adr): the model is free text, checked when a turn runs.
+
+**Priority 3: the chat**
+
+- [0034](docs/adr/0034-instance-add-and-remove.adr): add and remove instances from the chat.
+- [0036](docs/adr/0036-instance-presentation.adr): how instances are shown.
+
+**Waiting on a decision**
+
+- [0033](docs/adr/0033-usage-per-instance.adr): plan limits per provider or per instance (amends 0014).
+- [0019](docs/adr/0019-fork.adr): `/fork`, waits for a recorded Codex fixture.
+- [0023](docs/adr/0023-acp-adapter.adr): ACP adapter, deferred until there is an agent to seat.
 
 ## License
 
