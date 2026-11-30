@@ -947,11 +947,24 @@ async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Re
                 let ask = rt.next_ask;
                 rt.next_ask += 1;
                 rt.pending_asks.insert(ask, reply.0);
+                // A retry of the same call in the same turn is the same ask: the token is one
+                // per turn, the request id is the CLI's JSON-RPC id (ADR 0035, decision 11).
+                let key = format!("{}#{}", request.token, request.request);
                 Event::Asked {
                     ask,
                     caller: request.caller,
                     to,
                     prompt,
+                    kind: if request.kind.is_empty() {
+                        "ASK".into()
+                    } else {
+                        request.kind
+                    },
+                    request: if request.request.is_empty() {
+                        String::new()
+                    } else {
+                        key
+                    },
                 }
             }
             Event::KeyResolved { reference, value } => {
@@ -2281,6 +2294,8 @@ mod tests {
             caller: "claude".into(),
             to: "codex".into(),
             prompt: "is the **fix** right?\nline two".into(),
+            kind: "ASK".into(),
+            request: String::new(),
         });
         // The loop writes the ask, then the ask is acknowledged and dispatched (ADR 0035).
         let saved = asked.iter().find_map(|e| match e {

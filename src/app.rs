@@ -39,6 +39,10 @@ pub enum Event {
         caller: String,
         to: String,
         prompt: String,
+        /// `ASK` or `NOTE` (ADR 0035, decision 5).
+        kind: String,
+        /// Same caller turn and request id as an earlier call: the same ask (decision 11).
+        request: String,
     },
     /// A connection on roundtable's socket asking on behalf of `request.caller`. Handled by
     /// the loop (it checks the token first), never by `update`.
@@ -747,6 +751,10 @@ pub struct App {
     origins: BTreeMap<u64, (u32, u64)>,
     /// Accepted asks whose record is not on disk yet, by their record key (ADR 0035).
     pending_asks: BTreeMap<u64, PendingAsk>,
+    /// Accepted asks by their call (turn token and request id): a retry is the same ask.
+    requests: BTreeMap<String, u64>,
+    /// The thread restarted with asks still open: no new message is accepted (decision 13).
+    archived: bool,
     /// Origins and transcript keys (`Link`) share this counter, so an origin is also the
     /// key of its user message.
     next_origin: u64,
@@ -806,6 +814,8 @@ impl App {
             talk_on: true,
             origins: BTreeMap::new(),
             pending_asks: BTreeMap::new(),
+            requests: BTreeMap::new(),
+            archived: false,
             next_origin: 1,
             last_origin: 0,
             quit_armed: false,
@@ -913,7 +923,9 @@ impl App {
                 caller,
                 to,
                 prompt,
-            } => self.asked(ask, caller, to, prompt),
+                kind,
+                request,
+            } => self.asked(ask, caller, to, prompt, kind, request),
             Event::Registry(Ok((registry, checks))) => self.apply_registry(registry, checks, true),
             Event::Registry(Err(why)) => {
                 self.push(
@@ -1405,6 +1417,15 @@ impl App {
     fn submit(&mut self) -> Vec<Effect> {
         let mut input = std::mem::take(&mut self.input);
         self.scroll = 0;
+        // An archived thread takes no new message (ADR 0035, decision 13).
+        if self.archived && !input.trim().starts_with('/') {
+            self.push(
+                "roundtable",
+                "this thread is archived: its asks did not finish before the restart. /clear starts a new one".into(),
+                LineKind::Error,
+            );
+            return vec![];
+        }
         // A `/model add` question is open: this line answers it (ADR 0022).
         if self.adding.is_some() {
             return self.add_answer(input.trim());
@@ -1642,7 +1663,22 @@ impl App {
         self.handoff = None;
         self.scroll = 0;
         self.grants.clear();
-        let mut cancels = vec![];
+        // A thread that restarts with asks still open is archived: read-only (decision 13).
+        let answered: std::collections::BTreeSet<u64> = events
+            .iter()
+            .filter(|e| e.kind == transcript::Kind::Handoff && e.payload["type"] == "REPLY")
+            .filter_map(|e| e.payload["ask"].as_u64())
+            .collect();
+        self.archived = events.iter().any(|e| {
+            e.kind == transcript::Kind::Handoff
+                && e.payload["type"] == "ASK"
+                && matches!(e.payload["status"].as_str(), Some("queued" | "sent"))
+                && e.payload["ask"]
+                    .as_u64()
+                    .is_some_and(|a| !answered.contains(&a))
+        });
+        // Queued asks of the old thread get a status before the thread is replaced.
+        let mut cancels = self.settle_all_queued("the thread was replaced", "refused");
         for seat in &mut self.seats {
             seat.session = None;
             cancels.extend(seat.forget());
@@ -1823,6 +1859,7 @@ impl App {
         self.origins.clear();
         self.scroll = 0;
         self.read_only = None;
+        self.archived = false;
         self.handoff = None;
         self.grants.clear();
         let mut effects = vec![Effect::NewThread];
@@ -3380,15 +3417,8 @@ impl App {
         let Some(seat) = self.seat_mut(id) else {
             return vec![];
         };
-        // Output means the prompt reached the CLI; its own `Done` does not (a cut before launch).
-        seat.heard |= matches!(
-            event,
-            PEvent::TextDelta(_)
-                | PEvent::Message(_)
-                | PEvent::Tool(_)
-                | PEvent::Session(_)
-                | PEvent::Usage { .. }
-        );
+        // The runner reports the prompt written to the CLI (ADR 0035): only that counts.
+        seat.heard |= matches!(event, PEvent::Delivered);
         let reply = seat.reply;
         let link = Link {
             key: 0,
@@ -3396,6 +3426,8 @@ impl App {
             parent: seat.delivery_key,
         };
         match event {
+            // The flag is set above; nothing to show.
+            PEvent::Delivered => vec![],
             PEvent::Session(session) => {
                 // Saved under the identity the turn went to; it becomes the seat's session
                 // only if that is still the participant's destination.
@@ -3749,7 +3781,15 @@ impl App {
     /// A participant asked another (ADR 0007). A refusal is logged and answered at once. An
     /// accepted ask is recorded first; it is acknowledged, and dispatched, only once the loop
     /// says the record is on disk (`AskSaved`), so nothing starts unlogged (ADR 0035).
-    fn asked(&mut self, ask: u64, caller: String, to: String, prompt: String) -> Vec<Effect> {
+    fn asked(
+        &mut self,
+        ask: u64,
+        caller: String,
+        to: String,
+        prompt: String,
+        kind: String,
+        request: String,
+    ) -> Vec<Effect> {
         let origin = self
             .seats
             .iter()
@@ -3763,6 +3803,24 @@ impl App {
             .map_or(0, |s| s.depth)
             + 1;
         let cancelled = self.seats.iter().any(|s| s.id == caller && s.cancelled);
+        // A retry of a call already accepted in this turn: the same ask, nothing dispatched.
+        if let Some(first) = self
+            .requests
+            .get(&request)
+            .copied()
+            .filter(|_| !request.is_empty())
+        {
+            return vec![Effect::Answer {
+                ask,
+                text: format!(
+                    "queued (already accepted as ask {first}): its reply comes later, as a REPLY"
+                ),
+                refused: false,
+            }];
+        }
+        if kind == "NOTE" {
+            return self.noted(ask, &caller, &to, prompt, origin, depth);
+        }
         let refusal = if origin.is_none() {
             Some(format!("{caller} has no running turn"))
         } else if cancelled {
@@ -3787,7 +3845,7 @@ impl App {
             from_party,
             vec![to_party],
             transcript::Kind::Handoff,
-            json!({ "type": "ASK", "depth": depth, "ask": ask, "prompt": prompt, "status": status, "reason": reason, "origin": origin }),
+            json!({ "schema": 1, "type": "ASK", "depth": depth, "ask": ask, "prompt": prompt, "status": status, "reason": reason, "origin": origin }),
         )
         .durable()
         .linked(handoff_link);
@@ -3811,6 +3869,9 @@ impl App {
             prompt.clone(),
             LineKind::Handoff,
         );
+        if !request.is_empty() {
+            self.requests.insert(request, ask);
+        }
         self.pending_asks.insert(
             handoff_link.key,
             PendingAsk {
@@ -3823,6 +3884,16 @@ impl App {
             },
         );
         vec![handoff]
+    }
+
+    /// Settles every seat's queued asks before a thread reset (ADR 0035, decision 13).
+    fn settle_all_queued(&mut self, why: &str, status: &str) -> Vec<Effect> {
+        let ids: Vec<String> = self.seats.iter().map(|s| s.id.clone()).collect();
+        let mut effects = vec![];
+        for id in ids {
+            effects.extend(self.settle_queued(&id, why, status));
+        }
+        effects
     }
 
     /// Drops `id`'s queued work before its queue is cleared. A queued ask is already
@@ -3859,6 +3930,72 @@ impl App {
         effects
     }
 
+    /// A NOTE (ADR 0035, decision 5): shown to the user, recorded, and it starts nothing. Only
+    /// the talk switch and the policy are checked; it is not queued and takes no turn.
+    fn noted(
+        &mut self,
+        ask: u64,
+        caller: &str,
+        to: &str,
+        prompt: String,
+        origin: Option<u64>,
+        depth: u32,
+    ) -> Vec<Effect> {
+        let refusal = if origin.is_none() {
+            Some(format!("{caller} has no running turn"))
+        } else if !self.talk_on {
+            Some("talk between models is off".into())
+        } else if !self
+            .registry
+            .talk
+            .allow
+            .get(caller)
+            .is_some_and(|t| t.iter().any(|x| x == to))
+        {
+            Some(format!("the talk policy doesn't let {caller} ask {to}"))
+        } else {
+            None
+        };
+        let status = if refusal.is_some() {
+            "blocked"
+        } else {
+            "shown"
+        };
+        let link = Link {
+            key: self.next_key(),
+            turn: origin.unwrap_or(0),
+            parent: self.seat_mut(caller).map_or(0, |s| s.delivery_key),
+        };
+        let (from_party, to_party) = (self.party(caller), self.party(to));
+        let note = record(
+            from_party,
+            vec![to_party],
+            transcript::Kind::Handoff,
+            json!({ "schema": 1, "type": "NOTE", "depth": depth, "ask": ask, "prompt": prompt, "status": status, "reason": refusal, "origin": origin }),
+        )
+        .durable()
+        .linked(link);
+        let text = match &refusal {
+            Some(why) => format!("blocked: {why}"),
+            None => {
+                self.push(
+                    &format!("{}{caller} → {to} (note)", indent(depth)),
+                    prompt,
+                    LineKind::Info,
+                );
+                "noted: shown to the user".to_string()
+            }
+        };
+        vec![
+            note,
+            Effect::Answer {
+                ask,
+                text,
+                refused: refusal.is_some(),
+            },
+        ]
+    }
+
     /// The loop wrote an accepted ask's record: recheck it, then acknowledge and dispatch it.
     fn ask_saved(&mut self, key: u64) -> Vec<Effect> {
         let Some(pending) = self.pending_asks.remove(&key) else {
@@ -3883,7 +4020,7 @@ impl App {
                 from_party,
                 vec![to_party],
                 transcript::Kind::Handoff,
-                json!({ "type": "ASK", "depth": depth, "ask": ask, "prompt": prompt, "status": "blocked", "reason": why, "origin": origin }),
+                json!({ "schema": 1, "type": "ASK", "depth": depth, "ask": ask, "prompt": prompt, "status": "blocked", "reason": why, "origin": origin }),
             )
             .durable()
             .linked(link);
@@ -3986,7 +4123,7 @@ impl App {
             from_party,
             vec![to_party],
             transcript::Kind::Handoff,
-            json!({ "type": "REPLY", "ask": asked.ask, "depth": asked.depth, "status": status, "refused": refused, "text": text }),
+            json!({ "schema": 1, "type": "REPLY", "ask": asked.ask, "depth": asked.depth, "status": status, "refused": refused, "text": text }),
         )
         .durable()
         .linked(link)]
@@ -5903,6 +6040,8 @@ mod tests {
             caller: caller.into(),
             to: to.into(),
             prompt: format!("question {ask}"),
+            kind: "ASK".into(),
+            request: String::new(),
         });
         let saved: Vec<u64> = effects
             .iter()
@@ -6114,6 +6253,60 @@ mod tests {
     }
 
     #[test]
+    fn a_note_is_shown_and_starts_nothing() {
+        let mut app = App::default();
+        type_line(&mut app, "@claude go");
+        type_line(&mut app, "/talk on");
+        let effects = app.update(Event::Asked {
+            ask: 5,
+            caller: "claude".into(),
+            to: "codex".into(),
+            prompt: "heads up".into(),
+            kind: "NOTE".into(),
+            request: String::new(),
+        });
+        assert!(started(&effects).is_empty(), "a note starts no turn");
+        let (_, text, refused) = answer(&effects).expect("a note is answered");
+        assert!(!refused && text.starts_with("noted"), "{text}");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::Record { event, .. }
+            if event.payload["type"] == "NOTE" && event.payload["status"] == "shown"))
+        );
+        assert!(app.pending_asks.is_empty(), "nothing waits for a reply");
+    }
+
+    #[test]
+    fn a_retried_call_is_the_same_ask() {
+        let mut app = App::default();
+        type_line(&mut app, "@claude go");
+        type_line(&mut app, "/talk on");
+        let call = |app: &mut App, ask: u64| {
+            app.update(Event::Asked {
+                ask,
+                caller: "claude".into(),
+                to: "codex".into(),
+                prompt: "q".into(),
+                kind: "ASK".into(),
+                request: "T1#7".into(),
+            })
+        };
+        let first = call(&mut app, 1);
+        // The write is confirmed, then the ask dispatches (ADR 0035, decision 3).
+        let record = first.iter().find_map(|e| match e {
+            Effect::Record { link, .. } => Some(link.key),
+            _ => None,
+        });
+        let first = app.update(Event::AskSaved(record.expect("recorded")));
+        assert!(started(&first).iter().any(|id| id == "codex"));
+        let retry = call(&mut app, 2);
+        assert!(started(&retry).is_empty(), "the retry starts nothing");
+        let (_, text, _) = answer(&retry).expect("the retry is acknowledged");
+        assert!(text.contains("already accepted as ask 1"), "{text}");
+    }
+
+    #[test]
     fn esc_before_the_record_is_written_answers_the_ask_once() {
         let mut app = App::default();
         type_line(&mut app, "@claude go");
@@ -6122,6 +6315,8 @@ mod tests {
             caller: "claude".into(),
             to: "codex".into(),
             prompt: "q".into(),
+            kind: "ASK".into(),
+            request: String::new(),
         });
         let record = effects
             .iter()
@@ -6149,6 +6344,8 @@ mod tests {
             caller: "claude".into(),
             to: "codex".into(),
             prompt: "q".into(),
+            kind: "ASK".into(),
+            request: String::new(),
         });
         assert!(
             answer(&effects).is_none(),
