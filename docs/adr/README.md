@@ -39,7 +39,7 @@ Implementation order: see the note under the table.
 | [0032](0032-instance-lifecycle.adr) | Removing an instance: refused while it is in use | Accepted |
 | [0033](0033-usage-per-instance.adr) | Usage per model, one plan window per account (amends 0014; decided, not built) | Accepted |
 | [0034](0034-instance-add-and-remove.adr) | Adding and removing instances from the chat | Accepted |
-| [0036](0036-instance-presentation.adr) | How instances are shown in the chat | Proposed |
+| [0036](0036-instance-presentation.adr) | How instances are shown in the chat | Accepted |
 | [0035](0035-shared-space-and-point-to-point-messages.adr) | Shared conversation space and point-to-point messages (temporary; replaces the model-to-model part of 0007) | Accepted |
 
 Implementation order follows dependencies, not numbers: 0001, 0002, 0010, 0004, 0011,

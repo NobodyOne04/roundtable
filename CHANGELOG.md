@@ -47,6 +47,7 @@
 - Transcript, sessions and logs are readable by the owner only (data folder 0700, files 0600)
 
 ### Changed
+- The chat and the context pane show each instance by its name, with its `@id`, model and state; a removed instance shows `(removed)`; instances of one CLI share a colour (ADR 0036)
 - `/usage` groups tokens and cost by model rather than by model id (ADR 0033)
 - Notes between models (NOTE), retry-safe asks, and archived threads after a restart (ADR 0035)
 - Asks between models no longer block the caller: an ask is acknowledged at once, queued behind a busy model (cap `queue_max`, default 100), and its reply reaches the caller's next prompt; asks nest up to `max_depth` (default 6); a finished caller no longer cancels its asks (ADR 0035)

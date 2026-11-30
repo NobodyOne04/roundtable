@@ -205,9 +205,14 @@ fn draw_chat(frame: &mut Frame, app: &App, area: Rect) -> usize {
     let mut entry_start = Vec::with_capacity(app.lines.len() + 1);
     for (i, line) in app.lines.iter().enumerate() {
         entry_start.push(lines.len());
-        for l in chat_lines(line, selected == Some(i))
-            .into_iter()
-            .flat_map(|l| split_tall(l, width))
+        for l in chat_lines(
+            line,
+            selected == Some(i),
+            &|who| app.display_who(who),
+            &|who| speaker_colour(app, who),
+        )
+        .into_iter()
+        .flat_map(|l| split_tall(l, width))
         {
             let rows = Paragraph::new(l.clone())
                 .wrap(Wrap { trim: false })
@@ -343,7 +348,9 @@ fn draw_context(frame: &mut Frame, app: &App, area: Rect) {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
     for r in app.context_rows() {
-        let name = Style::new().fg(colour(&r.id)).add_modifier(Modifier::BOLD);
+        let name = Style::new()
+            .fg(speaker_colour(app, &r.id))
+            .add_modifier(Modifier::BOLD);
         let state = Style::new().add_modifier(if r.state == "streaming" {
             Modifier::ITALIC
         } else {
@@ -357,10 +364,19 @@ fn draw_context(frame: &mut Frame, app: &App, area: Rect) {
                 let local = |s: i64| roundtable::limits::local_ms(s, crate::utc_offset_at);
                 roundtable::limits::when(local(until), local(now as i64 / 1000))
             });
+        // The name (ADR 0036), then the id it routes by and the model it runs.
         rows.push(Line::from(vec![
-            Span::styled(r.id.clone(), name),
+            Span::styled(r.name.clone(), name),
             Span::styled(format!(" {}", r.state), state),
         ]));
+        let route = match &r.model {
+            Some(model) => format!("  @{} · {model}", r.id),
+            None => format!("  @{}", r.id),
+        };
+        rows.push(Line::styled(
+            route,
+            Style::new().add_modifier(Modifier::DIM),
+        ));
         // Own rows: the pane is 28 columns inside. A date (a week away) doesn't fit beside
         // the label, so it goes on the next row.
         if let Some(when) = limited {
@@ -420,6 +436,17 @@ fn clip(text: &str, width: usize) -> String {
     }
 }
 
+/// A speaker's colour: its provider's, so `claude-2` matches `claude` (ADR 0036).
+fn speaker_colour(app: &App, who: &str) -> Color {
+    let id = who.split(' ').next().unwrap_or(who);
+    match app.provider_of(id) {
+        Some("claude") => Color::Magenta,
+        Some("codex") => Color::Blue,
+        Some(_) => Color::Green,
+        None => colour(id),
+    }
+}
+
 /// Stable colour per speaker, from the 16-colour palette (ADR 0009). With archminimal in
 /// Ghostty these are its own colours: claude magenta, codex blue, free models green, you
 /// the plain foreground, roundtable's notes dark grey.
@@ -434,9 +461,16 @@ fn colour(who: &str) -> Color {
     }
 }
 
-pub fn chat_lines(line: &ChatLine, selected: bool) -> Vec<Line<'static>> {
+/// `label` turns a speaker's id into what the chat shows; `speaker` gives its colour
+/// (ADR 0036): by provider, so two instances of one CLI share it.
+pub fn chat_lines(
+    line: &ChatLine,
+    selected: bool,
+    label: &dyn Fn(&str) -> String,
+    speaker: &dyn Fn(&str) -> Color,
+) -> Vec<Line<'static>> {
     let mut who = Style::new()
-        .fg(colour(&line.who))
+        .fg(speaker(&line.who))
         .add_modifier(Modifier::BOLD);
     if selected {
         who = who.add_modifier(Modifier::REVERSED);
@@ -445,8 +479,8 @@ pub fn chat_lines(line: &ChatLine, selected: bool) -> Vec<Line<'static>> {
     // Tool and handoff lines: one row until expanded (ADR 0009).
     if line.expandable() {
         let (head, marker) = match line.kind {
-            LineKind::Tool => (format!("  ⎿ {} ran ", line.who), "tool"),
-            _ => (format!("  ⎿ {} ", line.who), "handoff"),
+            LineKind::Tool => (format!("  ⎿ {} ran ", label(&line.who)), "tool"),
+            _ => (format!("  ⎿ {} ", label(&line.who)), "handoff"),
         };
         let arrow = if line.expanded { "▾" } else { "▸" };
         let mut out = vec![Line::from(vec![
@@ -483,7 +517,7 @@ pub fn chat_lines(line: &ChatLine, selected: bool) -> Vec<Line<'static>> {
         LineKind::Reply(Outcome::Failed) => " [failed]",
         _ => "",
     };
-    let head = Span::styled(format!("{} › ", line.who), who);
+    let head = Span::styled(format!("{} › ", label(&line.who)), who);
     // Replies are Markdown (ADR 0009); everything else is plain text.
     let mut rows = if matches!(line.kind, LineKind::Reply(_) | LineKind::Streaming) {
         markdown(&line.text)

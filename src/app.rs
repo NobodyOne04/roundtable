@@ -370,6 +370,9 @@ pub struct ThreadRow {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ContextRow {
     pub id: String,
+    /// The display name (ADR 0030), and the model it runs (ADR 0036).
+    pub name: String,
+    pub model: Option<String>,
     pub role: Option<String>,
     /// idle, streaming, unavailable, disabled.
     pub state: &'static str,
@@ -781,6 +784,8 @@ pub struct App {
     run: String,
     /// Identities of removed models, in every thread: their grants never come back (ADR 0032).
     removed: std::collections::BTreeSet<String>,
+    /// Removed models by id, with their names: history keeps them (ADR 0036).
+    removed_names: BTreeMap<String, String>,
     /// Origins and transcript keys (`Link`) share this counter, so an origin is also the
     /// key of its user message.
     next_origin: u64,
@@ -844,6 +849,7 @@ impl App {
             archived: false,
             run: ulid::Ulid::generate().to_string(),
             removed: Default::default(),
+            removed_names: BTreeMap::new(),
             next_origin: 1,
             last_origin: 0,
             quit_armed: false,
@@ -1364,6 +1370,8 @@ impl App {
                 });
                 Some(ContextRow {
                     id: p.id.clone(),
+                    name: p.name.clone(),
+                    model: p.model.clone(),
                     role: p.role.clone(),
                     state,
                     fill,
@@ -1735,6 +1743,10 @@ impl App {
                 if let Some(identity) = e.payload["identity"].as_str() {
                     self.grants.retain(|g| g.identity != identity);
                 }
+                if let Some(id) = e.payload["removed"].as_str() {
+                    let name = e.payload["name"].as_str().unwrap_or(id);
+                    self.removed_names.insert(id.to_string(), name.to_string());
+                }
                 continue;
             }
             if let (Some(identity), Some(tool), Some(rule)) = (
@@ -2090,6 +2102,45 @@ impl App {
         }
     }
 
+    /// The provider a speaker belongs to, for its colour (ADR 0036): `claude`, `codex`, or
+    /// `openai` for a free model; `None` for the ones that are not models.
+    pub fn provider_of(&self, id: &str) -> Option<&'static str> {
+        self.registry.get(id).map(|p| match p.adapter {
+            Adapter::Cli(agent::Kind::Claude) => "claude",
+            Adapter::Cli(agent::Kind::Codex) => "codex",
+            Adapter::OpenAi => "openai",
+        })
+    }
+
+    /// How a speaker is shown (ADR 0036): its display name, `(removed)` once it is gone. The id
+    /// is what routes and what the transcript records; this is only the label.
+    pub fn label_of(&self, id: &str) -> String {
+        if let Some(p) = self.registry.get(id) {
+            return p.name.clone();
+        }
+        match self.removed_names.get(id) {
+            Some(name) => format!("{name} (removed)"),
+            None => id.to_string(),
+        }
+    }
+
+    /// A chat label such as `claude → codex (may edit)` with each speaker's label
+    /// (ADR 0036); the rest of the text is kept.
+    pub fn display_who(&self, who: &str) -> String {
+        who.split(" → ")
+            .map(|part| {
+                let (word, rest) = part.split_once(' ').map_or((part, ""), |(w, r)| (w, r));
+                let label = self.label_of(word);
+                if rest.is_empty() {
+                    label
+                } else {
+                    format!("{label} {rest}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" → ")
+    }
+
     /// The removed identities saved by an earlier run (the loop reads `removed.json` at start).
     pub fn load_removed(&mut self, identities: std::collections::BTreeSet<String>) {
         self.removed = identities;
@@ -2132,11 +2183,17 @@ impl App {
         let mut effects = self.settle_queued(id, "the model was removed", "refused");
         self.grants.retain(|g| g.participant != id);
         effects.extend(self.apply_registry(next, checks, true));
+        let name = self
+            .registry
+            .get(id)
+            .map_or(id, |p| p.name.as_str())
+            .to_string();
+        self.removed_names.insert(id.to_string(), name.clone());
         let tombstone = record(
             router(),
             vec![self.party(id)],
             transcript::Kind::Settle,
-            json!({ "removed": id, "identity": identity }),
+            json!({ "removed": id, "identity": identity, "name": name }),
         )
         .durable();
         effects.push(tombstone);
@@ -6878,6 +6935,28 @@ mod tests {
                 json!({"text": "from the old endpoint", "status": "complete"}),
             ),
         ]
+    }
+
+    #[test]
+    fn speakers_show_their_names_and_removed_ones_say_so() {
+        let mut app = App::default();
+        reload(
+            &mut app,
+            &format!("{DEFAULT_FILE}{LLAMA}").replacen(
+                "id = \"codex\"",
+                "id = \"codex\"\nname = \"Reviewer\"",
+                1,
+            ),
+        );
+        assert_eq!(
+            app.display_who("claude → codex (may edit)"),
+            "claude → Reviewer (may edit)"
+        );
+        type_line(&mut app, "/model remove llama");
+        assert_eq!(
+            app.display_who("llama → claude"),
+            "llama (removed) → claude"
+        );
     }
 
     #[test]
