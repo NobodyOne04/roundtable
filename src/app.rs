@@ -168,6 +168,8 @@ pub enum FileEdit {
         enabled: bool,
     },
     Default(String),
+    /// Removes a model's `[[model]]` table (ADR 0032).
+    Remove(String),
     /// `[talk] enabled`, the global switch for model-to-model talk.
     Talk(bool),
     /// `[talk] allow.<from>`: the full list of who `from` may ask.
@@ -1615,6 +1617,7 @@ impl App {
             }
             ["/model", "enable", id] => self.set_enabled(id, true),
             ["/model", "disable", id] => self.set_enabled(id, false),
+            ["/model", "remove", id] => self.remove_model(id),
             ["/model", "use", id] => self.use_default(id),
             ["/handoff", ..] => self.handoff(&words[1..]),
             ["/talk", state @ ("on" | "off")] => {
@@ -1697,10 +1700,20 @@ impl App {
         }
         // The thread's own grants come back (ADR 0018); `same` below keeps only the ones of
         // destinations that still are what they were.
-        for e in events
-            .iter()
-            .filter(|e| e.kind == transcript::Kind::Approval)
-        {
+        for e in events.iter().filter(|e| {
+            matches!(
+                e.kind,
+                transcript::Kind::Approval | transcript::Kind::Settle
+            )
+        }) {
+            // A removed model's identity drops the grants it had so far (ADR 0029, 0032): a
+            // model re-added later does not inherit them.
+            if e.kind == transcript::Kind::Settle {
+                if let Some(identity) = e.payload["identity"].as_str() {
+                    self.grants.retain(|g| g.identity != identity);
+                }
+                continue;
+            }
             if let (Some(identity), Some(tool), Some(rule)) = (
                 e.from.identity.clone(),
                 e.payload["grant"]["tool"].as_str(),
@@ -2051,6 +2064,56 @@ impl App {
         } else {
             rows.join("\n")
         }
+    }
+
+    /// `/model remove <id>` (ADR 0032): refused while the model is in use. The removal writes a
+    /// tombstone, so grants of the removed identity do not come back on resume (ADR 0029).
+    fn remove_model(&mut self, id: &str) -> Vec<Effect> {
+        let Some(identity) = self.registry.get(id).map(|p| p.identity.clone()) else {
+            self.push("roundtable", format!("no model `{id}`"), LineKind::Error);
+            return vec![];
+        };
+        let talk = &self.registry.talk;
+        let in_use = if self.registry.default() == Some(id) {
+            Some("it is the default: /model use another first")
+        } else if self.registry.writer() == Some(id) {
+            Some("it is the writer: name another writer first")
+        } else if talk
+            .allow
+            .iter()
+            .any(|(from, to)| from == id || to.iter().any(|t| t == id))
+        {
+            Some("it is named in [talk].allow: change that first")
+        } else if self.seats.iter().any(|s| s.id == id && (s.busy || s.held)) {
+            Some("it is answering: Esc first, then remove")
+        } else {
+            None
+        };
+        if let Some(why) = in_use {
+            self.push(
+                "roundtable",
+                format!("`{id}` not removed: {why}"),
+                LineKind::Error,
+            );
+            return vec![];
+        }
+        let mut next = self.registry.clone();
+        next.participants.retain(|p| p.id != id);
+        let checks = self.checks.clone();
+        let mut effects = self.settle_queued(id, "the model was removed", "refused");
+        self.grants.retain(|g| g.participant != id);
+        effects.extend(self.apply_registry(next, checks, true));
+        let tombstone = record(
+            router(),
+            vec![self.party(id)],
+            transcript::Kind::Settle,
+            json!({ "removed": id, "identity": identity }),
+        )
+        .durable();
+        effects.push(tombstone);
+        effects.push(Effect::EditRegistry(FileEdit::Remove(id.into())));
+        self.push("roundtable", format!("removed {id}"), LineKind::Info);
+        effects
     }
 
     fn set_enabled(&mut self, id: &str, enabled: bool) -> Vec<Effect> {
@@ -6650,6 +6713,81 @@ mod tests {
                 json!({"text": "from the old endpoint", "status": "complete"}),
             ),
         ]
+    }
+
+    #[test]
+    fn a_model_in_use_is_not_removed_and_an_idle_one_is() {
+        let mut app = App::default();
+        reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+        for id in ["claude", "codex"] {
+            type_line(&mut app, &format!("/model remove {id}"));
+            assert!(
+                last_text(&app).contains("not removed"),
+                "{id} is the default, the writer, or in allow: {}",
+                last_text(&app)
+            );
+        }
+        let effects = type_line(&mut app, "/model remove llama");
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::EditRegistry(FileEdit::Remove(id)) if id == "llama")),
+            "{effects:?}"
+        );
+        assert!(
+            app.registry.get("llama").is_none(),
+            "gone from this session too"
+        );
+    }
+
+    #[test]
+    fn a_removed_identity_takes_its_grants_with_it_on_resume() {
+        use transcript::{Kind, Party};
+        let mut app = App::default();
+        reload(&mut app, DEFAULT_FILE);
+        let claude = app.registry.get("claude").unwrap().identity.clone();
+        let line = |seq, kind, payload: serde_json::Value| transcript::EventLine {
+            seq,
+            ts: 0,
+            turn: None,
+            parent: None,
+            from: Party {
+                id: "claude".into(),
+                identity: Some(claude.clone()),
+            },
+            to: vec![],
+            kind,
+            payload,
+            tokens_in: None,
+            tokens_out: None,
+        };
+        let grant = line(
+            1,
+            Kind::Approval,
+            serde_json::json!({"grant": {"tool": "Bash", "rule": "ls"}}),
+        );
+        let tombstone = line(
+            2,
+            Kind::Settle,
+            serde_json::json!({"removed": "claude", "identity": claude}),
+        );
+        let later = line(
+            3,
+            Kind::Approval,
+            serde_json::json!({"grant": {"tool": "Bash", "rule": "pwd"}}),
+        );
+        app.resume(
+            "t".into(),
+            &[grant.clone(), tombstone.clone(), later],
+            &BTreeMap::new(),
+            None,
+        );
+        assert_eq!(
+            app.grants.len(),
+            1,
+            "only the grant after the removal survives"
+        );
+        assert_eq!(app.grants[0].rule, "pwd");
     }
 
     #[test]

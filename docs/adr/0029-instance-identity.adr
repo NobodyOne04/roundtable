@@ -1,6 +1,6 @@
 # 0029. An instance's identity: legacy formula, plus a token for new instances
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 
 A destination's identity decides which grants and history belong to it
@@ -35,3 +35,10 @@ and re-added under the same id has the same identity, so it would inherit the ol
 - Tests: two same-model instances have different grants; a legacy entry keeps its old
   identity; a removed and re-added id gets a new identity and no grants; duplicate tokens
   are refused.
+
+## Implementation status (2026-12-01)
+- Built: the optional `instance` token on an entry; the identity includes it when present; two
+  entries with one token are refused on parse; legacy entries keep their identity (tested).
+- Built: `/model remove` writes a tombstone with the removed identity, and on resume the grants
+  of that identity recorded before it are dropped (ADR 0032).
+- Not yet: writing a token when an instance is added. That belongs to the add flow (ADR 0034).

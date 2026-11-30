@@ -282,11 +282,11 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 
 ### Next, by priority (each with its own ADR; proposals await review)
 
-**Priority 1: safety, before several instances**
+**Priority 1: safety, before several instances (accepted; built, see each ADR's status)**
 
-- [0029](docs/adr/0029-instance-identity.adr): instance identity. A re-added instance must not inherit old approvals.
-- [0032](docs/adr/0032-instance-lifecycle.adr): removing an instance. Refused while it is the default, the writer, or in `[talk].allow`.
-- [0031](docs/adr/0031-writer-with-several-instances.adr): one writer per checkout. A re-added instance does not regain the writer role.
+- [0029](docs/adr/0029-instance-identity.adr): instance identity. Built: the token and the removal tombstone; writing tokens waits for the add flow.
+- [0032](docs/adr/0032-instance-lifecycle.adr): removing an instance. Built: `/model remove`; mirror cleanup is still manual.
+- [0031](docs/adr/0031-writer-with-several-instances.adr): one writer per checkout. Built through the removal refusals.
 
 **Priority 2: the instance model**
 

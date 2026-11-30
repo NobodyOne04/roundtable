@@ -70,8 +70,8 @@ pub const COMMANDS: &[Command] = &[
     },
     Command {
         name: "/model",
-        args: "add | enable|disable|use|test <id>",
-        help: "add a free model step by step; switch one on or off, make it the default, or ping it",
+        args: "add | enable|disable|use|test|remove <id>",
+        help: "add a free model step by step; switch one on or off, make it the default, ping it, or remove it (when nothing uses it)",
     },
     Command {
         name: "/talk",
@@ -131,7 +131,12 @@ pub fn complete(input: &str, ids: &[String]) -> Vec<String> {
     }
     let takes_id = matches!(
         words.as_slice(),
-        ["/context" | "/compact", _] | ["/model", "enable" | "disable" | "use" | "test", _]
+        ["/context" | "/compact", _]
+            | [
+                "/model",
+                "enable" | "disable" | "use" | "test" | "remove",
+                _
+            ]
     );
     if takes_id {
         return ids
