@@ -6,12 +6,51 @@ on:
 permissions:
   contents: read
 jobs:
-  check:
+  # Decides whether the change touches code. Docs-only changes (docs/, *.md, LICENSE) skip the
+  # tools below; `check` still reports success, so the required check never waits.
+  changes:
     runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then base="$PR_BASE"; else base="$PUSH_BEFORE"; fi
+          code=true
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] \
+             && changed=$(git diff --name-only "$base" "$HEAD_SHA"); then
+            code=false
+            while read -r file; do
+              case "$file" in
+                docs/*|*.md|LICENSE) ;;
+                *) code=true; break ;;
+              esac
+            done <<< "$changed"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "code changed: $code"
+  check:
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - if: needs.changes.outputs.code == 'true'
+        uses: actions/checkout@v4
       # rustup reads rust-toolchain.toml and installs the pinned toolchain with rustfmt and clippy.
-      - uses: taiki-e/install-action@nextest
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo nextest run --locked
+      - if: needs.changes.outputs.code == 'true'
+        uses: taiki-e/install-action@nextest
+      - if: needs.changes.outputs.code == 'true'
+        run: cargo fmt --check
+      - if: needs.changes.outputs.code == 'true'
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - if: needs.changes.outputs.code == 'true'
+        run: cargo nextest run --locked
+      - if: needs.changes.outputs.code != 'true'
+        run: 'echo "docs only, no code changed, nothing to check"'
