@@ -1,6 +1,6 @@
 # 0036. How instances are shown in the chat
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 
 With several instances, the user must tell them apart, route to one by `@id`, and still read
@@ -30,3 +30,11 @@ history where an instance has been removed. Adding and removing are in
     ([0009](0009-tui-layout.adr)), and names already tell them apart.
 - Tests: two same-provider instances render with their own names; a removed instance's lines
   show `(removed)`; the pane shows one block per instance with its state.
+
+## Implementation status (2026-12-01)
+- Built: the chat shows each speaker's display name (ADR 0030); the id still routes and is what
+  the transcript records. Colour is by provider, so two instances of one CLI share it.
+- Built: each context block shows the name, the `@id` it routes by, the model, and its state.
+- Built: a removed instance shows `name (removed)` in history. The name is kept in the removal
+  record; a removal made before this build shows the id.
+- Not yet: completion offering names beside ids. Routing is still by id only.
