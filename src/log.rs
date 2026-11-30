@@ -1,15 +1,16 @@
 //! `/log` (ADR 0024): the whole thread as Markdown, built from the transcript, never from
 //! the screen, so it copies cleanly in an editor.
 
-use crate::transcript::{EventLine, Kind, day_of};
+use crate::transcript::{EventLine, Kind, Party, day_of};
 
 /// One rendered piece of the thread: a message, a tool line, an error. `/handoff`
-/// (ADR 0020) checks each against who it came from and went to.
+/// (ADR 0020) checks each against who it came from and went to, by identity too: a
+/// repointed model keeps its id but is not the one that saw the thread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub text: String,
-    pub from: String,
-    pub to: Vec<String>,
+    pub from: Party,
+    pub to: Vec<Party>,
     /// A message (yours or a model's), as opposed to a tool line or an error.
     pub message: bool,
 }
@@ -106,8 +107,8 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
         }
         list.push(Entry {
             text: out,
-            from: e.from.id.clone(),
-            to: to.iter().map(|t| (*t).to_string()).collect(),
+            from: e.from.clone(),
+            to: e.to.clone(),
             message,
         });
     }

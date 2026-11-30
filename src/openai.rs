@@ -246,43 +246,52 @@ fn compact_system(id: &str) -> String {
     )
 }
 
-/// `/compact`'s chunks (ADR 0021): the exchanges in order, rendered as text, each chunk
-/// small enough to fit the window next to the instruction, the carried summary (at most
-/// `carried` tokens) and the summary's output budget. `Err` when one exchange alone is
-/// too big, or the window too small to carry a summary.
-pub fn compact_chunks(
-    id: &str,
-    window: u64,
-    carried: u64,
-    exchanges: &[(String, String)],
-) -> Result<Vec<String>, String> {
-    let output = window / 4;
-    let fixed = estimate(&compact_system(id)) + carried + output + 64;
-    let Some(room) = window.checked_sub(fixed).filter(|room| *room > 0) else {
-        return Err(format!(
-            "the window ({window} tokens) is too small to summarize in"
-        ));
+/// The text of a `/compact` chunk that fits the window (ADR 0021), as `fit` counts it: the
+/// window less the output budget, less the instruction and the wrapper around the summary and
+/// the chunk. `summary` is the carried summary's estimate, `None` for none. The parts are
+/// estimated separately: `estimate` is subadditive, so this never lets through a prompt `fit`
+/// would refuse. `Err` when the window is too small for that.
+fn chunk_room(id: &str, window: u64, summary: Option<u64>) -> Result<u64, String> {
+    let wrapper = match summary {
+        Some(tokens) => {
+            estimate("Earlier summary:\n") + tokens + estimate("\n\nThe conversation since:\n")
+        }
+        None => estimate("The conversation:\n"),
     };
-    let mut chunks: Vec<String> = vec![];
-    let mut current = String::new();
-    for (n, (prompt, reply)) in exchanges.iter().enumerate() {
+    let fixed = estimate(&compact_system(id)) + 4 + wrapper + 4;
+    (window - window / 4)
+        .checked_sub(fixed)
+        .filter(|room| *room > 0)
+        .ok_or_else(|| format!("the window ({window} tokens) is too small to summarize in"))
+}
+
+/// `/compact`'s next chunk (ADR 0021): the leading exchanges that fit `room`, rendered as
+/// text, with how many exchanges it took. `Err` when the next exchange alone is too big.
+fn compact_chunk(
+    id: &str,
+    room: u64,
+    batch: u64,
+    exchanges: &[(String, String)],
+) -> Result<(String, usize), String> {
+    let mut chunk = String::new();
+    let mut taken = 0;
+    for (prompt, reply) in exchanges {
         let text = format!("user → {id}: {prompt}\n{id}: {reply}\n\n");
-        let cost = estimate(&text);
-        if cost > room {
-            return Err(format!(
-                "exchange {} alone (~{cost} tokens) doesn't fit the {room} tokens a chunk may use",
-                n + 1
-            ));
+        // The first exchange may use the whole room; `batch` only limits what joins it.
+        let cap = if taken == 0 { room } else { batch.min(room) };
+        if estimate(&chunk) + estimate(&text) > cap {
+            if taken == 0 {
+                return Err(format!(
+                    "an exchange (~{} tokens) doesn't fit the {room} tokens left after the summary",
+                    estimate(&text)
+                ));
+            }
+            break;
         }
-        if !current.is_empty() && estimate(&current) + cost > room {
-            chunks.push(std::mem::take(&mut current));
-        }
-        current.push_str(&text);
+        chunk.push_str(&text);
+        taken += 1;
     }
-    if !current.is_empty() {
-        chunks.push(current);
-    }
-    Ok(chunks)
+    Ok((chunk, taken))
 }
 
 /// Runs `/compact` for `id` (ADR 0021): one request per chunk, each carrying the summary so
@@ -337,48 +346,84 @@ async fn summarize(
     chat.system = compact_system(id);
     chat.summary = None;
     chat.history = Arc::default();
+    // Refused before any request: an exchange too big for a chunk that carries a summary of
+    // the output budget's size (or the previous one's), as before. A bigger summary can still
+    // fail a later chunk, and then the error says so.
     let carried = previous.as_deref().map_or(0, estimate).max(chat.max_output);
-    let mut summary = previous;
-    for chunk in compact_chunks(id, window, carried, &exchanges)? {
-        chat.prompt = match &summary {
-            Some(earlier) => {
-                format!("Earlier summary:\n{earlier}\n\nThe conversation since:\n{chunk}")
-            }
-            None => format!("The conversation:\n{chunk}"),
-        };
-        let (messages, _) = fit(&chat, &[])?;
-        text.lock().expect("text").clear();
-        let mut reason = None;
-        let mut retried = false;
-        loop {
-            let attempt = tokio::select! {
-                _ = cancel.cancelled() => Attempt::Done(Outcome::Interrupted),
-                attempt = request(&client, &chat, key.as_deref(), messages.clone(), &collect, &mut reason) => attempt,
-            };
-            match attempt {
-                Attempt::Done(Outcome::Complete) => break,
-                Attempt::Done(outcome) => return Err(failed(outcome)),
-                Attempt::ServerError(_) if !retried => {
-                    retried = true;
-                    tokio::select! {
-                        _ = cancel.cancelled() => return Err("cancelled".into()),
-                        _ = tokio::time::sleep(RETRY_BACKOFF) => {}
-                    }
-                }
-                Attempt::ServerError(why) | Attempt::TooLong(why) => return Err(why),
-            }
-        }
-        if reason.as_deref() == Some("length") {
+    let room = chunk_room(id, window, Some(carried))?;
+    for (n, (prompt, reply)) in exchanges.iter().enumerate() {
+        let cost = estimate(&format!("user → {id}: {prompt}\n{id}: {reply}\n\n"));
+        if cost > room {
             return Err(format!(
-                "the summary was cut off at its budget of {} tokens",
-                chat.max_output
+                "exchange {} alone (~{cost} tokens) doesn't fit the {room} tokens a chunk may use",
+                n + 1
             ));
         }
-        let done = text.lock().expect("text").trim().to_string();
-        if done.is_empty() {
-            return Err("the summary came back empty".into());
-        }
+    }
+    let mut summary = previous;
+    let mut rest: &[(String, String)] = &exchanges;
+    // Once the provider refused a size, later chunks stay under half of it, and grow back
+    // after each success: a refusal costs a retry, not one request per exchange after it.
+    let mut limit = u64::MAX;
+    while !rest.is_empty() {
+        // Sized from the summary it carries. A provider counting tokens denser than the
+        // estimate refuses a chunk: it is retried with half its exchanges, and `rest` only
+        // moves on once a chunk has been summarized.
+        let room = chunk_room(id, window, summary.as_deref().map(estimate))?;
+        let (taken, done) = loop {
+            let (chunk, taken) = compact_chunk(id, room, limit, rest)?;
+            chat.prompt = match &summary {
+                Some(earlier) => {
+                    format!("Earlier summary:\n{earlier}\n\nThe conversation since:\n{chunk}")
+                }
+                None => format!("The conversation:\n{chunk}"),
+            };
+            let (messages, _) = fit(&chat, &[])?;
+            text.lock().expect("text").clear();
+            let mut reason = None;
+            let mut retried = false;
+            let refused = loop {
+                let attempt = tokio::select! {
+                    _ = cancel.cancelled() => Attempt::Done(Outcome::Interrupted),
+                    attempt = request(&client, &chat, key.as_deref(), messages.clone(), &collect, &mut reason) => attempt,
+                };
+                match attempt {
+                    Attempt::Done(Outcome::Complete) => break None,
+                    Attempt::Done(outcome) => return Err(failed(outcome)),
+                    Attempt::ServerError(_) if !retried => {
+                        retried = true;
+                        tokio::select! {
+                            _ = cancel.cancelled() => return Err("cancelled".into()),
+                            _ = tokio::time::sleep(RETRY_BACKOFF) => {}
+                        }
+                    }
+                    Attempt::ServerError(why) => return Err(why),
+                    Attempt::TooLong(why) => break Some(why),
+                }
+            };
+            if let Some(why) = refused {
+                if taken > 1 {
+                    limit = estimate(&chunk) * 3 / 4; // smaller, and still batches
+                    continue;
+                }
+                return Err(why);
+            }
+            if reason.as_deref() == Some("length") {
+                return Err(format!(
+                    "the summary was cut off at its budget of {} tokens",
+                    chat.max_output
+                ));
+            }
+            let done = text.lock().expect("text").trim().to_string();
+            if done.is_empty() {
+                return Err("the summary came back empty".into());
+            }
+            break (taken, done);
+        };
+        rest = &rest[taken..];
         summary = Some(done);
+        // Probes a little more after each summarized chunk: one refusal does not cap the rest.
+        limit = limit.saturating_add(limit / 4);
     }
     summary.ok_or_else(|| "nothing to summarize".into())
 }
@@ -435,19 +480,21 @@ where
     }
     if !status.is_success() {
         let text = bounded_body(response, MAX_ERROR_BODY).await;
+        let code = error_code(&text);
         let mut message = provider_message(&text).unwrap_or(text);
         // Redact before truncating: cutting first could leave a piece of a key that no
         // longer matches it, and would leak.
         if let Some(key) = key {
             message = message.replace(key, "[redacted]");
         }
+        // Classified whole, before the cut for display: the phrase may lie past it.
+        let too_long = status.as_u16() == 400 && context_limit(&code, &message.to_lowercase());
         let message: String = message.chars().take(300).collect();
         let why = format!("{} {status}: {message}", chat.base_url);
         if status.is_server_error() {
             return Attempt::ServerError(why);
         }
-        let lower = message.to_lowercase();
-        if status.as_u16() == 400 && (lower.contains("context") || lower.contains("too long")) {
+        if too_long {
             return Attempt::TooLong(message);
         }
         // 429 and other 4xx: shown, never retried (free tiers, bad requests).
@@ -553,6 +600,11 @@ where
                 usage = Some((input, output));
             }
             if let Some(message) = event.pointer("/error/message").and_then(Value::as_str) {
+                // A context limit reported in the stream, before any reply, is refused like a 400.
+                let code = code_of(event.pointer("/error/code"));
+                if reply_chars.is_empty() && context_limit(&code, &message.to_lowercase()) {
+                    return Attempt::TooLong(message.to_string());
+                }
                 emit(PEvent::Error(format!("{}: {message}", chat.base_url))).await;
                 return Attempt::Done(Outcome::Failed);
             }
@@ -713,6 +765,49 @@ fn parse_models(text: &str) -> Result<Vec<(String, Option<u64>)>, String> {
     Ok(models)
 }
 
+/// An OpenAI-style error's `code`, or "".
+fn error_code(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .map(|v| code_of(v.pointer("/error/code")))
+        .unwrap_or_default()
+}
+
+/// An error code as text, whether the provider sends it as a string or a number.
+fn code_of(code: Option<&Value>) -> String {
+    match code {
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    }
+}
+
+/// A provider's refusal for input too long (ADR 0005): its code, or its message. `lower` is
+/// the message in lower case.
+fn context_limit(code: &str, lower: &str) -> bool {
+    // A rate limit is never a size refusal, whatever its wording says.
+    if code == "429" || code.contains("rate") {
+        return false;
+    }
+    code == "context_length_exceeded"
+        || [
+            "context_length",
+            "context length",
+            "context window",
+            "maximum context",
+            "context too long",
+            "available context size",
+            "context size",
+            "prompt length exceeds",
+            "prompt is too long",
+            "request too long",
+            "prompt too long",
+            "input is too long",
+            "input too long",
+        ]
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+}
+
 /// A provider's own error message from an OpenAI-style error body.
 fn provider_message(body: &str) -> Option<String> {
     let v: Value = serde_json::from_str(body).ok()?;
@@ -827,7 +922,14 @@ mod tests {
     fn compact_chunks_keep_order_and_refuse_what_cannot_fit() {
         let ex = |n: usize| (format!("q{n}"), "a".repeat(300));
         let exchanges: Vec<(String, String)> = (0..6).map(ex).collect();
-        let chunks = compact_chunks("m", 1_000, 250, &exchanges).unwrap();
+        let room = chunk_room("m", 1_000, None).unwrap();
+        let mut rest = &exchanges[..];
+        let mut chunks = vec![];
+        while !rest.is_empty() {
+            let (chunk, taken) = compact_chunk("m", room, room, rest).unwrap();
+            chunks.push(chunk);
+            rest = &rest[taken..];
+        }
         assert!(chunks.len() > 1, "{chunks:?}");
         let joined: String = chunks.concat();
         let order: Vec<usize> = (0..6)
@@ -835,15 +937,8 @@ mod tests {
             .collect();
         assert!(order.windows(2).all(|w| w[0] < w[1]), "chronological");
         let huge = vec![("q".to_string(), "a".repeat(3_000))];
-        assert!(
-            compact_chunks("m", 1_000, 250, &huge)
-                .unwrap_err()
-                .contains("exchange 1")
-        );
-        assert!(
-            compact_chunks("m", 200, 250, &exchanges).is_err(),
-            "no room at all"
-        );
+        assert!(compact_chunk("m", room, room, &huge).is_err());
+        assert!(chunk_room("m", 100, None).is_err(), "no room at all");
     }
 
     #[test]
@@ -988,10 +1083,138 @@ mod tests {
         (result.0, sent.unwrap_or_default())
     }
 
+    #[test]
+    fn a_context_limit_is_its_code_or_its_wording_and_a_timeout_is_not() {
+        assert!(context_limit(
+            "context_length_exceeded",
+            "Input is too long"
+        ));
+        assert!(context_limit("", "maximum context length is 8192 tokens"));
+        assert!(context_limit(
+            "",
+            "the request exceeds the available context size"
+        ));
+        assert!(!context_limit("", "request took too long"), "a timeout");
+        assert!(context_limit("", "request too long"));
+        assert!(
+            !context_limit("429", "context window exceeded: slow down"),
+            "a rate limit"
+        );
+        assert!(context_limit(
+            "",
+            "Prompt length exceeds the model's context size"
+        ));
+        assert!(!context_limit("", "context canceled"));
+        assert_eq!(
+            error_code(r#"{"error":{"code":"context_length_exceeded"}}"#),
+            "context_length_exceeded"
+        );
+        assert_eq!(error_code("<html>"), "");
+    }
+
+    #[test]
+    fn a_compact_chunk_is_never_refused_by_fit() {
+        let exchanges: Vec<(String, String)> = (0..40)
+            .map(|n| (format!("q{n}"), "lorem ipsum dolor ".repeat(20)))
+            .collect();
+        let summary = "S".repeat(300);
+        for (window, earlier) in [(2_000, Some(summary.as_str())), (4_000, None)] {
+            let room = chunk_room("m", window, earlier.map(estimate)).unwrap();
+            let (chunk, taken) = compact_chunk("m", room, room, &exchanges).unwrap();
+            assert!(taken > 0 && taken < exchanges.len(), "{taken} taken");
+            let mut c = chat(vec![], window);
+            c.max_output = window / 4;
+            c.system = compact_system("m");
+            c.prompt = match earlier {
+                Some(s) => format!("Earlier summary:\n{s}\n\nThe conversation since:\n{chunk}"),
+                None => format!("The conversation:\n{chunk}"),
+            };
+            assert!(fit(&c, &[]).is_ok(), "window {window}");
+        }
+    }
+
+    #[tokio::test]
+    async fn compact_retries_a_chunk_the_provider_refuses_with_fewer_exchanges() {
+        let exchanges: Vec<(String, String)> =
+            (0..4).map(|n| (format!("q{n}"), "a".repeat(400))).collect();
+        let (url, server) = fake(vec![
+            status(400, "maximum context length exceeded"),
+            summary("S1", "stop"),
+            summary("S2", "stop"),
+        ])
+        .await;
+        let mut c = chat(vec![], 1_000);
+        c.base_url = url;
+        let (tx, _rx) = mpsc::channel(64);
+        let result = compact(
+            "m".into(),
+            c,
+            exchanges,
+            Some("S0".into()),
+            tx,
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(
+            result.0.as_deref(),
+            Ok("S2"),
+            "every exchange is summarized"
+        );
+        let sent = server.await.unwrap();
+        assert_eq!(sent.len(), 3, "the refused chunk, then two summarized ones");
+        let prompt = |n: usize| sent[n].0["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            prompt(0).contains("q3") && !prompt(1).contains("q3"),
+            "the retry carries one exchange fewer"
+        );
+        assert!(
+            prompt(1).contains("q0"),
+            "the retry starts where the refused one did"
+        );
+        assert!(prompt(2).starts_with("Earlier summary:\nS1") && prompt(2).contains("q3"));
+    }
+
+    #[tokio::test]
+    async fn a_400_that_is_not_about_input_size_is_shown_not_retried_smaller() {
+        let (url, server) = fake(vec![status(400, "request took too long")]).await;
+        let mut c = chat(vec![], 1_000);
+        c.base_url = url;
+        let events = run_chat(c).await;
+        server.await.unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PEvent::Error(why) if why.contains("took too long"))),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn compact_retries_a_context_limit_reported_inside_the_stream() {
+        let exchanges: Vec<(String, String)> =
+            (0..4).map(|n| (format!("q{n}"), "a".repeat(400))).collect();
+        let refused = sse(&[r#"{"error":{"message":"maximum context length exceeded"}}"#]);
+        let (url, server) = fake(vec![refused, summary("S1", "stop"), summary("S2", "stop")]).await;
+        let mut c = chat(vec![], 1_000);
+        c.base_url = url;
+        let (tx, _rx) = mpsc::channel(64);
+        let result = compact(
+            "m".into(),
+            c,
+            exchanges,
+            Some("S0".into()),
+            tx,
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(result.0.as_deref(), Ok("S2"));
+        assert_eq!(server.await.unwrap().len(), 3, "refused, then two chunks");
+    }
+
     #[tokio::test]
     async fn compact_carries_each_chunks_summary_into_the_next() {
         let exchanges: Vec<(String, String)> =
-            (0..4).map(|n| (format!("q{n}"), "a".repeat(400))).collect();
+            (0..8).map(|n| (format!("q{n}"), "a".repeat(400))).collect();
         let (url, server) = fake(vec![summary("S1", "stop"), summary("S2", "stop")]).await;
         let mut c = chat(vec![], 1_000);
         c.base_url = url;
@@ -1021,7 +1244,7 @@ mod tests {
         };
         assert!(prompt(0).starts_with("Earlier summary:\nS0"));
         assert!(prompt(1).starts_with("Earlier summary:\nS1"));
-        assert!(prompt(0).contains("q0") && prompt(1).contains("q3"));
+        assert!(prompt(0).contains("q0") && prompt(1).contains("q7"));
         assert_eq!(sent[0].0["max_tokens"], 250, "a quarter of the window");
         assert_eq!(sent[0].0["messages"].as_array().unwrap().len(), 2);
     }

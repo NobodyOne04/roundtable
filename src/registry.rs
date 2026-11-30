@@ -459,6 +459,10 @@ pub fn check_url(url: &str, with_key: bool) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("`base_url` must be http(s)".into());
     }
+    // The URL parser drops tabs and newlines, so `https://\t/u:p@h` would hide user info.
+    if url.chars().any(|c| c.is_ascii_control()) {
+        return Err("`base_url` must not contain control characters".into());
+    }
     if authority(url).contains('@') {
         return Err("`base_url` must not contain user info (user@host)".into());
     }
@@ -512,7 +516,11 @@ pub fn add_model(text: &str, new: &NewModel) -> Result<String, String> {
 /// The `host[:port]` part of a URL, user info included if present.
 fn authority(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split(['/', '?', '#']).next().unwrap_or("")
+    // The URL parser skips extra slashes (and backslashes) before the host: `https:///u@h`.
+    rest.trim_start_matches(['/', '\\'])
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or("")
 }
 
 fn is_loopback(url: &str) -> bool {
@@ -953,6 +961,16 @@ mod tests {
             check_url("https://user:pw@example.com/v1", false)
                 .unwrap_err()
                 .contains("user info")
+        );
+        // The URL parser reads extra slashes before the host as nothing: user info hides there too.
+        assert!(
+            check_url("https:///user:pw@example.com/v1", false)
+                .unwrap_err()
+                .contains("user info")
+        );
+        assert!(
+            check_url("https://\t/user:pw@example.com/v1", false).is_err(),
+            "a tab is dropped by the parser"
         );
         assert!(check_url("https://exa mple.com", false).is_err(), "parsed");
     }

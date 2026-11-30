@@ -279,6 +279,9 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
                         crate::mcp::ENV_CALLER,
                         crate::mcp::ENV_TOKEN
                     ),
+                    // `exec` has no one to approve a tool call: `ask` alone is preapproved (ADR 0007).
+                    "-c",
+                    r#"mcp_servers.roundtable.tools.ask.approval_mode="approve""#,
                 ]);
                 cmd.env(crate::mcp::ENV_SOCKET, &bridge.socket)
                     .env(crate::mcp::ENV_CALLER, &bridge.caller)
@@ -1230,6 +1233,10 @@ mod tests {
         );
         assert!(
             argv.contains(r#"mcp_servers.roundtable.env_vars=["ROUNDTABLE_SOCKET","ROUNDTABLE_CALLER","ROUNDTABLE_TOKEN"]"#),
+            "{argv}"
+        );
+        assert!(
+            argv.contains(r#"mcp_servers.roundtable.tools.ask.approval_mode="approve""#),
             "{argv}"
         );
         assert!(
