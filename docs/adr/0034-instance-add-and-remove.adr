@@ -1,0 +1,31 @@
+# 0034. Adding and removing instances from the chat
+
+- Status: Proposed
+- Date: 2026-12-01
+- Extends: [0022](0022-model-add.adr), whose wizard covers OpenAI-compatible models only
+
+The owner wants to add and remove instances from the chat, with the same look as today.
+This ADR is the add and remove commands. How instances are shown is in
+[0036](0036-instance-presentation.adr).
+
+## Decisions
+1. **Add:** `/model add` gets a CLI path. Steps: provider (one of the CLIs roundtable has
+   an adapter for), model (free text, [0028](0028-cli-model-selection.adr)), name (unique,
+   [0030](0030-instance-display-names.adr)), then whether it may ask
+   ([0035](0035-shared-space-and-point-to-point-messages.adr), default on). The wizard's
+   `Esc` behaviour stays.
+2. **The add writes the entry with its identity token**
+   ([0029](0029-instance-identity.adr)), through the same validated edit as today.
+3. **Remove:** `/model remove <id>`, refused while in use, as
+   [0032](0032-instance-lifecycle.adr) decides.
+4. **Completion** reads the registry's ids and names, so new instances appear without a code
+   change.
+5. **Keys:** no new keys ([0015](0015-vim-keys.adr)).
+
+## Technologies and alternatives
+- Involved: `app.rs` (the wizard and the commands), `registry.rs` (the edit), `commands.rs`.
+- Alternatives:
+  - A separate settings screen: rejected; the brief asks for the chat.
+  - Adding without a name: rejected; names are set once, at add.
+- Tests: add two same-model instances from the chat, with two names; a duplicate name is
+  refused in the wizard; remove refused while default; completion lists the new instance.

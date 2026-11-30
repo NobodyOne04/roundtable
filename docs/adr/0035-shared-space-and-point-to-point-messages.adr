@@ -1,0 +1,121 @@
+# 0035. Shared conversation space and point-to-point messages (replaces the model-to-model part of 0007)
+
+- Status: Accepted (owner, 2026-11-30), **temporary**: the lifecycle and storage
+  decisions below are a stopgap, to be improved in a later ADR.
+- Date: 2026-11-30
+- Replaces: the `ask` design of [0007](0007-model-to-model-communication.adr) where they
+  conflict. Conflicts are resolved in favour of this ADR. The rest of 0007 (its policy
+  matrix and limits) stays until a later ADR changes it.
+
+Models talk to each other today through one blocking tool, `ask`, that refuses a busy
+recipient ([0007](0007-model-to-model-communication.adr)). The owner needs every message
+visible in one shared chat, a queue per recipient, and a type on every message that decides
+whether it triggers work. This ADR decides them.
+
+## Decisions
+1. **One shared chat.** Every message between participants is written to the transcript
+   and shown in the shared chat, rendered for people. No hidden exchanges.
+2. **Two views of one record.** Each message is stored once, as JSONL, in the transcript
+   ([0010](0010-filesystem-event-log.adr)). The chat renders it for people, as `/log` does
+   ([0024](0024-log-command.adr)). Models exchange the JSONL form. They never receive the
+   rendered chat.
+3. **Asynchronous.** An `ASK` returns at once with an acknowledgement, `queued` or
+   `refused: <reason>`, sent only after its record is written. The reply arrives later as a
+   `REPLY`. The caller's turn does not wait.
+4. **Per-recipient FIFO queue.** Each ModelID has an inbox, kept in memory. A message for
+   a busy recipient waits there. The length is `queue_max` in `[talk]`, default **100**. A
+   message over the limit is refused with `blocked: queue full`, shown in the chat, never
+   dropped silently. User messages and model messages use separate queues, and a `REPLY`
+   is always accepted, so an answer owed to an accepted `ASK` is never lost.
+5. **Message types**, explicit on every message:
+   - `ASK`: expects a reply; starts a turn in the recipient when it reaches the front of its inbox.
+   - `REPLY`: answers one `ASK` (by `reply_to`). Starts no turn: it is delivered on the
+     caller's next prompted turn (decision 9).
+   - `NOTE`: shown to the user; starts nothing in any recipient.
+6. **Visibility is not delivery.** Every message is visible to the user. Only an `ASK` in a
+   recipient's inbox triggers a turn, and only in its addressed recipient.
+7. **Nesting: indent by depth, cap per branch.** Each message stores its root, its immediate
+   parent ASK and its `depth`. The chat indents by depth and collapses past three levels.
+   The limit counts a branch's own chain, not its siblings: a branch may go 6 ASKs deep
+   (`max_depth` in `[talk]`, default 6). An ASK beyond it is refused with `blocked: depth`.
+8. **Who may ask is configuration, not code.** Each CLI entry in `models.toml` has `ask`
+   (default `true` for a cli, refused on an openai entry). `[talk].allow` still decides whom
+   each caller may ask. No provider is hardcoded: switching Codex on or off is an edit to
+   the file. The Codex bridge is wired the way [0007](0007-model-to-model-communication.adr)
+   describes (`-c mcp_servers.roundtable.*`, token in the child's environment). Its
+   config is checked offline; a live round trip per pinned version is still needed before
+   relying on it.
+9. **A late `REPLY`** is included in the caller's next prompted turn. It does not wake the
+   caller. Both ends are pinned by routing id and destination identity (`0029`'s token for
+   new instances): a `REPLY` to a recreated instance with the same id is refused as
+   `recipient changed`.
+10. **The user is outside the policy matrix.** The user addresses models with `@id` and
+    `@all?`, which already exist. A typed message from the user is an ordinary user message,
+    so the writer rules ([0017](0017-writer-edits-from-any-message.adr)) apply unchanged.
+    Model-originated `ASK`s run read-only, and any writable delivery takes the checkout lock
+    ([0012](0012-checkout-writer-lock.adr)).
+11. **Failure statuses.** Every acknowledged `ASK` ends in one visible status: `done`,
+    `failed` (the recipient errored or timed out), `interrupted` (cancelled, see 12) or
+    `refused` (a rule stopped it). A retry carrying the same client id returns the existing
+    outcome, never a second send.
+12. **Cancellation is context-style.** Each user message gets a root cancellation token
+    (`tokio_util::sync::CancellationToken`, already used per turn in `main.rs:366`). Each
+    `ASK` takes a child token from its parent. **Only the user's interrupt (`Esc`) cancels**:
+    it cancels the root, so every descendant stops and is recorded `interrupted`. A
+    caller's completion does not cancel its own `ASK`s.
+13. **Closing a thread (temporary).** A closed or interrupted-at-restart thread is archived:
+    read-only, with no new message accepted. Queued work is not persisted and not restored.
+    Running LLM processes are **not** interrupted by closing: they finish. Queued `ASK`s that
+    have not started are refused with `session closing` and the caller sees it. Each active
+    model is told in its context that the session is shutting down, so it knows no more
+    messages will come. The notice goes into its next prompt; a model with no next prompt
+    never sees it.
+14. **Storage (temporary):** JSONL on disk (the transcript), plus an in-memory cache for live
+    queues and state. No Redis, no database ([0003](0003-sqlite-event-log.adr)). The cache is
+    not rebuilt after a restart, because restarted threads are archived.
+
+## Temporary decisions (revisit in a later ADR)
+- 13: closing rules, and the shutdown notice that may never be read.
+- 14: no restore after restart, and no cache rebuild.
+- 3 and 4: queue limit default 100 and separate queues, until the load is tested.
+
+## Open, recorded for later (not decided here)
+- **A. Cycles.** The current rules stay in force until tested: `max_turns` 6,
+  `budget_tokens` 50 000 per user message, and the policy matrix. Loop detection on
+  `reply_to` chains is not decided. To be tested before any decision.
+
+## Message record (JSONL, append-only)
+```json
+{"schema":1,"id":"m_0142","thread":"T1","root":"m_0001","parent":"m_0107","depth":2,
+ "type":"ASK","from":{"id":"codex","identity":"a3f9..."},"to":{"id":"claude","identity":"c81e..."},
+ "status":"queued","at":"2026-11-30T19:41:02Z","text":"what did you intend in refresh()?"}
+```
+- Status changes are new `settle` lines, never edits (CLAUDE.md).
+- Text is redacted before it is written ([0010](0010-filesystem-event-log.adr),
+  [0011](0011-hot-model-registry.adr)).
+
+## Example (nesting, decision 7)
+```text
+you       › fix the login bug                                    (thread T1, depth 0)
+  claude ASK codex  "review the diff"                              (depth 1, in T1)
+    codex ASK claude  "what did you intend in refresh()?"           (depth 2, under the ASK above)
+      claude REPLY codex  "to serialise refresh with logout"        (depth 2)
+    codex REPLY claude  "looks right, but take the lock first"      (depth 1)
+  claude › I'll take the lock first.                               (depth 0, to you)
+```
+Note: under decision 8 only Claude can send the first `ASK`; this example needs Codex to ask,
+so it applies once decision 8 is enabled.
+
+## Technologies and alternatives
+- Involved: the transcript ([0010](0010-filesystem-event-log.adr)), the router and claim
+  logic in `app.rs`, the MCP bridge in `mcp.rs` ([0007](0007-model-to-model-communication.adr)),
+  `[talk]` in `registry.rs`, `CancellationToken` in `main.rs`.
+- Alternatives rejected:
+  - Keep the blocking `ask` and add a queue behind it: it keeps the caller's turn tied to the reply.
+  - A separate message bus service or Redis: a second process and store for one feature,
+    against [0003](0003-sqlite-event-log.adr).
+  - Restoring queued work after a restart: a dispatch with no recorded result may already
+    have changed files, so a replay could run twice.
+- Consequences: the caller no longer waits, the user sees the whole conversation, and
+  cancellation is a single root token. Deadlocks depend on the depth rule and on testing
+  the cycle rules (A).

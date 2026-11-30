@@ -89,6 +89,8 @@ struct RawEntry {
     permission_mode: Option<String>,
     #[serde(default)]
     auto_review: bool,
+    /// May this model get the `ask` tool (ADR 0035). Absent: yes for a cli, no for openai.
+    ask: Option<bool>,
 }
 
 fn yes() -> bool {
@@ -169,6 +171,8 @@ pub struct Participant {
     /// Codex only: its own reviewer approves escalations for the writer (ADR 0018). Wider
     /// than the workspace sandbox (network, writes outside the checkout), so opt-in.
     pub auto_review: bool,
+    /// Gets the `ask` tool for its turns; who may ask whom is `[talk].allow` (ADR 0035).
+    pub ask: bool,
     /// Names the exact destination; history and sessions are bound to it, not to `id`.
     pub identity: String,
 }
@@ -341,6 +345,9 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
             if e.auto_review {
                 return Err(at("openai models take no `auto_review`"));
             }
+            if e.ask.is_some() {
+                return Err(at("openai models take no `ask`"));
+            }
             if e.cmd.is_some() || e.permission_mode.is_some() {
                 return Err(at("openai models take no `cmd` or `permission_mode`"));
             }
@@ -381,6 +388,7 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
         role: e.role,
         permission_mode: e.permission_mode,
         auto_review: e.auto_review,
+        ask: e.ask.unwrap_or(matches!(adapter, Adapter::Cli(_))),
         identity,
     })
 }
@@ -530,6 +538,27 @@ pub fn set_default(text: &str, id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ask_is_set_per_entry_not_per_kind() {
+        let reg = Registry::parse(
+            "[[model]]\nid = \"claude\"\nkind = \"cli\"\ncmd = \"claude\"\n\
+             [[model]]\nid = \"codex\"\nkind = \"cli\"\ncmd = \"codex\"\nask = true\n\
+             [[model]]\nid = \"quiet\"\nkind = \"cli\"\ncmd = \"claude\"\nask = false\n",
+        )
+        .unwrap();
+        assert!(reg.get("claude").unwrap().ask, "absent on a cli: allowed");
+        assert!(
+            reg.get("codex").unwrap().ask,
+            "codex may be set the same way"
+        );
+        assert!(!reg.get("quiet").unwrap().ask, "false is respected");
+        let err = Registry::parse(
+            "[[model]]\nid = \"llama\"\nkind = \"openai\"\nbase_url = \"https://example.com/v1\"\nmodel = \"m\"\nask = true\n",
+        )
+        .unwrap_err();
+        assert!(err.contains("take no `ask`"), "{err}");
+    }
 
     #[test]
     fn the_default_file_is_valid() {

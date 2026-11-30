@@ -1,0 +1,35 @@
+# 0030. Display names: set once, when the instance is added
+
+- Status: Proposed
+- Date: 2026-12-01
+
+The owner sets the name when adding an instance. It is stored as `name` in `models.toml`
+and does not change afterwards. This replaces the earlier suffix rule (`-1`, `-2`), which
+is no longer needed: names are unique, so nothing needs suffixing.
+
+## Decisions
+1. **`name` is an alias set at add time.** The wizard asks for it, with the model as the
+   default. The file may also hold it directly.
+2. **Names are unique across all instances**, compared case-insensitively. A name already in
+   use is refused at add time with the name that holds it. A name cannot equal another
+   instance's id.
+3. **Fixed after add.** Changing `name` is not offered in the chat. Editing the file still
+   works, and the same uniqueness check applies on reload; a conflicting edit is refused
+   and the previous registry stays.
+4. **Routing never uses the name.** Routing (`@id`), transcripts, grants and sessions use the
+   id and identity ([0029](0029-instance-identity.adr)). The name is only shown.
+5. **Model-less entries** take the id as their name if none is given.
+6. **Concurrency:** the check runs in `App::update`, the single owner of state
+   ([0002](0002-single-owner-event-loop.adr)), against the candidate registry, before the
+   file is written. The write goes through `Runtime::edit_registry`, and the watcher's
+   fingerprint check ignores the echo ([0011](0011-hot-model-registry.adr)).
+
+## Technologies and alternatives
+- Involved: `registry.rs` (`Participant`, parse and edit), `app.rs` (the add command),
+  `ui.rs` (the context pane, via [0036](0036-instance-presentation.adr)).
+- Alternatives:
+  - Automatic suffixes (`Opus-1`, `Opus-2`): rejected by the owner.
+  - Renaming from the chat: not offered; a rename changes what the user sees in the
+    history, so it stays a deliberate file edit.
+- Tests: a duplicate name is refused on add and on reload; names are case-insensitive;
+  routing still works after a name changes in the file; a model-less entry gets its id.

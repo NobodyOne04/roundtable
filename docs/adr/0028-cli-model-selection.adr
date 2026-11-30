@@ -1,0 +1,36 @@
+# 0028. A CLI agent's model is free text, checked when a turn runs
+
+- Status: Proposed
+- Date: 2026-12-01
+
+The brief asks not to hardcode model availability. Roundtable has no model list for the
+CLIs. This ADR decides where the model name comes from, when it is checked, and how a
+failed check affects the instance.
+
+## Decisions
+1. **Source:** the `model` field of the entry, a free string. No list in code or in config.
+2. **Checked when a turn runs,** not when the instance is added. The CLI reports an unknown
+   or unavailable model; roundtable shows that error on the turn.
+3. **Only model failures mark an instance `unavailable`.** A failure is classified:
+   - *model failure* (the CLI says the model is unknown, not available to the account, or
+     rejected): the instance is marked `unavailable`, with the CLI's message;
+   - *transient failure* (timeout, network, exit without output): the turn is marked
+     `failed`, and the instance stays available.
+   Classification uses the CLI's error text, recorded per CLI version. An unclassified
+   failure counts as transient.
+4. **Recovery:** an `unavailable` instance becomes available again when its entry is
+   edited (the hot reload) or when a later turn succeeds.
+5. **Default:** no `model` means the CLI's own default, as today.
+
+## Technologies and alternatives
+- Involved: the turn error path in `agent.rs` and `app.rs`; the `unavailable` state in the
+  context pane ([0036](0036-instance-presentation.adr)).
+- Alternatives:
+  - A `models = [...]` list per provider, checked at add time: rejected for now; it's a list to
+    keep current, and the owner chose free text.
+  - Asking the CLI for its model list: no stable command found for the CLIs roundtable runs.
+- Consequences: a typo costs one failed turn, not the instance. Classification depends on CLI
+  error text, so it needs a recorded fixture per pinned CLI version before it is relied on.
+- Tests: an unknown model fails the turn and marks only that instance `unavailable`; a
+  transient failure marks the turn `failed` and leaves the instance available; an edit
+  recovers an `unavailable` instance; no `model` uses the CLI default.

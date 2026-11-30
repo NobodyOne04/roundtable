@@ -1,0 +1,43 @@
+# 0032. Removing an instance: refused while it is in use
+
+- Status: Proposed
+- Date: 2026-12-01
+
+Removing an instance must stop its work, clean its mirror and keep the transcript, which is
+append-only ([0010](0010-filesystem-event-log.adr)). The owner decided: when the instance is
+the default, the writer, or named in `[talk].allow`, the removal is refused until those are
+changed. Nothing is rerouted automatically.
+
+## Decisions
+1. **Refused while in use.** Removal is refused with the reason and the list of what to
+   change, if the instance is:
+   - the default (`default` in `models.toml`);
+   - the writer (`writer`);
+   - a caller or a target in `[talk].allow`.
+   The owner sets the other value first, then removes.
+2. **One validated edit.** The entry, `writer`, `default` and `[talk].allow` are checked
+   together, as one edit. If any check fails, the whole edit is refused and nothing is written
+   (the all-or-nothing rule of [0011](0011-hot-model-registry.adr)). An invalid default is never
+   left unset silently.
+3. **Stop, then clean.** Before the entry is removed:
+   1. a running turn of the instance is cancelled, as `Esc` does for it;
+   2. the cancelled process has exited and its sync has finished;
+   3. only then is its mirror cleaned, through the record-based cleanup
+      ([0016](0016-worktree-per-agent.adr)).
+   Its id is not reused until these are done.
+4. **The transcript stays.** Its lines remain, marked as from a removed instance
+   ([0010](0010-filesystem-event-log.adr)).
+5. **Recreating** the id creates a new identity ([0029](0029-instance-identity.adr)) and
+   nothing else: no writer, default or allow rules come back.
+
+## Technologies and alternatives
+- Involved: `app.rs` (the remove command), `registry.rs` (the combined edit), `worktree.rs`
+  (cleanup), `writer_lock.rs`.
+- Alternatives:
+  - Rerouting the default to another instance: rejected by the owner.
+  - Leaving the default unset: rejected; a message would then go nowhere.
+  - Disable instead of remove: `enabled` already exists; this ADR is for real removal.
+- Tests: removal refused while default, writer, or in `allow`, with the reason; a combined
+  edit is all or nothing; removal cancels a running turn of that instance only, and the mirror
+  is cleaned after the process exits; a cleanup failure is reported and the id is not reused;
+  recreation gets no writer, default or allow rules.

@@ -31,6 +31,16 @@ Implementation order: see the note under the table.
 | [0024](0024-log-command.adr) | `/log`: the whole thread as Markdown in the configured editor (replaces 0013) | Accepted |
 | [0025](0025-console-visual-refresh.adr) | Console visual refresh, in steps (amends 0009) | Rejected |
 | [0026](0026-archminimal-colours.adr) | Archminimal colours on the ANSI palette, rounded borders (amends 0009) | Accepted |
+| [0027](0027-agent-instances.adr) | An agent instance is one registry entry | Proposed |
+| [0028](0028-cli-model-selection.adr) | A CLI agent's model is free text, checked when a turn runs | Proposed |
+| [0029](0029-instance-identity.adr) | An instance's identity: legacy formula, plus a token for new instances | Proposed |
+| [0030](0030-instance-display-names.adr) | Display names: set once, when the instance is added | Proposed |
+| [0031](0031-writer-with-several-instances.adr) | Still one writer per checkout, however many instances | Proposed |
+| [0032](0032-instance-lifecycle.adr) | Removing an instance: refused while it is in use | Proposed |
+| [0033](0033-usage-per-instance.adr) | Plan limits and token use per instance (needs a decision; amends 0014) | Proposed |
+| [0034](0034-instance-add-and-remove.adr) | Adding and removing instances from the chat | Proposed |
+| [0036](0036-instance-presentation.adr) | How instances are shown in the chat | Proposed |
+| [0035](0035-shared-space-and-point-to-point-messages.adr) | Shared conversation space and point-to-point messages (temporary; replaces the model-to-model part of 0007) | Accepted |
 
 Implementation order follows dependencies, not numbers: 0001, 0002, 0010, 0004, 0011,
 0005, 0007, 0008, 0009; 0012 lands with the writer fixes (0010 and 0011 replace earlier numbers that others depend on).

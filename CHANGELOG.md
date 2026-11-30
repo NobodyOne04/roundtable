@@ -43,6 +43,7 @@
 - Transcript, sessions and logs are readable by the owner only (data folder 0700, files 0600)
 
 ### Changed
+- Who may get the `ask` tool is set per model in `models.toml` (`ask`, default on for a cli); no provider is hardcoded (ADR 0035)
 - Archminimal colours and rounded borders (ADR 0026): the 16 ANSI colours mapped to the owner's theme, cyan focus, a solid Insert pill, `⎿` for tool and handoff lines
 - ADR 0023 (ACP adapter) deferred until there is an ACP agent with a verified read-only mode and a recorded fixture
 - The writer's unset `permission_mode` is now `acceptEdits` for Claude (was `default`, which refused every edit it couldn't ask about): an existing config without the key behaves differently after the upgrade (ADR 0018)

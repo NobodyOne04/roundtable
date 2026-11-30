@@ -1,0 +1,32 @@
+# 0036. How instances are shown in the chat
+
+- Status: Proposed
+- Date: 2026-12-01
+
+With several instances, the user must tell them apart, route to one by `@id`, and still read
+history where an instance has been removed. Adding and removing are in
+[0034](0034-instance-add-and-remove.adr); this ADR is the display.
+
+## Decisions
+1. **Each speaker shows its name, and its id where it routes.** The chat line shows the
+   name (`Opus 5.5`) with the id in the context pane, for example `opus-5-5-1`. Routing
+   takes the id (`@opus-5-5-1`), and completion offers both.
+2. **Context pane:** one block per instance with its provider, model, state (idle, streaming,
+   unavailable, disabled) and token counts. Plan limits follow
+   [0033](0033-usage-per-instance.adr).
+3. **Historical speakers:** a removed instance keeps its name in the history, marked
+   `(removed)`. Its speaker colour is the one it had.
+4. **Colours** follow [0026](0026-archminimal-colours.adr). Speakers are told apart by name,
+   so colour is not the only cue.
+5. **Two instances with the same provider** use the same base colour, and their names are what
+   tells them apart.
+
+## Technologies and alternatives
+- Involved: `ui.rs` (context pane, speaker lines), `app.rs` (the lines' speaker
+  names and ids), `commands.rs` (completion).
+- Alternatives:
+  - Showing only the id: rejected; ids are not for reading.
+  - One colour per instance: rejected for now; colours are limited to the ANSI palette
+    ([0009](0009-tui-layout.adr)), and names already tell them apart.
+- Tests: two same-provider instances render with their own names; a removed instance's lines
+  show `(removed)`; the pane shows one block per instance with its state.
