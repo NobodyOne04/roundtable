@@ -42,3 +42,5 @@ and re-added under the same id has the same identity, so it would inherit the ol
 - Built: `/model remove` writes a tombstone with the removed identity, and on resume the grants
   of that identity recorded before it are dropped (ADR 0032).
 - Not yet: writing a token when an instance is added. That belongs to the add flow (ADR 0034).
+- Interim: `removed.json` (see ADR 0032) denies grants of a removed identity in every thread,
+  until new entries carry tokens (0034).

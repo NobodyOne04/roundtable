@@ -49,3 +49,7 @@ changed. Nothing is rerouted automatically.
 - Differs from decision 3: a running turn is not cancelled by the removal; the removal is
   refused until it ends or you press Esc. This avoids a cleanup while the process still runs.
 - Not yet: cleaning the instance's mirror on removal (use `/worktrees clean` for now).
+- Built, interim: removed identities go into `removed.json` in the data folder. Every resume
+  drops grants of a listed identity, in any thread. A removed model re-added with the same config
+  gets no grants until the list is cleared by hand. Removing the token-based identity from the
+  list (after the add flow in 0034 writes tokens) replaces this.

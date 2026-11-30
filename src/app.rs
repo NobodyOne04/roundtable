@@ -296,6 +296,8 @@ pub enum Effect {
     /// Keep the CLIs' plan limits in `limits.json` (ADR 0014), so a restart shows the last
     /// known values.
     SaveLimits(BTreeMap<String, crate::limits::Limits>),
+    /// The removed identities, for `removed.json` in the data folder (ADR 0032, the denylist).
+    SaveRemoved(std::collections::BTreeSet<String>),
     /// `y` in Normal mode (ADR 0015): put the text on the clipboard (OSC 52, by the loop).
     Copy(String),
     /// `/log` (ADR 0024): the loop renders the thread to a temp file and runs `editor` on it.
@@ -759,6 +761,8 @@ pub struct App {
     archived: bool,
     /// This process's run id: ask numbers restart with each run, so records carry it too.
     run: String,
+    /// Identities of removed models, in every thread: their grants never come back (ADR 0032).
+    removed: std::collections::BTreeSet<String>,
     /// Origins and transcript keys (`Link`) share this counter, so an origin is also the
     /// key of its user message.
     next_origin: u64,
@@ -821,6 +825,7 @@ impl App {
             requests: BTreeMap::new(),
             archived: false,
             run: ulid::Ulid::generate().to_string(),
+            removed: Default::default(),
             next_origin: 1,
             last_origin: 0,
             quit_armed: false,
@@ -1722,6 +1727,7 @@ impl App {
                 .registry
                 .get(&e.from.id)
                 .is_some_and(|p| p.identity == identity)
+                && !self.removed.contains(&identity)
             {
                 self.grants.push(Grant {
                     participant: e.from.id.clone(),
@@ -2066,6 +2072,11 @@ impl App {
         }
     }
 
+    /// The removed identities saved by an earlier run (the loop reads `removed.json` at start).
+    pub fn load_removed(&mut self, identities: std::collections::BTreeSet<String>) {
+        self.removed = identities;
+    }
+
     /// `/model remove <id>` (ADR 0032): refused while the model is in use. The removal writes a
     /// tombstone, so grants of the removed identity do not come back on resume (ADR 0029).
     fn remove_model(&mut self, id: &str) -> Vec<Effect> {
@@ -2111,6 +2122,8 @@ impl App {
         )
         .durable();
         effects.push(tombstone);
+        self.removed.insert(identity);
+        effects.push(Effect::SaveRemoved(self.removed.clone()));
         effects.push(Effect::EditRegistry(FileEdit::Remove(id.into())));
         self.push("roundtable", format!("removed {id}"), LineKind::Info);
         effects
@@ -6737,6 +6750,47 @@ mod tests {
         assert!(
             app.registry.get("llama").is_none(),
             "gone from this session too"
+        );
+    }
+
+    #[test]
+    fn a_denylisted_identity_gets_no_grants_in_any_thread() {
+        use transcript::{Kind, Party};
+        let mut app = App::default();
+        reload(&mut app, DEFAULT_FILE);
+        let claude = app.registry.get("claude").unwrap().identity.clone();
+        app.load_removed(std::collections::BTreeSet::from([claude.clone()]));
+        // A grant in a thread with no tombstone of its own: still not restored.
+        let grant = transcript::EventLine {
+            seq: 1,
+            ts: 0,
+            turn: None,
+            parent: None,
+            from: Party {
+                id: "claude".into(),
+                identity: Some(claude),
+            },
+            to: vec![],
+            kind: Kind::Approval,
+            payload: serde_json::json!({"grant": {"tool": "Bash", "rule": "ls"}}),
+            tokens_in: None,
+            tokens_out: None,
+        };
+        app.resume("other".into(), &[grant], &BTreeMap::new(), None);
+        assert!(app.grants.is_empty());
+    }
+
+    #[test]
+    fn a_removal_asks_for_the_denylist_to_be_saved() {
+        let mut app = App::default();
+        reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+        let identity = app.registry.get("llama").unwrap().identity.clone();
+        let effects = type_line(&mut app, "/model remove llama");
+        assert!(
+            effects.contains(&Effect::SaveRemoved(std::collections::BTreeSet::from([
+                identity
+            ]))),
+            "{effects:?}"
         );
     }
 
