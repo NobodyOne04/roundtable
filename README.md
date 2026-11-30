@@ -245,9 +245,11 @@ Rust, tokio, ratatui, plain JSONL files for the transcript, MCP for the `ask` to
 
 ## Design
 
-The screen as it is now, in an HTML preview: [docs/design/screen.html](docs/design/screen.html)
-(open it in a browser). The colour decision is [ADR 0026](docs/adr/0026-archminimal-colours.adr),
-and the first colour review is [docs/design/theme-preview.html](docs/design/theme-preview.html).
+![The current screen: threads, conversation, context, input and status line](docs/design/screen.png)
+
+The screen as it is now, in archminimal colours (ADR 0026 decides the palette). The page it
+was made from is [docs/design/screen.html](docs/design/screen.html), and the first colour review
+is [docs/design/theme-preview.html](docs/design/theme-preview.html).
 
 ## Roadmap
 
