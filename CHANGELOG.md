@@ -46,6 +46,7 @@
 - Transcript, sessions and logs are readable by the owner only (data folder 0700, files 0600)
 
 ### Changed
+- `/usage` groups tokens and cost by model rather than by model id (ADR 0033)
 - Notes between models (NOTE), retry-safe asks, and archived threads after a restart (ADR 0035)
 - Asks between models no longer block the caller: an ask is acknowledged at once, queued behind a busy model (cap `queue_max`, default 100), and its reply reaches the caller's next prompt; asks nest up to `max_depth` (default 6); a finished caller no longer cancels its asks (ADR 0035)
 - Who may get the `ask` tool is set per model in `models.toml` (`ask`, default on for a cli); no provider is hardcoded (ADR 0035)

@@ -38,3 +38,10 @@ Owner to choose a, b or c. If a, 0014 is amended in the same PR.
 - **Model-specific limits** (for example a separate weekly cap per model) are shown only if the
   CLI's own readings name the model. Not verified yet; a fixture is needed first.
 - Implementation is not started.
+
+## Implementation status (2026-12-01)
+- Built: each finished reply records its model (the entry's `model`), and the daily usage is
+  kept per model, so `/usage` groups tokens and cost by model. Instances without a model keep
+  their id as the group.
+- Not built: a per-instance breakdown inside a model; the plan window stays as it was (one per
+  provider, as the limits code keys it).
