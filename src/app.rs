@@ -170,6 +170,8 @@ pub enum FileEdit {
     Default(String),
     /// Removes a model's `[[model]]` table (ADR 0032).
     Remove(String),
+    /// Appends a CLI agent's `[[model]]` entry, with its identity token (ADR 0034).
+    AddCli(crate::registry::NewCli),
     /// `[talk] enabled`, the global switch for model-to-model talk.
     Talk(bool),
     /// `[talk] allow.<from>`: the full list of who `from` may ask.
@@ -695,6 +697,11 @@ struct Adding {
     model: String,
     window: Option<u64>,
     id: String,
+    /// A CLI agent (ADR 0034): its command (`claude` or `codex`). `model` is then the CLI's
+    /// model, empty for its default.
+    cmd: Option<String>,
+    name: Option<String>,
+    ask: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -708,6 +715,12 @@ enum AddStep {
     Model,
     Id,
     Window,
+    /// A CLI agent's model (ADR 0034): empty for the CLI's default.
+    CliModel,
+    /// The display name, or none (ADR 0030).
+    CliName,
+    /// Whether it may ask other models (ADR 0035).
+    CliAsk,
 }
 
 /// A CLI agent's window when the registry gives none: what Claude and Codex have today.
@@ -2230,6 +2243,9 @@ impl App {
             model: String::new(),
             window: None,
             id: String::new(),
+            cmd: None,
+            name: None,
+            ask: true,
         });
         self.add_ask()
     }
@@ -2241,8 +2257,11 @@ impl App {
         };
         let question = match a.step {
             AddStep::Provider => {
-                "add a model: provider? ollama · lmstudio · openrouter · other (Esc cancels)".into()
+                "add a model: provider? ollama · lmstudio · openrouter · other, or claude / codex (Esc cancels)".into()
             }
+            AddStep::CliModel => "model? Enter for the CLI's default, or its name".into(),
+            AddStep::CliName => "name? Enter for none (shown instead of the id)".into(),
+            AddStep::CliAsk => "may it ask other models? y/n (Enter for y)".into(),
             AddStep::Url => "base URL? (http(s)://…/v1)".into(),
             AddStep::NeedsKey => "does it need a key? y/n".into(),
             AddStep::Key => {
@@ -2297,6 +2316,10 @@ impl App {
             app.add_ask()
         };
         match a.step {
+            AddStep::Provider if answer == "claude" || answer == "codex" => {
+                a.cmd = Some(answer.to_string());
+                a.step = AddStep::CliModel;
+            }
             AddStep::Provider => match PROVIDERS.iter().find(|(name, ..)| *name == answer) {
                 Some((_, url, keyed)) => {
                     a.base_url = url.to_string();
@@ -2431,6 +2454,34 @@ impl App {
                     return self.add_finish(a);
                 }
             }
+            AddStep::CliModel => {
+                a.model = match answer {
+                    "" => String::new(),
+                    model => model.to_string(),
+                };
+                a.step = AddStep::CliName;
+            }
+            AddStep::CliName => {
+                let name = answer.trim();
+                if !name.is_empty() {
+                    let taken = self.registry.participants.iter().any(|p| {
+                        p.id.eq_ignore_ascii_case(name) || p.name.eq_ignore_ascii_case(name)
+                    });
+                    if taken {
+                        return retry(self, format!("`{name}` is in use"));
+                    }
+                    a.name = Some(name.to_string());
+                }
+                a.step = AddStep::CliAsk;
+            }
+            AddStep::CliAsk => {
+                a.ask = match answer.to_lowercase().as_str() {
+                    "" | "y" | "yes" => true,
+                    "n" | "no" => false,
+                    _ => return retry(self, "y or n".into()),
+                };
+                return self.add_finish(a);
+            }
             AddStep::Window => {
                 let window = match answer {
                     "" => 8_192,
@@ -2481,6 +2532,30 @@ impl App {
     /// reports `ModelAdded`, which runs `/model test`.
     fn add_finish(&mut self, a: Adding) -> Vec<Effect> {
         self.adding = None;
+        if let Some(cmd) = a.cmd {
+            // A CLI agent takes the first free id from its command: claude, claude-2, …
+            let id = (1..)
+                .map(|n| {
+                    if n == 1 {
+                        cmd.clone()
+                    } else {
+                        format!("{cmd}-{n}")
+                    }
+                })
+                .find(|id| self.registry.get(id).is_none())
+                .unwrap_or_default();
+            self.push("roundtable", format!("adding {id}…"), LineKind::Info);
+            return vec![Effect::EditRegistry(FileEdit::AddCli(
+                crate::registry::NewCli {
+                    id,
+                    cmd,
+                    model: (!a.model.is_empty()).then_some(a.model),
+                    name: a.name,
+                    ask: a.ask,
+                    instance: ulid::Ulid::generate().to_string(),
+                },
+            ))];
+        }
         self.push("roundtable", format!("adding {}…", a.id), LineKind::Info);
         vec![Effect::EditRegistry(FileEdit::Add(
             crate::registry::NewModel {
@@ -5654,6 +5729,40 @@ mod tests {
             [Effect::EditRegistry(FileEdit::Add(new))] => new.clone(),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_cli_agent_is_added_from_the_chat_with_its_own_token() {
+        let mut app = App::default();
+        reload(&mut app, DEFAULT_FILE);
+        type_line(&mut app, "/model add");
+        type_line(&mut app, "claude");
+        type_line(&mut app, "opus");
+        // A name equal to an existing id is refused (ADR 0030).
+        type_line(&mut app, "claude");
+        assert!(
+            app.lines.iter().any(|l| l.text.contains("in use")),
+            "refused"
+        );
+        type_line(&mut app, "reviewer");
+        let effects = type_line(&mut app, "y");
+        let added = effects.iter().find_map(|e| match e {
+            Effect::EditRegistry(FileEdit::AddCli(new)) => Some(new.clone()),
+            _ => None,
+        });
+        let added = added.expect("a CLI entry is written");
+        assert_eq!(
+            (added.id.as_str(), added.cmd.as_str()),
+            ("claude-2", "claude")
+        );
+        assert_eq!(added.model.as_deref(), Some("opus"));
+        assert_eq!(added.name.as_deref(), Some("reviewer"));
+        assert!(added.ask && !added.instance.is_empty());
+        let text = crate::registry::add_cli(DEFAULT_FILE, &added).unwrap();
+        let reg = Registry::parse(&text).unwrap();
+        let entry = reg.get("claude-2").unwrap();
+        assert_eq!(entry.name, "reviewer");
+        assert_eq!(entry.instance.as_deref(), Some(added.instance.as_str()));
     }
 
     #[test]

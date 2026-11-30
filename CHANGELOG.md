@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- `/model add` adds a Claude or Codex agent from the chat: model, unique name, whether it may ask; each gets its own identity token (ADR 0034)
 - Instance names (`name` in `models.toml`, unique) and model errors that mark an instance unavailable until its model changes (ADR 0027, 0028, 0030)
 - `/model remove <id>` (ADR 0032): removes a model that is not the default, the writer, named in `[talk].allow`, or answering; its grants stay gone on resume (ADR 0029)
 - `/model add` (ADR 0022): add a free model step by step: provider preset or URL, a key reference (never the key), the model from the endpoint's `/models` list, id, context window; the URL is checked before any key goes to it, the whole file is validated before the write, then the model is tested; `Esc` aborts with nothing written

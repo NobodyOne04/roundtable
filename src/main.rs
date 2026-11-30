@@ -517,6 +517,12 @@ impl Runtime {
         let text = match edit {
             FileEdit::Enabled { id, enabled } => registry::set_enabled(&text, id, *enabled),
             FileEdit::Default(id) => registry::set_default(&text, id),
+            FileEdit::AddCli(new) => {
+                return registry::add_cli(&text, new)
+                    .and_then(|text| Registry::parse(&text).map(|_| text))
+                    .map_err(|e| format!("{} not added, nothing written: {e}", new.id))
+                    .and_then(|text| self.write_models(text));
+            }
             FileEdit::Remove(id) => {
                 return registry::remove_model(&text, id)
                     .and_then(|text| Registry::parse(&text).map(|_| text))

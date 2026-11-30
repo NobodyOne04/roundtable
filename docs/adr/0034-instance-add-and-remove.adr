@@ -1,6 +1,6 @@
 # 0034. Adding and removing instances from the chat
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 - Extends: [0022](0022-model-add.adr), whose wizard covers OpenAI-compatible models only
 
@@ -29,3 +29,11 @@ This ADR is the add and remove commands. How instances are shown is in
   - Adding without a name: rejected; names are set once, at add.
 - Tests: add two same-model instances from the chat, with two names; a duplicate name is
   refused in the wizard; remove refused while default; completion lists the new instance.
+
+## Implementation status (2026-12-01)
+- Built: `/model add` takes `claude` or `codex` as the provider: then the model (Enter for the
+  CLI's default), the name (unique, Enter for none), and whether it may ask (default yes). The
+  id is the command, or the command with the first free number (`claude-2`). The entry is
+  written with a fresh identity token (ADR 0029).
+- Built: `/model remove <id>` (ADR 0032).
+- Not yet: showing names in the chat and the context pane (ADR 0036).
