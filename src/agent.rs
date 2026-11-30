@@ -49,6 +49,8 @@ impl Kind {
 pub enum PEvent {
     /// The CLI's native session/thread id, kept so the next turn resumes it.
     Session(String),
+    /// The prompt was written to the CLI (ADR 0035): it has the prompt, whatever comes next.
+    Delivered,
     TextDelta(String),
     /// A whole message: Codex sends no deltas.
     Message(String),
@@ -673,11 +675,15 @@ pub async fn run_command(
     if let Some(mut stdin) = child.stdin.take() {
         let agent = kind.id();
         let mut answers = answers.take();
+        let delivered = emit(PEvent::Delivered);
         tokio::spawn(async move {
             if let Err(err) = stdin.write_all(&input).await {
                 tracing::warn!(agent, %err, "writing the prompt failed");
                 return;
             }
+            // Only now is the prompt the CLI's own: a turn cut before this point keeps its
+            // owed replies (ADR 0035).
+            delivered.await;
             let Some(answers) = answers.as_mut() else {
                 return; // dropping stdin closes it: the prompt is complete
             };
@@ -1289,7 +1295,10 @@ mod tests {
         let mut events = vec![];
         while let Some(Event::Agent(_, event)) = rx.recv().await {
             let done = matches!(event, PEvent::Done(_));
-            events.push(event);
+            // Delivery is bookkeeping (ADR 0035); the output is what these tests check.
+            if !matches!(event, PEvent::Delivered) {
+                events.push(event);
+            }
             if done {
                 break;
             }
@@ -1411,7 +1420,9 @@ exit 9"#;
                         .unwrap();
                 }
                 let done = matches!(event, PEvent::Done(_));
-                events.push(event);
+                if !matches!(event, PEvent::Delivered) {
+                    events.push(event);
+                }
                 if done {
                     break;
                 }
@@ -1544,7 +1555,9 @@ exit 9"#;
             let mut events = vec![];
             while let Some(Event::Agent(_, event)) = rx.recv().await {
                 let done = matches!(event, PEvent::Done(_));
-                events.push(event);
+                if !matches!(event, PEvent::Delivered) {
+                    events.push(event);
+                }
                 if done {
                     break;
                 }

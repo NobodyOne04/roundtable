@@ -24,6 +24,20 @@ pub struct AskRequest {
     pub caller: String,
     pub to: String,
     pub prompt: String,
+    /// `ASK` (the default) or `NOTE` (ADR 0035, decision 5).
+    #[serde(default)]
+    pub kind: String,
+    /// The JSON-RPC id of the call: a retry with the same id is the same ask (ADR 0035, 11).
+    #[serde(default)]
+    pub request: String,
+}
+
+/// One `ask` call as the CLI made it, before it reaches roundtable.
+pub struct Call<'a> {
+    pub to: &'a str,
+    pub prompt: &'a str,
+    pub kind: &'a str,
+    pub request: String,
 }
 
 /// The answer line back.
@@ -47,7 +61,8 @@ fn tool_schema() -> Value {
             "type": "object",
             "properties": {
                 "to": {"type": "string", "description": "The participant's id, e.g. codex"},
-                "prompt": {"type": "string", "description": "Your question, self-contained"}
+                "prompt": {"type": "string", "description": "Your question, self-contained"},
+                "type": {"type": "string", "enum": ["ASK", "NOTE"], "description": "ASK (the default) expects a reply; NOTE is shown to the user only and starts nothing"}
             },
             "required": ["to", "prompt"]
         }
@@ -56,7 +71,7 @@ fn tool_schema() -> Value {
 
 /// Handles one JSON-RPC message from the CLI; `None` for notifications (no reply).
 /// `ask` does the round trip to roundtable.
-pub fn handle(message: &str, ask: &mut dyn FnMut(&str, &str) -> AskAnswer) -> Option<Value> {
+pub fn handle(message: &str, ask: &mut dyn FnMut(&Call) -> AskAnswer) -> Option<Value> {
     let Ok(request) = serde_json::from_str::<Value>(message) else {
         return Some(error(Value::Null, -32700, "parse error"));
     };
@@ -82,7 +97,16 @@ pub fn handle(message: &str, ask: &mut dyn FnMut(&str, &str) -> AskAnswer) -> Op
             let (Some(to), Some(prompt)) = (args["to"].as_str(), args["prompt"].as_str()) else {
                 return Some(error(id, -32602, "`to` and `prompt` are required"));
             };
-            let answer = ask(to, prompt);
+            let kind = args["type"].as_str().unwrap_or("ASK");
+            if kind != "ASK" && kind != "NOTE" {
+                return Some(error(id, -32602, "`type` is ASK or NOTE"));
+            }
+            let answer = ask(&Call {
+                to,
+                prompt,
+                kind,
+                request: id.to_string(),
+            });
             json!({
                 "content": [{"type": "text", "text": answer.text}],
                 "isError": answer.refused
@@ -102,12 +126,14 @@ pub fn serve() -> std::io::Result<()> {
     let socket = std::env::var(ENV_SOCKET).unwrap_or_default();
     let caller = std::env::var(ENV_CALLER).unwrap_or_default();
     let token = std::env::var(ENV_TOKEN).unwrap_or_default();
-    let mut ask = |to: &str, prompt: &str| {
+    let mut ask = |call: &Call| {
         let request = AskRequest {
             token: token.clone(),
             caller: caller.clone(),
-            to: to.into(),
-            prompt: prompt.into(),
+            to: call.to.into(),
+            prompt: call.prompt.into(),
+            kind: call.kind.into(),
+            request: call.request.clone(),
         };
         round_trip(&socket, &request).unwrap_or_else(|err| AskAnswer {
             text: format!("blocked: roundtable is not reachable ({err})"),
@@ -146,9 +172,9 @@ mod tests {
     use super::*;
 
     fn call(line: &str) -> Option<Value> {
-        handle(line, &mut |to, prompt| AskAnswer {
-            text: format!("{to} says: {prompt}?"),
-            refused: to == "nobody",
+        handle(line, &mut |call| AskAnswer {
+            text: format!("{} says: {}?", call.to, call.prompt),
+            refused: call.to == "nobody",
         })
     }
 
@@ -203,6 +229,8 @@ mod tests {
             caller: "claude".into(),
             to: "codex".into(),
             prompt: "p".into(),
+            kind: "ASK".into(),
+            request: "1".into(),
         };
         let answer = round_trip(path.to_str().unwrap(), &request).unwrap();
         assert_eq!(answer.text, "hi claude");

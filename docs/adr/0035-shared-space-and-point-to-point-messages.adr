@@ -121,31 +121,37 @@ so it applies once decision 8 is enabled.
   the cycle rules (A).
 
 ## Implementation status (2026-12-01)
-Implemented in code:
-- Asynchronous `ASK`: a refused ask is answered at once. An accepted ask is acknowledged
-  (`queued`) only after its record is on disk (decision 3), and the checks run again before
-  it dispatches, so a policy change in between is honoured.
-- Replies are owed to the caller and go out with its next prompt, each fenced with a random
-  id and naming its ask (decision 9). They stay owed until the caller's turn ends. The
-  caller's turn ending no longer cancels its asks (decision 12).
-- `/log` and resume show REPLY records; a finished reply is already its message.
-- Per-recipient queue, capped by `queue_max` (default 100); a busy target queues instead of refusing.
-- Depth per branch, capped by `max_depth` (default 6): a deeper ask is refused.
-- Handoff records carry `type` (`ASK`/`REPLY`), `depth`, and the statuses `queued`, `done`,
-  `failed`, `interrupted`, `refused`.
+Implemented:
+- Asynchronous `ASK`: an accepted ask is acknowledged (`queued`) only after its record is on
+  disk (decision 3); a failed write is refused. Checks run again before dispatch, including
+  the caller's own `ask` and enabled state.
+- `NOTE` (decision 5): shown to the user and recorded; starts no turn, takes no queue slot.
+- Replies are owed to the caller and go into its next prompt as a fenced JSON line with a
+  random fence id (decision 9). They are used up once the prompt is delivered (the runner
+  reports `Delivered`) and the turn ends. The caller's turn ending no longer cancels its asks.
+- Retried calls are deduplicated by turn token and JSON-RPC id (decision 11): a retry is the
+  same ask, and nothing is dispatched twice.
+- Per-recipient queue, capped by `queue_max` (default 100), counting waiting asks only.
+- Depth per branch, capped by `max_depth` (default 6); indentation capped at three levels.
+- Esc cancels every running turn and settles queued and unwritten asks as `interrupted`
+  (decision 12). Removing or disabling a model, quitting, and thread replacement settle
+  queued asks as `refused`.
+- Records carry `schema: 1`, `type` (`ASK`/`REPLY`/`NOTE`), `depth`, and statuses.
+- A thread that restarts with open asks is archived: no new message is accepted until
+  `/clear` (decision 13).
+- `/log` and resume show router refusals and settled asks as REPLY; other replies are their
+  message.
 
-Known gaps in this implementation (found in review, not yet fixed):
-- Whether a prompt reached the CLI is inferred from its output (session events included), so
-  a CLI that starts and then fails to take the prompt can consume its replies. The runner
-  should report the prompt's delivery itself; not done yet.
-- A retried MCP request (same caller, lost acknowledgement) is a new ask: the bridge carries
-  no request id yet, so a retry can spend the turn budget twice (decision 11).
-- Queued work is dropped on thread reset (`/clear`, `/resume`) without a status on each ask
-  record; the thread is closed, so no reply can reach a model.
+Decided, and deliberately not built as separate components:
+- Per-ask cancellation tokens (decision 12): Esc is the only cancel, and it stops every
+  turn, so a subtree is always cancelled with its root. Revisit if a per-ask cancel is added.
+- In-memory cache (decision 14): the queues and pending asks already live in memory in the
+  app; the JSONL transcript is the record. No separate cache.
+- Shutdown notice (decision 13): when a thread closes, no further prompt reaches its models,
+  so a notice has no turn to ride on. Not built; the closing state is the refusals above.
 
-Not implemented yet (decided above, still to build):
-- Child cancellation tokens per ask (decision 12): Esc cancels every running turn today.
-- Archiving a thread on close, refusing new messages in it, and the shutdown notice (decision 13).
-- The `NOTE` type (decision 5).
-- The `schema` field on each record, and a separate in-memory cache (decision 14).
-- Live verification: a round trip with Claude, and with Codex once enabled (decision 8).
+Known gaps:
+- Live verification (decision 8): no Claude or Codex round trip with this flow has been run.
+- Ask numbers restart with each roundtable process, so the archive check (matching asks to
+  replies by number) can be wrong across a restart that reused a number.
+- The retry map is kept for the life of the process; it is not cleared on thread change.
