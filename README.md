@@ -8,6 +8,9 @@ A terminal console where Claude Code, Codex and free models sit at one table, an
 > a live model registry (`/models`, `/model enable|disable|use`), and models asking each
 > other (`ask`, `/talk on|off`).
 > See [Roadmap](#roadmap).
+>
+> **Screen preview:** [docs/design/screen.html](docs/design/screen.html), the current design
+> in its colours (open the file in a browser; GitHub shows its source).
 
 ## What it is
 
