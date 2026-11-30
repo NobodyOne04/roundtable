@@ -590,6 +590,11 @@ struct Seat {
     heard: bool,
     /// Its turn was interrupted: asks it still sends are refused.
     cancelled: bool,
+    /// The last error text the running turn reported (ADR 0028).
+    last_error: Option<String>,
+    /// The model itself failed (unknown, unavailable, rejected): the instance is unavailable
+    /// until its entry changes (ADR 0028).
+    model_failed: Option<String>,
     /// The running turn may edit; its reply then ends the writer marker.
     writable: bool,
     /// The front of `queue` is an edit waiting for another writer to finish (ADR 0004: one
@@ -3119,7 +3124,9 @@ impl App {
                 Some(old) if !old.enabled && p.enabled => notes.push(format!("{} enabled", p.id)),
                 _ => {}
             }
-            let identity_changed = before.is_some_and(|old| old.identity != p.identity);
+            let identity_changed = before
+                .as_ref()
+                .is_some_and(|old| old.identity != p.identity);
             if identity_changed {
                 notes.push(format!(
                     "{} now points to a new destination; its history is not carried over",
@@ -3128,6 +3135,12 @@ impl App {
             }
             if !p.enabled || identity_changed {
                 effects.extend(self.unseat(&p.id));
+            }
+            // A changed model is a new try: the failure no longer applies (ADR 0028).
+            if before.as_ref().is_some_and(|old| old.model != p.model)
+                && let Some(seat) = self.seat_mut(&p.id)
+            {
+                seat.model_failed = None;
             }
             if identity_changed && let Some(seat) = self.seat_mut(&p.id) {
                 seat.session = None;
@@ -3165,6 +3178,8 @@ impl App {
                     answering_record: 0,
                     heard: false,
                     cancelled: false,
+                    last_error: None,
+                    model_failed: None,
                     inbox: vec![],
                     delivered: 0,
                     writable: false,
@@ -3211,6 +3226,15 @@ impl App {
     }
 
     fn availability(&self, p: &Participant) -> Result<(), String> {
+        // A model that failed as a model stays unavailable until its entry changes (ADR 0028).
+        if let Some(why) = self
+            .seats
+            .iter()
+            .find(|s| s.id == p.id)
+            .and_then(|s| s.model_failed.clone())
+        {
+            return Err(why);
+        }
         // No preflight for HTTP models: a dead endpoint shows up as the turn's error.
         if p.adapter == Adapter::OpenAi {
             return Ok(());
@@ -3361,6 +3385,7 @@ impl App {
         seat.depth = 0;
         seat.heard = false;
         seat.cancelled = false;
+        seat.last_error = None;
         seat.reply = Some(index);
         seat.usage = None;
         seat.prompt = Some(prompt.clone());
@@ -3623,6 +3648,9 @@ impl App {
                 vec![Effect::SaveLimits(self.limits.clone())]
             }
             PEvent::Error(text) => {
+                if let Some(seat) = self.seat_mut(id) {
+                    seat.last_error = Some(text.clone());
+                }
                 self.push(id, text.clone(), LineKind::Error);
                 // Kept in the transcript too: a failed reply should say why.
                 vec![
@@ -3660,6 +3688,13 @@ impl App {
             });
         let seat = self.seat_mut(id).expect("seat");
         seat.busy = false;
+        // Only a model error makes the instance unavailable; a transient failure does not (ADR 0028).
+        if outcome == Outcome::Failed {
+            let error = seat.last_error.take();
+            if let Some(why) = error.filter(|e| agent::is_model_failure(e)) {
+                seat.model_failed = Some(why);
+            }
+        }
         // Its replies are used up only if the prompt reached the CLI: it produced output, or
         // completed. A turn cut before launch (a sync, a refused lock) keeps them.
         let delivered = std::mem::take(&mut seat.delivered);
@@ -6763,6 +6798,42 @@ mod tests {
             ),
             "its mirror is cleaned too"
         );
+    }
+
+    #[test]
+    fn a_model_error_makes_the_instance_unavailable_until_its_model_changes() {
+        let mut app = App::default();
+        reload(&mut app, DEFAULT_FILE);
+        type_line(&mut app, "@codex go");
+        app.update(agent(
+            "codex",
+            PEvent::Error("model not found: gpt-x".into()),
+        ));
+        app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+        let effects = type_line(&mut app, "@codex again");
+        assert!(
+            started(&effects).is_empty(),
+            "a failed model is not tried again"
+        );
+        assert!(
+            last_text(&app).contains("unavailable"),
+            "{}",
+            last_text(&app)
+        );
+
+        // Changing the entry's model is a new try (ADR 0028).
+        reload(
+            &mut app,
+            &DEFAULT_FILE.replacen("cmd = \"codex\"", "cmd = \"codex\"\nmodel = \"gpt-y\"", 1),
+        );
+        let effects = type_line(&mut app, "@codex again");
+        assert_eq!(started(&effects), ["codex"], "{effects:?}");
+
+        // A transient failure does not make the instance unavailable.
+        app.update(agent("codex", PEvent::Error("request timed out".into())));
+        app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+        let effects = type_line(&mut app, "@codex once more");
+        assert_eq!(started(&effects), ["codex"], "a timeout is retried");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # 0030. Display names: set once, when the instance is added
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-12-01: proceed with P2)
 - Date: 2026-12-01
 
 The owner sets the name when adding an instance. It is stored as `name` in `models.toml`
@@ -33,3 +33,8 @@ is no longer needed: names are unique, so nothing needs suffixing.
     history, so it stays a deliberate file edit.
 - Tests: a duplicate name is refused on add and on reload; names are case-insensitive;
   routing still works after a name changes in the file; a model-less entry gets its id.
+
+## Implementation status (2026-12-01)
+- Built: the display name (the `name` set, else the model, else the id) is checked on parse:
+  unique case-insensitively, and never another model's id. A blank name is refused.
+- Not yet: setting the name when an instance is added from the chat (ADR 0034).

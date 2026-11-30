@@ -544,6 +544,26 @@ fn bounded(s: &str) -> String {
     }
 }
 
+/// Whether a CLI's error text says the model itself is the problem (ADR 0028): unknown,
+/// unavailable to the account, or rejected. Any other failure is transient. A heuristic until
+/// recorded CLI error fixtures pin the wording of each version.
+pub fn is_model_failure(text: &str) -> bool {
+    let text = text.to_lowercase();
+    text.contains("model")
+        && [
+            "not found",
+            "does not exist",
+            "not exist",
+            "not available",
+            "unknown model",
+            "not supported",
+            "invalid model",
+            "no access",
+        ]
+        .iter()
+        .any(|p| text.contains(p))
+}
+
 /// A Claude tool call as text: the tool and its main argument (a path or command) on the first
 /// line, then each input field on its own lines, strings with real newlines, so an expanded
 /// line shows the code as written. Over `MAX_RAW_TEXT` it is left out, keeping the name.
@@ -1462,6 +1482,22 @@ exit 9"#;
                     estimated: false
                 }
             ]
+        );
+    }
+
+    #[test]
+    fn a_model_error_is_told_from_a_transient_one() {
+        assert!(is_model_failure(
+            "There's an issue with the model: model not found"
+        ));
+        assert!(is_model_failure(
+            "the model `gpt-x` does not exist or you have no access"
+        ));
+        assert!(!is_model_failure("request timed out"));
+        assert!(!is_model_failure("network error: connection reset"));
+        assert!(
+            !is_model_failure("rate limit reached for model"),
+            "a limit is not the model"
         );
     }
 

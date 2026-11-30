@@ -1,6 +1,6 @@
 # 0027. An agent instance is one registry entry
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-12-01: proceed with P2)
 - Date: 2026-12-01
 
 Several Claude and Codex agents at once, each on its own model, are already expressible
@@ -38,3 +38,7 @@ are in their own ADRs.
     ([0028](0028-cli-model-selection.adr)).
 - Tests: several Claude entries with different models; several with the same model; a
   mixed Claude and Codex set; an unchanged old file parsing to the same participants.
+
+## Implementation status (2026-12-01)
+- Built: the optional `name` field on an entry; blank names are refused.
+- Not yet: the `name` in the add wizard (ADR 0034).
