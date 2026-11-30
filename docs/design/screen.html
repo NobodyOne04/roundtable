@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>roundtable · screen (current design)</title>
+<style>
+  /* archminimal, as the Ghostty config maps the 16 ANSI colours (ADR 0026) */
+  :root {
+    --bg: #18191d; --fg: #d0d2d0; --bright: #f2f3f2;
+    --accent: #00e5ff; --dim: #4a4c54; --muted: #8a8d96;
+    --red: #ff2a6d; --green: #9ece6a; --yellow: #e0af68;
+    --blue: #5ab0f6; --magenta: #b48ef7;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 32px; background: var(--bg); color: var(--fg);
+         font: 14px/1.5 "JetBrains Mono", ui-monospace, Menlo, monospace; }
+  h1 { font-size: 15px; color: var(--bright); margin: 0 0 4px; }
+  .lede { color: var(--muted); margin: 0 0 20px; max-width: 760px; }
+  .screen { display: grid; grid-template-columns: 200px 1fr 220px; grid-template-rows: 1fr auto auto;
+            height: 600px; max-width: 1100px; border: 1px solid var(--dim); border-radius: 12px; overflow: hidden; }
+  .pane { padding: 12px 14px; overflow: hidden; }
+  .pane h2 { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: .08em;
+             text-transform: uppercase; color: var(--muted); }
+  .threads { border-right: 1px solid var(--dim); }
+  .context { border-left: 1px solid var(--dim); }
+  .thread { padding: 3px 8px; border-radius: 6px; margin-bottom: 2px; }
+  .thread.on { background: rgba(0,229,255,.12); color: var(--accent); }
+  .thread small { display: block; color: var(--muted); font-size: 11px; }
+  .chat { padding: 12px 20px; overflow: hidden; }
+  .turn { margin-bottom: 12px; }
+  .who { font-weight: 600; }
+  .you { color: var(--bright); }
+  .claude { color: var(--magenta); }
+  .codex { color: var(--blue); }
+  .free { color: var(--green); }
+  .roundtable { color: var(--muted); }
+  .indent-1 { padding-left: 18px; }
+  .indent-2 { padding-left: 36px; }
+  .body { white-space: pre-wrap; margin: 2px 0 0; }
+  .dim { color: var(--muted); }
+  .conn { color: var(--dim); }
+  .handoff { display: inline-block; border: 1px solid var(--yellow); color: var(--yellow);
+             border-radius: 999px; padding: 0 8px; font-size: 12px; margin: 4px 0; }
+  .note { color: var(--bright); border-left: 2px solid var(--accent); padding-left: 8px; }
+  .owed { color: var(--green); font-size: 12px; }
+  .refused { color: var(--red); }
+  .archived { color: var(--yellow); }
+  .code { white-space: pre; border: 1px solid var(--dim); border-radius: 8px; padding: 6px 10px; margin: 6px 0; font-size: 13px; }
+  .add { color: var(--green); } .del { color: var(--red); }
+  .ctx-row { display: flex; justify-content: space-between; margin-bottom: 4px; }
+  .bar { height: 4px; border-radius: 2px; background: var(--dim); margin: 4px 0 10px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); }
+  .input { grid-column: 1 / -1; border-top: 1px solid var(--dim); padding: 10px 14px 6px; }
+  .prompt-box { border: 1px solid var(--accent); border-radius: 10px; padding: 8px 12px; color: var(--bright); }
+  .hints { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .status { grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; padding: 6px 12px;
+            border-top: 1px solid var(--dim); font-size: 12px; color: var(--muted); }
+  .pill { background: var(--accent); color: #000; font-weight: 700; border-radius: 999px; padding: 1px 10px; }
+  .spacer { flex: 1; }
+  .warn { color: var(--yellow); }
+  .sections { margin-top: 28px; max-width: 860px; }
+  .sections h3 { font-size: 13px; color: var(--bright); margin: 16px 0 4px; }
+  .sections p, .sections li { color: var(--muted); font-size: 13px; }
+  .sections b { color: var(--fg); font-weight: 500; }
+</style>
+</head>
+<body>
+
+<h1>roundtable · the screen as it is now</h1>
+<p class="lede">Layout from ADR 0009; colours and borders from ADR 0026; asks between models from ADR 0035 (async, queued, owed replies, notes, archived threads). Plain text in the terminal; this page only shows what a terminal will show.</p>
+
+<div class="screen">
+  <aside class="pane threads">
+    <h2>threads</h2>
+    <div class="thread on">fix the login bug<small>3 turns · now</small></div>
+    <div class="thread">review in another repo<small>yesterday</small></div>
+  </aside>
+
+  <main class="chat">
+    <div class="turn">
+      <div class="who you">you</div>
+      <div class="body">fix the login bug, and check the refresh path with codex</div>
+    </div>
+    <div class="turn">
+      <div class="who claude">claude <span class="dim">· may edit</span></div>
+      <div class="body">I'll read the refresh path first.</div>
+      <div class="code"><span class="del">- if token.expired() { return Err(Expired) }</span>
+<span class="add">+ if token.expired() { return refresh(token).await }</span></div>
+    </div>
+    <div class="turn indent-1">
+      <span class="conn">⎿</span> <span class="handoff">claude ASK codex · queued (ask 3)</span>
+      <div class="body dim">is the refresh racing with logout?</div>
+    </div>
+    <div class="turn indent-2">
+      <div class="who codex">codex <span class="dim">· answering claude</span></div>
+      <div class="body">Yes. Take the lock before the check.</div>
+    </div>
+    <div class="turn indent-1 owed">
+      <span class="conn">⎿</span> reply to claude's ask 3 · owed, delivered with its next prompt
+    </div>
+    <div class="turn">
+      <div class="who roundtable">roundtable · note</div>
+      <div class="note">codex → you: the lock is the only real fix, the test already covers it</div>
+    </div>
+    <div class="turn">
+      <div class="who free">llama <span class="dim">· disabled</span></div>
+      <div class="refused">blocked: the talk policy doesn't let claude ask llama</div>
+    </div>
+  </main>
+
+  <aside class="pane context">
+    <h2>context</h2>
+    <div class="ctx-row"><span class="claude">claude</span><span class="dim">streaming</span></div>
+    <div class="dim">? · 41k ↑ 9k ↓</div>
+    <div class="bar"><i style="width:38%"></i></div>
+    <div class="ctx-row"><span class="codex">codex</span><span class="dim">answering</span></div>
+    <div class="dim">? · 12k ↑ 3k ↓</div>
+    <div class="ctx-row"><span class="free">llama</span><span class="dim">disabled</span></div>
+    <div class="dim archived">thread archived after restart: /clear to start</div>
+  </aside>
+
+  <div class="input">
+    <div class="prompt-box"><span class="dim">›</span> @codex review this</div>
+    <div class="hints">Enter send · Alt-Enter new line · Esc normal mode · /help</div>
+  </div>
+
+  <div class="status">
+    <span class="pill">INSERT</span>
+    <span>talk on · 2/6 turns</span>
+    <span class="spacer"></span>
+    <span>0 / 50000 tokens</span>
+    <span class="warn">· claude plan 82%</span>
+  </div>
+</div>
+
+<div class="sections">
+  <h3>What the colours mean</h3>
+  <ul>
+    <li><b>Magenta</b> claude, <b>blue</b> codex, <b>green</b> free models; you and the note line stay in the default foreground.</li>
+    <li><b>Cyan</b> marks focus, the Insert pill, and the note's edge. <b>Yellow</b> is a warning or a handoff, <b>red</b> a refusal.</li>
+    <li>Meaning is never by colour alone: names, <code>⎿</code> connectors, and the words in the status line carry it.</li>
+  </ul>
+  <h3>How an ask shows</h3>
+  <ul>
+    <li>An ask is acknowledged as <b>queued</b> once it is on disk; its reply comes back as an owed line for the caller's next prompt.</li>
+    <li>A <b>note</b> is shown to you and starts nothing. A retried call is the same ask.</li>
+    <li>Asks nest by depth (indented, capped at three levels).</li>
+  </ul>
+</div>
+
+</body>
+</html>
