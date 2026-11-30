@@ -1522,10 +1522,18 @@ async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Re
                     .then(|| event.from.id.clone());
                     // A `/compact` checkpoint takes effect only once it is on disk (ADR 0021).
                     let checkpoint = (event.payload["subkind"] == "compact").then_some(link.key);
+                    // An accepted ask is acknowledged only once it is on disk (ADR 0035).
+                    let ask = (event.kind == transcript::Kind::Handoff
+                        && event.payload["type"] == "ASK"
+                        && event.payload["status"] != "blocked")
+                        .then_some(link.key);
                     match rt.record(event, durable, link) {
                         Ok(()) => {
                             if let Some(key) = checkpoint {
                                 local.push_back(Event::CheckpointSaved(key));
+                            }
+                            if let Some(key) = ask {
+                                local.push_back(Event::AskSaved(key));
                             }
                             if let Some(id) = reply_of
                                 && let Err(err) = rt.end_writer(&id)
@@ -1537,6 +1545,9 @@ async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Re
                         Err(err) => {
                             tracing::error!(%err, "transcript write failed");
                             local.push_back(Event::Notice(format!("transcript: {err:#}")));
+                            if let Some(key) = ask {
+                                local.push_back(Event::AskFailed(key));
+                            }
                             if let Some(id) = reply_of {
                                 // The reply isn't on disk: keep the marker (fail closed),
                                 // only let the lock go.
@@ -2265,12 +2276,18 @@ mod tests {
             KeyCode::Enter,
             KeyModifiers::NONE,
         )));
-        app.update(Event::Asked {
+        let asked = app.update(Event::Asked {
             ask: 1,
             caller: "claude".into(),
             to: "codex".into(),
             prompt: "is the **fix** right?\nline two".into(),
         });
+        // The loop writes the ask, then the ask is acknowledged and dispatched (ADR 0035).
+        let saved = asked.iter().find_map(|e| match e {
+            Effect::Record { link, .. } => Some(link.key),
+            _ => None,
+        });
+        app.update(Event::AskSaved(saved.expect("the ask is recorded")));
         app.update(Event::Agent(
             "codex".into(),
             PEvent::Message("Yes, `ok`.".into()),

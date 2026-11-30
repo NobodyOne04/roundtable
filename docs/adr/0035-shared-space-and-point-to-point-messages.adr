@@ -119,3 +119,33 @@ so it applies once decision 8 is enabled.
 - Consequences: the caller no longer waits, the user sees the whole conversation, and
   cancellation is a single root token. Deadlocks depend on the depth rule and on testing
   the cycle rules (A).
+
+## Implementation status (2026-12-01)
+Implemented in code:
+- Asynchronous `ASK`: a refused ask is answered at once. An accepted ask is acknowledged
+  (`queued`) only after its record is on disk (decision 3), and the checks run again before
+  it dispatches, so a policy change in between is honoured.
+- Replies are owed to the caller and go out with its next prompt, each fenced with a random
+  id and naming its ask (decision 9). They stay owed until the caller's turn ends. The
+  caller's turn ending no longer cancels its asks (decision 12).
+- `/log` and resume show REPLY records; a finished reply is already its message.
+- Per-recipient queue, capped by `queue_max` (default 100); a busy target queues instead of refusing.
+- Depth per branch, capped by `max_depth` (default 6): a deeper ask is refused.
+- Handoff records carry `type` (`ASK`/`REPLY`), `depth`, and the statuses `queued`, `done`,
+  `failed`, `interrupted`, `refused`.
+
+Known gaps in this implementation (found in review, not yet fixed):
+- Whether a prompt reached the CLI is inferred from its output (session events included), so
+  a CLI that starts and then fails to take the prompt can consume its replies. The runner
+  should report the prompt's delivery itself; not done yet.
+- A retried MCP request (same caller, lost acknowledgement) is a new ask: the bridge carries
+  no request id yet, so a retry can spend the turn budget twice (decision 11).
+- Queued work is dropped on thread reset (`/clear`, `/resume`) without a status on each ask
+  record; the thread is closed, so no reply can reach a model.
+
+Not implemented yet (decided above, still to build):
+- Child cancellation tokens per ask (decision 12): Esc cancels every running turn today.
+- Archiving a thread on close, refusing new messages in it, and the shutdown notice (decision 13).
+- The `NOTE` type (decision 5).
+- The `schema` field on each record, and a separate in-memory cache (decision 14).
+- Live verification: a round trip with Claude, and with Codex once enabled (decision 8).

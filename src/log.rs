@@ -46,8 +46,13 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
             }
             // A reply to another model: the answer to its `ask`.
             Kind::Msg if !to.is_empty() && to != ["user"] => {
+                // An unfinished answer says so: interrupted or failed, with its partial text.
+                let status = match e.payload["status"].as_str() {
+                    Some("complete") | None => String::new(),
+                    Some(other) => format!(" ({other})"),
+                };
                 out += &format!(
-                    "\n> {} → {} · {when}\n>\n{}",
+                    "\n> {} → {}{status} · {when}\n>\n{}",
                     e.from.id,
                     to.join(", "),
                     quote(&text("text"))
@@ -59,6 +64,22 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
                     Some(other) => format!(" ({other})"),
                 };
                 out += &format!("\n## {}{status} · {when}\n\n{}\n", e.from.id, text("text"));
+            }
+            // A REPLY (ADR 0035): a router refusal has no message of its own; every other reply
+            // is already the answer's message, so it is not listed twice.
+            Kind::Handoff if e.payload["type"] == "REPLY" => {
+                if e.payload["status"] != "refused" && e.payload["queued"] != true {
+                    // Its answer is already a message above, or it is bookkeeping: not listed.
+                    continue;
+                } else {
+                    out += &format!(
+                        "\n> {} → {} (reply {}) · {when}\n>\n{}",
+                        e.from.id,
+                        to.join(", "),
+                        e.payload["status"].as_str().unwrap_or("?"),
+                        quote(&text("text"))
+                    );
+                }
             }
             Kind::Handoff => {
                 let blocked = match e.payload["reason"].as_str() {
