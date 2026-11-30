@@ -305,4 +305,4 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 
 ## License
 
-Not chosen yet.
+Apache License 2.0. See [LICENSE](LICENSE).
