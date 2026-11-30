@@ -272,4 +272,4 @@ Later, each with its own ADR first.
 
 ## License
 
-Not chosen yet.
+Apache License 2.0. See [LICENSE](LICENSE).
