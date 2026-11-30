@@ -3187,7 +3187,7 @@ impl App {
                 writable,
                 permission_mode: p.permission_mode.clone(),
                 auto_review: p.auto_review,
-                ask_tool: self.may_ask(&p.id, kind),
+                ask_tool: self.may_ask(&p.id),
                 identity: p.identity.clone(),
                 mirror: self.registry.writer() != Some(p.id.as_str()),
             },
@@ -3496,12 +3496,11 @@ impl App {
         effects
     }
 
-    /// Whether `id` gets the `ask` tool for its next turn: talk is on, the policy lets it
-    /// ask someone, and its CLI supports it (Claude; Codex can be asked, not ask, until its
-    /// MCP approval settings are verified).
-    fn may_ask(&self, id: &str, kind: agent::Kind) -> bool {
+    /// Whether `id` gets the `ask` tool for its next turn: talk is on, its entry carries
+    /// `ask` (ADR 0035, set in `models.toml`), and the policy lets it ask someone.
+    fn may_ask(&self, id: &str) -> bool {
         self.talk_on
-            && kind == agent::Kind::Claude
+            && self.registry.get(id).is_some_and(|p| p.ask)
             && self
                 .registry
                 .talk

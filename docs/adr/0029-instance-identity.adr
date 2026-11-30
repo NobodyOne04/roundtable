@@ -1,0 +1,37 @@
+# 0029. An instance's identity: legacy formula, plus a token for new instances
+
+- Status: Proposed
+- Date: 2026-12-01
+
+A destination's identity decides which grants and history belong to it
+([0018](0018-approvals-in-the-chat.adr), [0016](0016-worktree-per-agent.adr)). Today the
+identity is `fingerprint("{kind}|{destination}|{model}")` (`registry.rs`, `participant`).
+Grants already match on the participant id and the identity, so two instances with the
+same model do not share approvals or history. The gap is different: an instance removed
+and re-added under the same id has the same identity, so it would inherit the old grants.
+
+## Decisions
+1. **Legacy entries keep the formula.** An entry without an `instance` token keeps
+   `fingerprint("{kind}|{destination}|{model}")`. Existing transcripts, grants and sessions
+   still match. No migration is run.
+2. **New entries get a token.** When an instance is added (wizard or file), roundtable
+   writes `instance = "<ULID>"` to its entry. The identity is then
+   `fingerprint("{kind}|{destination}|{model}|{instance}")`.
+3. **Recreation is a new identity.** Adding an id again creates a new token, so it does not
+   inherit grants or history of the removed instance ([0032](0032-instance-lifecycle.adr)).
+4. **Tokens are unique.** Two entries with the same token are refused on parse. A token copied
+   by hand from one entry to another is caught there, so it cannot merge two identities.
+5. **Hand edits are allowed** but a token may only be removed by deleting the entry.
+
+## Technologies and alternatives
+- Involved: `registry.rs` (`participant`, `RawEntry`), the identity written to the
+  transcript, grant matching in `app.rs`.
+- Alternatives:
+  - Identity from the id alone: a renamed or recreated instance inherits everything.
+  - A random token per start: sessions and grants would never match again.
+  - Migrating legacy entries to tokens: rejected; it would change identities that existing
+    grants depend on.
+- Consequences: the file gains one generated line per new instance. The token is not a secret.
+- Tests: two same-model instances have different grants; a legacy entry keeps its old
+  identity; a removed and re-added id gets a new identity and no grants; duplicate tokens
+  are refused.

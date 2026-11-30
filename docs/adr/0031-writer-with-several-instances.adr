@@ -1,0 +1,33 @@
+# 0031. Still one writer per checkout, however many instances
+
+- Status: Proposed
+- Date: 2026-12-01
+
+Only the writer may edit, and the checkout has one writer lock
+([0012](0012-checkout-writer-lock.adr), [0017](0017-writer-edits-from-any-message.adr)).
+With several instances, the question is whether more than one may write. Two writers in
+one checkout would race on the same files.
+
+## Decisions
+1. **One writer.** `writer` in `models.toml` names one instance, as today. The checkout lock
+   is one per checkout (`writer_lock::CheckoutLock`).
+2. **Every other instance is read-only.** It runs in its own mirror
+   ([0016](0016-worktree-per-agent.adr)) with the read-only flags from `agent::command`.
+3. **A new instance is read-only** until the owner names it the writer.
+4. **A dangling writer does not come back to life.** If the writer's instance is removed,
+   the entry is refused (see [0032](0032-instance-lifecycle.adr)), so a writer can't be left
+   pointing at nothing. A re-added instance with the same id does not regain `writer`
+   automatically: the owner sets it again.
+5. **Lock on contention:** a second writable delivery is refused while the lock is held
+   ([0012](0012-checkout-writer-lock.adr)).
+
+## Technologies and alternatives
+- Involved: `writer_lock.rs`, `registry.rs` (`writer`), `worktree.rs`, `agent::command`.
+- Alternatives:
+  - Several writers, each in its own worktree, merged by hand: rejected for now; no merge
+    flow is specified yet.
+  - One checkout per writer: rejected for now, same reason.
+- Consequences: no change to the safety model. Parallel writing needs its own ADR.
+- Tests: with two Claude instances, only the named writer is writable; the others get the
+  read-only flags; a second writable delivery is refused while the lock is held; a re-added
+  id is not writer.

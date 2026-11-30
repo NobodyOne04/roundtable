@@ -260,6 +260,28 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
                 cmd.args(["resume", session.as_str()]);
             }
             cmd.arg("--json");
+            if let Some(bridge) = &turn.ask {
+                // The same `ask` server as Claude's (ADR 0007), through `-c`. Codex forwards
+                // only the vars named in `env_vars`, so they are set on the child; the token
+                // stays off the command line.
+                let command = json!(bridge.exe).to_string();
+                cmd.args([
+                    "-c",
+                    &format!("mcp_servers.roundtable.command={command}"),
+                    "-c",
+                    r#"mcp_servers.roundtable.args=["mcp"]"#,
+                    "-c",
+                    &format!(
+                        r#"mcp_servers.roundtable.env_vars=["{}","{}","{}"]"#,
+                        crate::mcp::ENV_SOCKET,
+                        crate::mcp::ENV_CALLER,
+                        crate::mcp::ENV_TOKEN
+                    ),
+                ]);
+                cmd.env(crate::mcp::ENV_SOCKET, &bridge.socket)
+                    .env(crate::mcp::ENV_CALLER, &bridge.caller)
+                    .env(crate::mcp::ENV_TOKEN, &bridge.token);
+            }
             // The sandbox is set through `-c` because `exec resume` has no `-s`.
             if turn.writable {
                 // Always explicit, so a full-access sandbox in the user's config can't apply.
@@ -1133,6 +1155,72 @@ mod tests {
             !args(Kind::Codex, &turn).contains("--approve-for-me"),
             "writer only"
         );
+    }
+
+    #[test]
+    fn codex_gets_the_ask_server_through_config_and_env_not_argv() {
+        let mut turn = Turn {
+            cmd: "codex".into(),
+            prompt: "hi".into(),
+            session: None,
+            cwd: ".".into(),
+            mirror: false,
+            outside_repo: false,
+            model: None,
+            writable: false,
+            permission_mode: None,
+            ask: None,
+            auto_review: false,
+        };
+        let (plain, _) = command(Kind::Codex, &turn);
+        assert!(
+            !plain
+                .as_std()
+                .get_args()
+                .any(|a| a.to_string_lossy().contains("mcp_servers")),
+            "no ask, no server"
+        );
+        turn.ask = Some(AskBridge {
+            exe: "/bin/roundtable".into(),
+            socket: "/data/ask.sock".into(),
+            caller: "codex".into(),
+            token: "T1".into(),
+            config_file: "/data/mcp/turn.json".into(),
+        });
+        let (cmd, _) = command(Kind::Codex, &turn);
+        let argv = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            argv.contains(r#"mcp_servers.roundtable.command="/bin/roundtable""#),
+            "{argv}"
+        );
+        assert!(
+            argv.contains(r#"mcp_servers.roundtable.args=["mcp"]"#),
+            "{argv}"
+        );
+        assert!(
+            argv.contains(r#"mcp_servers.roundtable.env_vars=["ROUNDTABLE_SOCKET","ROUNDTABLE_CALLER","ROUNDTABLE_TOKEN"]"#),
+            "{argv}"
+        );
+        assert!(
+            !argv.contains("T1"),
+            "the token never goes on a command line: {argv}"
+        );
+        let env: std::collections::HashMap<_, _> = cmd
+            .as_std()
+            .get_envs()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.to_string_lossy().into_owned(),
+                    v?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect();
+        assert_eq!(env.get("ROUNDTABLE_TOKEN").map(String::as_str), Some("T1"));
     }
 
     #[test]

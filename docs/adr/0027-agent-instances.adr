@@ -1,0 +1,40 @@
+# 0027. An agent instance is one registry entry
+
+- Status: Proposed
+- Date: 2026-12-01
+
+Several Claude and Codex agents at once, each on its own model, are already expressible
+in `models.toml`: several `[[model]]` entries with `cmd = "claude"` or `"codex"`. This ADR
+defines what one entry is and which fields it carries. Naming, identity, removal and UI
+are in their own ADRs.
+
+## Decisions
+1. **An instance is one `[[model]]` entry** ([0011](0011-hot-model-registry.adr)). The
+   entry's `cmd` names the provider (`agent::Kind::from_id`); `model` is passed as
+   `--model` (Claude) or `-m` (Codex) (`agent.rs`, the `command` builder).
+2. **No new kind.** A new entry kind would duplicate the adapter.
+3. **Fields per instance:**
+   - `id`: unique, lowercase, the internal key used for routing and transcripts;
+   - `cmd`, `model`: the provider and the model (`model` optional: the CLI's default);
+   - `name`: the display name, set once when the instance is added (see
+     [0030](0030-instance-display-names.adr));
+   - `ask`: whether it gets the `ask` tool ([0035](0035-shared-space-and-point-to-point-messages.adr),
+     default on for a cli, refused on an openai entry);
+   - `instance`: the identity token, written when the instance is added ([0029](0029-instance-identity.adr));
+   - `permission_mode`, `auto_review`, `role`, `enabled`: as today.
+4. **Ids are free.** Any valid id; the provider is taken from `cmd`, not from the id. The
+   rule that `cmd` must be the claude or codex CLI stays.
+5. **Unique ids** are checked on parse (`id used twice`, `registry.rs`).
+6. **Backward compatibility.** A file with `claude` and `codex` entries loads unchanged,
+   with the same ids and identities. Missing `name` means the display name is the model
+   (or the id, if no model).
+
+## Technologies and alternatives
+- Involved: `registry.rs` (`RawEntry`, `Participant`, `Registry::parse`), `agent.rs`
+  (`Kind`, `command`), `app.rs` (`may_ask`).
+- Alternatives:
+  - A separate `[[instance]]` table referencing a provider: rejected, two places for one thing.
+  - Instances generated from a model list: rejected; availability is not hardcoded
+    ([0028](0028-cli-model-selection.adr)).
+- Tests: several Claude entries with different models; several with the same model; a
+  mixed Claude and Codex set; an unchanged old file parsing to the same participants.

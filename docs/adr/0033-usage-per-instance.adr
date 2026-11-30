@@ -1,0 +1,28 @@
+# 0033. Plan limits and token use per instance (needs a decision)
+
+- Status: Proposed
+- Date: 2026-12-01
+- Amends: [0014](0014-usage-plan-limits.adr) (where it says usage is stored per participant)
+
+Plan limits belong to an account, and token use belongs to a conversation. With several
+instances on one account, the two can be shown differently. This ADR records the options;
+the owner has not chosen yet.
+
+## Options
+| Option | What is shown | Pros | Cons |
+|---|---|---|---|
+| **a. Plan limits per provider, tokens per instance** (recommended) | One 5-hour and weekly window per CLI account; each instance shows its own tokens and context fill | Matches how the plan works; no duplicated windows | 0014 must be amended; the limit reading must be keyed by provider |
+| b. Everything per instance | Each instance shows a window | No amendment | Shows the same account window several times, each possibly stale |
+| c. Keep 0014 as written | Per participant, as the code does now | No change | Two instances on one account show different readings of one window |
+
+## Technical notes (for whichever option)
+- The limit reading is stored in `limits.json` ([0014](0014-usage-plan-limits.adr)) and read
+  by participant id and identity today (`app.rs`, the limits lookup). Option a needs the
+  provider as the key for the windows.
+- The freshest reading wins when two instances report the same window.
+- Replayed token counts are credited to the instance identity, not the id alone, so a
+  recreated instance does not inherit counts ([0029](0029-instance-identity.adr)).
+- A CLI that reports no usage shows `?`, as today; token counters are numbers.
+
+## Decision needed
+Owner to choose a, b or c. If a, 0014 is amended in the same PR.
