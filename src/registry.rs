@@ -59,6 +59,8 @@ enabled = true
 max_turns = 6
 budget_tokens = 50000
 allow = { claude = ["codex"], codex = [] }
+# queue_max = 100                    # messages a busy model may hold (ADR 0035)
+# max_depth = 6                      # how deep asks may nest, per branch
 "#;
 
 pub const RESERVED: [&str; 4] = ["all", "user", "router", "you"];
@@ -109,6 +111,16 @@ pub struct Talk {
     /// Who may `ask` whom; a caller not listed may ask no one (default deny).
     #[serde(default)]
     pub allow: BTreeMap<String, Vec<String>>,
+    /// Messages a busy model may hold waiting (ADR 0035); a message over it is refused.
+    #[serde(default = "hundred")]
+    pub queue_max: u32,
+    /// How deep asks may nest, per branch (ADR 0035); deeper asks are refused.
+    #[serde(default = "six")]
+    pub max_depth: u32,
+}
+
+fn hundred() -> u32 {
+    100
 }
 
 fn six() -> u32 {
@@ -126,6 +138,8 @@ impl Default for Talk {
             max_turns: six(),
             budget_tokens: fifty_k(),
             allow: BTreeMap::new(),
+            queue_max: hundred(),
+            max_depth: six(),
         }
     }
 }
@@ -558,6 +572,17 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("take no `ask`"), "{err}");
+    }
+
+    #[test]
+    fn queue_and_depth_are_configurable() {
+        let reg = Registry::parse(
+            "[talk]\nqueue_max = 5\nmax_depth = 2\n\n[[model]]\nid = \"claude\"\nkind = \"cli\"\ncmd = \"claude\"\n",
+        )
+        .unwrap();
+        assert_eq!((reg.talk.queue_max, reg.talk.max_depth), (5, 2));
+        let defaults = Registry::parse(DEFAULT_FILE).unwrap();
+        assert_eq!((defaults.talk.queue_max, defaults.talk.max_depth), (100, 6));
     }
 
     #[test]

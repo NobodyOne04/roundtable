@@ -39,9 +39,10 @@ const TOOL: &str = "ask";
 fn tool_schema() -> Value {
     json!({
         "name": TOOL,
-        "description": "Ask another participant at this roundtable (another AI model) a question \
-                        and get its answer. Use it for a second opinion or a review. The answer \
-                        may be 'blocked' or 'busy'; then carry on without it.",
+        "description": "Ask another participant at this roundtable (another AI model) a question. \
+                        It is acknowledged at once ('queued'); its reply arrives later, as a \
+                        message in your next turn. Use it for a second opinion or a review. If \
+                        it is 'blocked', carry on without it.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -128,8 +129,8 @@ pub fn serve() -> std::io::Result<()> {
     Ok(())
 }
 
-/// One request and its answer over roundtable's socket. Blocks until the asked participant
-/// has answered (or the ask was refused).
+/// One request and its acknowledgement over roundtable's socket. Returns at once: the reply
+/// comes later, to the caller's next prompt (ADR 0035), or the ask was refused.
 pub fn round_trip(socket: &str, request: &AskRequest) -> std::io::Result<AskAnswer> {
     let mut stream = UnixStream::connect(socket)?;
     let mut line = serde_json::to_vec(request)?;
