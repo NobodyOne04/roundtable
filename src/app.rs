@@ -2125,6 +2125,12 @@ impl App {
         self.removed.insert(identity);
         effects.push(Effect::SaveRemoved(self.removed.clone()));
         effects.push(Effect::EditRegistry(FileEdit::Remove(id.into())));
+        // Its mirror goes too (ADR 0032): the same cleanup as `/worktrees clean <id>`, which
+        // skips a mirror that is still busy.
+        effects.push(Effect::Worktrees {
+            clean: true,
+            id: Some(id.into()),
+        });
         self.push("roundtable", format!("removed {id}"), LineKind::Info);
         effects
     }
@@ -6750,6 +6756,12 @@ mod tests {
         assert!(
             app.registry.get("llama").is_none(),
             "gone from this session too"
+        );
+        assert!(
+            effects.iter().any(
+                |e| matches!(e, Effect::Worktrees { clean: true, id: Some(id) } if id == "llama")
+            ),
+            "its mirror is cleaned too"
         );
     }
 
