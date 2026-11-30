@@ -148,6 +148,12 @@ async fn start() -> Result<()> {
         ),
     };
     let mut app = App::new(registry, checks.clone());
+    // Removed models' identities, from every thread (ADR 0032); unreadable means none.
+    if let Ok(bytes) = fs::read(root.join("removed.json"))
+        && let Ok(identities) = serde_json::from_slice(&bytes)
+    {
+        app.load_removed(identities);
+    }
     // The last known plan limits (ADR 0014); a missing or unreadable file just means none.
     if let Ok(bytes) = fs::read(root.join("limits.json"))
         && let Ok(limits) = serde_json::from_slice(&bytes)
@@ -511,6 +517,12 @@ impl Runtime {
         let text = match edit {
             FileEdit::Enabled { id, enabled } => registry::set_enabled(&text, id, *enabled),
             FileEdit::Default(id) => registry::set_default(&text, id),
+            FileEdit::Remove(id) => {
+                return registry::remove_model(&text, id)
+                    .and_then(|text| Registry::parse(&text).map(|_| text))
+                    .map_err(|e| format!("{id} not removed, nothing written: {e}"))
+                    .and_then(|text| self.write_models(text));
+            }
             FileEdit::Talk(on) => registry::set_talk_enabled(&text, *on),
             FileEdit::Allow { from, targets } => registry::set_allow(&text, from, targets),
             FileEdit::Budget(n) => registry::set_talk_number(&text, "budget_tokens", *n as i64),
@@ -1448,6 +1460,15 @@ async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Re
                         .and_then(|bytes| transcript::write_atomic(&path, &bytes));
                     if let Err(err) = saved {
                         tracing::warn!(%err, "saving limits.json failed");
+                    }
+                }
+                Effect::SaveRemoved(identities) => {
+                    let path = rt.data_root.join("removed.json");
+                    let saved = serde_json::to_vec_pretty(&identities)
+                        .map_err(std::io::Error::other)
+                        .and_then(|bytes| transcript::write_atomic(&path, &bytes));
+                    if let Err(err) = saved {
+                        tracing::warn!(%err, "saving removed.json failed");
                     }
                 }
                 Effect::Resume(which) => local.push_back(rt.resume(which.as_deref())),

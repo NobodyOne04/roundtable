@@ -1,6 +1,6 @@
 # 0032. Removing an instance: refused while it is in use
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 
 Removing an instance must stop its work, clean its mirror and keep the transcript, which is
@@ -41,3 +41,15 @@ changed. Nothing is rerouted automatically.
   edit is all or nothing; removal cancels a running turn of that instance only, and the mirror
   is cleaned after the process exits; a cleanup failure is reported and the id is not reused;
   recreation gets no writer, default or allow rules.
+
+## Implementation status (2026-12-01)
+- Built: `/model remove <id>` refuses the default, the writer, a model named in `[talk].allow`,
+  and a model that is answering. Its queued asks are refused, its grants dropped, its entry
+  removed from `models.toml` (checked as a whole first), and a tombstone is recorded.
+- Differs from decision 3: a running turn is not cancelled by the removal; the removal is
+  refused until it ends or you press Esc. This avoids a cleanup while the process still runs.
+- Not yet: cleaning the instance's mirror on removal (use `/worktrees clean` for now).
+- Built, interim: removed identities go into `removed.json` in the data folder. Every resume
+  drops grants of a listed identity, in any thread. A removed model re-added with the same config
+  gets no grants until the list is cleared by hand. Removing the token-based identity from the
+  list (after the add flow in 0034 writes tokens) replaces this.

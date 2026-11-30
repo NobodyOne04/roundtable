@@ -1,6 +1,6 @@
 # 0031. Still one writer per checkout, however many instances
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 
 Only the writer may edit, and the checkout has one writer lock
@@ -31,3 +31,8 @@ one checkout would race on the same files.
 - Tests: with two Claude instances, only the named writer is writable; the others get the
   read-only flags; a second writable delivery is refused while the lock is held; a re-added
   id is not writer.
+
+## Implementation status (2026-12-01)
+- Built: `/model remove` refuses the writer, so roundtable never leaves `writer` pointing at a
+  removed model (ADR 0032). The one case not covered: a `writer` line edited by hand to name a
+  model that is not in the file; the registry drops it with a warning.

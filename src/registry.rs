@@ -93,6 +93,8 @@ struct RawEntry {
     auto_review: bool,
     /// May this model get the `ask` tool (ADR 0035). Absent: yes for a cli, no for openai.
     ask: Option<bool>,
+    /// The instance token (ADR 0029): part of the identity when present; absent for legacy entries.
+    instance: Option<String>,
 }
 
 fn yes() -> bool {
@@ -187,6 +189,8 @@ pub struct Participant {
     pub auto_review: bool,
     /// Gets the `ask` tool for its turns; who may ask whom is `[talk].allow` (ADR 0035).
     pub ask: bool,
+    /// The instance token (ADR 0029); `None` for a legacy entry.
+    pub instance: Option<String>,
     /// Names the exact destination; history and sessions are bound to it, not to `id`.
     pub identity: String,
 }
@@ -214,6 +218,13 @@ impl Registry {
             match participant(entry) {
                 Ok(p) if participants.iter().any(|q| q.id == p.id) => {
                     errors.push(format!("model `{}`: id used twice", p.id));
+                }
+                // Two entries with one token would share an identity (ADR 0029, decision 4).
+                Ok(p)
+                    if p.instance.is_some()
+                        && participants.iter().any(|q| q.instance == p.instance) =>
+                {
+                    errors.push(format!("model `{}`: instance token used twice", p.id));
                 }
                 Ok(p) => participants.push(p),
                 Err(err) => errors.push(err),
@@ -382,11 +393,19 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
         EntryKind::Openai => e.base_url.as_deref(),
     }
     .unwrap_or("");
-    let identity = fingerprint(&format!(
-        "{:?}|{destination}|{}",
-        e.kind,
-        e.model.as_deref().unwrap_or("")
-    ));
+    // A legacy entry (no token) keeps the formula it always had (ADR 0029, decision 1).
+    let identity = fingerprint(&match &e.instance {
+        None => format!(
+            "{:?}|{destination}|{}",
+            e.kind,
+            e.model.as_deref().unwrap_or("")
+        ),
+        Some(token) => format!(
+            "{:?}|{destination}|{}|{token}",
+            e.kind,
+            e.model.as_deref().unwrap_or("")
+        ),
+    });
     Ok(Participant {
         id: e.id,
         adapter,
@@ -403,6 +422,7 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
         permission_mode: e.permission_mode,
         auto_review: e.auto_review,
         ask: e.ask.unwrap_or(matches!(adapter, Adapter::Cli(_))),
+        instance: e.instance,
         identity,
     })
 }
@@ -543,6 +563,22 @@ pub fn set_talk_number(text: &str, key: &str, value: i64) -> Result<String, Stri
 }
 
 /// Sets the top-level `default`, keeping comments and layout.
+/// Removes model `id`'s `[[model]]` table, keeping the rest of the file and its comments
+/// (ADR 0032). The whole result is checked by the caller, all or nothing.
+pub fn remove_model(text: &str, id: &str) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    let models = doc
+        .get_mut("model")
+        .and_then(|m| m.as_array_of_tables_mut())
+        .ok_or("`model` is not a list of [[model]] tables")?;
+    let index = models
+        .iter()
+        .position(|t| t.get("id").and_then(|v| v.as_str()) == Some(id))
+        .ok_or_else(|| format!("no model `{id}` in models.toml"))?;
+    models.remove(index);
+    Ok(doc.to_string())
+}
+
 pub fn set_default(text: &str, id: &str) -> Result<String, String> {
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
     doc["default"] = toml_edit::value(id);
@@ -552,6 +588,39 @@ pub fn set_default(text: &str, id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_legacy_identity_is_unchanged_and_a_token_changes_it() {
+        let legacy =
+            Registry::parse("[[model]]\nid = \"claude\"\nkind = \"cli\"\ncmd = \"claude\"\n")
+                .unwrap();
+        let expected = fingerprint(&format!("{:?}|claude|", EntryKind::Cli));
+        assert_eq!(
+            legacy.get("claude").unwrap().identity,
+            expected,
+            "the old formula"
+        );
+        let tokened = Registry::parse(
+            "[[model]]\nid = \"claude\"\nkind = \"cli\"\ncmd = \"claude\"\ninstance = \"T1\"\n",
+        )
+        .unwrap();
+        assert_ne!(tokened.get("claude").unwrap().identity, expected);
+        let twice = Registry::parse(
+            "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\ninstance = \"T1\"\n\
+             [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"claude\"\ninstance = \"T1\"\n",
+        )
+        .unwrap_err();
+        assert!(twice.contains("instance token used twice"), "{twice}");
+    }
+
+    #[test]
+    fn remove_model_drops_one_table_and_keeps_the_rest() {
+        let text = "# keep me\n[[model]]\nid = \"claude\"\nkind = \"cli\"\ncmd = \"claude\"\n\
+                    [[model]]\nid = \"codex\"\nkind = \"cli\"\ncmd = \"codex\"\n";
+        let out = remove_model(text, "codex").unwrap();
+        assert!(out.contains("# keep me") && out.contains("claude") && !out.contains("codex"));
+        assert!(remove_model(text, "ghost").is_err());
+    }
 
     #[test]
     fn ask_is_set_per_entry_not_per_kind() {
