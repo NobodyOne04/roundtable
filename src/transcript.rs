@@ -330,12 +330,11 @@ impl Thread {
             && (line.tokens_in.is_some() || line.tokens_out.is_some())
         {
             let day = day_of(line.ts);
-            let entry = self
-                .usage
-                .entry(day)
-                .or_default()
-                .entry(line.from.id.clone())
-                .or_default();
+            // Grouped by the model the instance runs (ADR 0033); the id when it has none.
+            let group = line.payload["model"]
+                .as_str()
+                .map_or_else(|| line.from.id.clone(), str::to_string);
+            let entry = self.usage.entry(day).or_default().entry(group).or_default();
             entry.input += line.tokens_in.unwrap_or(0);
             entry.output += line.tokens_out.unwrap_or(0);
             entry.cost_usd += line.payload["cost_usd"].as_f64().unwrap_or(0.0);
@@ -748,6 +747,33 @@ mod tests {
         assert_eq!(day_of(0), "1970-01-01");
         assert_eq!(day_of(951_782_400_000), "2000-02-29");
         assert_eq!(day_of(1_795_525_069_792), "2026-11-24");
+    }
+
+    #[test]
+    fn usage_is_grouped_by_model_when_the_reply_names_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        let reply = |id: &str, model: serde_json::Value| NewEvent {
+            from: Party {
+                id: id.into(),
+                identity: None,
+            },
+            kind: Kind::Msg,
+            payload: json!({ "text": "x", "model": model }),
+            tokens_in: Some(10),
+            tokens_out: Some(1),
+            ..user_msg("")
+        };
+        let mut a = store.create_thread("a", dir.path()).unwrap();
+        // Two instances on one model add up under the model; a model-less one keeps its id.
+        a.append(reply("opus-1", json!("opus")), false).unwrap();
+        a.append(reply("opus-2", json!("opus")), false).unwrap();
+        a.append(reply("claude", serde_json::Value::Null), false)
+            .unwrap();
+        let mine = &a.usage()[&today()];
+        assert_eq!(mine["opus"].input, 20);
+        assert_eq!(mine["claude"].input, 10);
+        assert!(!mine.contains_key("opus-1"));
     }
 
     #[test]

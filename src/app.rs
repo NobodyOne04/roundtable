@@ -3766,6 +3766,8 @@ impl App {
                 "cost_usd": usage.and_then(|u| u.2),
                 // `null`: the turn never reported usage (unknown, not zero).
                 "usage_estimated": usage.map(|u| u.3),
+                // Usage is grouped by model (ADR 0033): the model the instance runs, if set.
+                "model": self.registry.get(id).and_then(|p| p.model.clone()),
                 "writable": writable,
             }),
         )
