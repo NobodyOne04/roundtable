@@ -1,6 +1,6 @@
 # 0028. A CLI agent's model is free text, checked when a turn runs
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-12-01: proceed with P2)
 - Date: 2026-12-01
 
 The brief asks not to hardcode model availability. Roundtable has no model list for the
@@ -34,3 +34,10 @@ failed check affects the instance.
 - Tests: an unknown model fails the turn and marks only that instance `unavailable`; a
   transient failure marks the turn `failed` and leaves the instance available; an edit
   recovers an `unavailable` instance; no `model` uses the CLI default.
+
+## Implementation status (2026-12-01)
+- Built: a failed turn whose CLI error says the model itself is the problem (unknown, not
+  available, rejected) makes that instance unavailable; any other failure is transient and the
+  instance stays available. An entry whose `model` changes is a new try.
+- The classification is a heuristic on the error text (`agent::is_model_failure`). It must be
+  checked against recorded CLI error fixtures per version before it is relied on (decision 3).

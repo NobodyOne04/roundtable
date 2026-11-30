@@ -95,6 +95,8 @@ struct RawEntry {
     ask: Option<bool>,
     /// The instance token (ADR 0029): part of the identity when present; absent for legacy entries.
     instance: Option<String>,
+    /// The display name (ADR 0027, 0030): set once, unique across models.
+    name: Option<String>,
 }
 
 fn yes() -> bool {
@@ -193,6 +195,8 @@ pub struct Participant {
     pub instance: Option<String>,
     /// Names the exact destination; history and sessions are bound to it, not to `id`.
     pub identity: String,
+    /// The display name (ADR 0030): `name` as set, else the model, else the id.
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -228,6 +232,21 @@ impl Registry {
                 }
                 Ok(p) => participants.push(p),
                 Err(err) => errors.push(err),
+            }
+        }
+        // Display names are unique, case-insensitively, and never another model's id (ADR 0030).
+        for (i, p) in participants.iter().enumerate() {
+            let name = p.name.to_lowercase();
+            for (j, q) in participants.iter().enumerate() {
+                if i != j && name == q.id.to_lowercase() {
+                    errors.push(format!(
+                        "model `{}`: name `{}` is another model's id",
+                        p.id, p.name
+                    ));
+                }
+                if i < j && name == q.name.to_lowercase() {
+                    errors.push(format!("model `{}`: name `{}` is used twice", q.id, q.name));
+                }
             }
         }
         for (caller, targets) in &raw.talk.allow {
@@ -393,6 +412,11 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
         EntryKind::Openai => e.base_url.as_deref(),
     }
     .unwrap_or("");
+    let name = match e.name.as_deref().map(str::trim) {
+        Some("") => return Err(at("`name` must not be blank")),
+        Some(set) => set.to_string(),
+        None => e.model.clone().unwrap_or_else(|| e.id.clone()),
+    };
     // A legacy entry (no token) keeps the formula it always had (ADR 0029, decision 1).
     let identity = fingerprint(&match &e.instance {
         None => format!(
@@ -423,6 +447,7 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
         auto_review: e.auto_review,
         ask: e.ask.unwrap_or(matches!(adapter, Adapter::Cli(_))),
         instance: e.instance,
+        name,
         identity,
     })
 }
@@ -588,6 +613,44 @@ pub fn set_default(text: &str, id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_names_default_then_must_be_unique() {
+        let reg = Registry::parse(
+            "[[model]]\nid = \"claude\"\nkind = \"cli\"\ncmd = \"claude\"\nmodel = \"opus\"\n\
+             [[model]]\nid = \"codex\"\nkind = \"cli\"\ncmd = \"codex\"\nname = \"Reviewer\"\n\
+             [[model]]\nid = \"other\"\nkind = \"cli\"\ncmd = \"codex\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            reg.get("claude").unwrap().name,
+            "opus",
+            "the model when no name is set"
+        );
+        assert_eq!(reg.get("codex").unwrap().name, "Reviewer");
+        assert_eq!(
+            reg.get("other").unwrap().name,
+            "other",
+            "the id when there is no model"
+        );
+        let dup = Registry::parse(
+            "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"Sam\"\n\
+             [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\nname = \"sam\"\n",
+        )
+        .unwrap_err();
+        assert!(dup.contains("used twice"), "{dup}");
+        let shadow = Registry::parse(
+            "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"b\"\n\
+             [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\n",
+        )
+        .unwrap_err();
+        assert!(shadow.contains("another model's id"), "{shadow}");
+        let blank = Registry::parse(
+            "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"  \"\n",
+        )
+        .unwrap_err();
+        assert!(blank.contains("must not be blank"), "{blank}");
+    }
 
     #[test]
     fn a_legacy_identity_is_unchanged_and_a_token_changes_it() {

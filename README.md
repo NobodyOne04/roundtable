@@ -288,11 +288,11 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 - [0032](docs/adr/0032-instance-lifecycle.adr): removing an instance. Built: `/model remove`; mirror cleanup is still manual.
 - [0031](docs/adr/0031-writer-with-several-instances.adr): one writer per checkout. Built through the removal refusals.
 
-**Priority 2: the instance model**
+**Priority 2: the instance model (accepted; built, see each ADR's status)**
 
-- [0027](docs/adr/0027-agent-instances.adr): an instance is one registry entry, with a `name` field.
-- [0030](docs/adr/0030-instance-display-names.adr): display names, set once and unique.
-- [0028](docs/adr/0028-cli-model-selection.adr): the model is free text, checked when a turn runs.
+- [0027](docs/adr/0027-agent-instances.adr): an instance is one registry entry, with a `name` field. Built: the field; the add wizard is 0034.
+- [0030](docs/adr/0030-instance-display-names.adr): display names, unique. Built: the rules on parse.
+- [0028](docs/adr/0028-cli-model-selection.adr): the model is free text, checked when a turn runs. Built: model errors mark an instance unavailable; the classifier waits for CLI fixtures.
 
 **Priority 3: the chat**
 
