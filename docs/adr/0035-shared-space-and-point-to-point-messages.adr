@@ -138,7 +138,8 @@ Implemented:
   queued asks as `refused`.
 - Records carry `schema: 1`, `type` (`ASK`/`REPLY`/`NOTE`), `depth`, and statuses.
 - A thread that restarts with open asks is archived: no new message is accepted until
-  `/clear` (decision 13).
+  `/clear` (decision 13). Asks and replies match by run id and number, so numbers can repeat
+  across runs.
 - `/log` and resume show router refusals and settled asks as REPLY; other replies are their
   message.
 
@@ -152,6 +153,3 @@ Decided, and deliberately not built as separate components:
 
 Known gaps:
 - Live verification (decision 8): no Claude or Codex round trip with this flow has been run.
-- Ask numbers restart with each roundtable process, so the archive check (matching asks to
-  replies by number) can be wrong across a restart that reused a number.
-- The retry map is kept for the life of the process; it is not cleared on thread change.

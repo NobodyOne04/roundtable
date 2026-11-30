@@ -755,6 +755,8 @@ pub struct App {
     requests: BTreeMap<String, u64>,
     /// The thread restarted with asks still open: no new message is accepted (decision 13).
     archived: bool,
+    /// This process's run id: ask numbers restart with each run, so records carry it too.
+    run: String,
     /// Origins and transcript keys (`Link`) share this counter, so an origin is also the
     /// key of its user message.
     next_origin: u64,
@@ -816,6 +818,7 @@ impl App {
             pending_asks: BTreeMap::new(),
             requests: BTreeMap::new(),
             archived: false,
+            run: ulid::Ulid::generate().to_string(),
             next_origin: 1,
             last_origin: 0,
             quit_armed: false,
@@ -1664,19 +1667,26 @@ impl App {
         self.scroll = 0;
         self.grants.clear();
         // A thread that restarts with asks still open is archived: read-only (decision 13).
-        let answered: std::collections::BTreeSet<u64> = events
+        // An ask and its reply match by run and number: numbers restart with each run.
+        let key = |e: &transcript::EventLine| {
+            (
+                e.payload["run"].as_str().unwrap_or_default().to_string(),
+                e.payload["ask"].as_u64(),
+            )
+        };
+        let answered: std::collections::BTreeSet<_> = events
             .iter()
             .filter(|e| e.kind == transcript::Kind::Handoff && e.payload["type"] == "REPLY")
-            .filter_map(|e| e.payload["ask"].as_u64())
+            .map(key)
             .collect();
         self.archived = events.iter().any(|e| {
             e.kind == transcript::Kind::Handoff
                 && e.payload["type"] == "ASK"
                 && matches!(e.payload["status"].as_str(), Some("queued" | "sent"))
-                && e.payload["ask"]
-                    .as_u64()
-                    .is_some_and(|a| !answered.contains(&a))
+                && !answered.contains(&key(e))
         });
+        // Retries only match calls of the thread in progress.
+        self.requests.clear();
         // Queued asks of the old thread get a status before the thread is replaced.
         let mut cancels = self.settle_all_queued("the thread was replaced", "refused");
         for seat in &mut self.seats {
@@ -1860,6 +1870,7 @@ impl App {
         self.scroll = 0;
         self.read_only = None;
         self.archived = false;
+        self.requests.clear();
         self.handoff = None;
         self.grants.clear();
         let mut effects = vec![Effect::NewThread];
@@ -3845,7 +3856,7 @@ impl App {
             from_party,
             vec![to_party],
             transcript::Kind::Handoff,
-            json!({ "schema": 1, "type": "ASK", "depth": depth, "ask": ask, "prompt": prompt, "status": status, "reason": reason, "origin": origin }),
+            json!({ "schema": 1, "run": self.run, "type": "ASK", "depth": depth, "ask": ask, "prompt": prompt, "status": status, "reason": reason, "origin": origin }),
         )
         .durable()
         .linked(handoff_link);
@@ -3971,7 +3982,7 @@ impl App {
             from_party,
             vec![to_party],
             transcript::Kind::Handoff,
-            json!({ "schema": 1, "type": "NOTE", "depth": depth, "ask": ask, "prompt": prompt, "status": status, "reason": refusal, "origin": origin }),
+            json!({ "schema": 1, "run": self.run, "type": "NOTE", "depth": depth, "ask": ask, "prompt": prompt, "status": status, "reason": refusal, "origin": origin }),
         )
         .durable()
         .linked(link);
@@ -4020,7 +4031,7 @@ impl App {
                 from_party,
                 vec![to_party],
                 transcript::Kind::Handoff,
-                json!({ "schema": 1, "type": "ASK", "depth": depth, "ask": ask, "prompt": prompt, "status": "blocked", "reason": why, "origin": origin }),
+                json!({ "schema": 1, "run": self.run, "type": "ASK", "depth": depth, "ask": ask, "prompt": prompt, "status": "blocked", "reason": why, "origin": origin }),
             )
             .durable()
             .linked(link);
@@ -4123,7 +4134,7 @@ impl App {
             from_party,
             vec![to_party],
             transcript::Kind::Handoff,
-            json!({ "schema": 1, "type": "REPLY", "ask": asked.ask, "depth": asked.depth, "status": status, "refused": refused, "text": text }),
+            json!({ "schema": 1, "run": self.run, "type": "REPLY", "ask": asked.ask, "depth": asked.depth, "status": status, "refused": refused, "text": text }),
         )
         .durable()
         .linked(link)]
@@ -6639,6 +6650,68 @@ mod tests {
                 json!({"text": "from the old endpoint", "status": "complete"}),
             ),
         ]
+    }
+
+    #[test]
+    fn a_thread_with_an_open_ask_is_archived_on_resume_and_answers_match_by_run() {
+        use transcript::{Kind, Party};
+        let line = |seq, kind, payload: serde_json::Value| transcript::EventLine {
+            seq,
+            ts: 0,
+            turn: None,
+            parent: None,
+            from: Party {
+                id: "claude".into(),
+                identity: None,
+            },
+            to: vec![Party {
+                id: "codex".into(),
+                identity: None,
+            }],
+            kind,
+            payload,
+            tokens_in: None,
+            tokens_out: None,
+        };
+        // Ask 1 of run A was answered; ask 1 of run B (same number) is still open.
+        let events = vec![
+            line(
+                1,
+                Kind::Handoff,
+                serde_json::json!({"type":"ASK","run":"A","ask":1,"status":"sent"}),
+            ),
+            line(
+                2,
+                Kind::Handoff,
+                serde_json::json!({"type":"REPLY","run":"A","ask":1,"status":"done"}),
+            ),
+            line(
+                3,
+                Kind::Handoff,
+                serde_json::json!({"type":"ASK","run":"B","ask":1,"status":"queued"}),
+            ),
+        ];
+        let mut app = App::default();
+        app.resume("old".into(), &events, &BTreeMap::new(), None);
+        assert!(app.archived, "the open ask of run B archives the thread");
+        type_line(&mut app, "hello");
+        assert!(app.lines.last().unwrap().text.contains("archived"));
+
+        let answered = vec![
+            line(
+                1,
+                Kind::Handoff,
+                serde_json::json!({"type":"ASK","run":"A","ask":1,"status":"sent"}),
+            ),
+            line(
+                2,
+                Kind::Handoff,
+                serde_json::json!({"type":"REPLY","run":"A","ask":1,"status":"done"}),
+            ),
+        ];
+        let mut app = App::default();
+        app.resume("old".into(), &answered, &BTreeMap::new(), None);
+        assert!(!app.archived, "every ask was answered");
     }
 
     #[test]
