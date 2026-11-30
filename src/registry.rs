@@ -588,6 +588,44 @@ pub fn set_talk_number(text: &str, key: &str, value: i64) -> Result<String, Stri
 }
 
 /// Sets the top-level `default`, keeping comments and layout.
+/// A CLI agent to add (ADR 0034).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewCli {
+    pub id: String,
+    pub cmd: String,
+    pub model: Option<String>,
+    pub name: Option<String>,
+    pub ask: bool,
+    /// The identity token (ADR 0029), a fresh ULID.
+    pub instance: String,
+}
+
+/// Appends a CLI agent's `[[model]]` entry, keeping comments. The caller validates the result.
+pub fn add_cli(text: &str, new: &NewCli) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    if doc.get("model").is_none() {
+        doc["model"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
+    }
+    let models = doc["model"]
+        .as_array_of_tables_mut()
+        .ok_or("`model` is not a list of [[model]] tables")?;
+    let mut table = toml_edit::Table::new();
+    table["id"] = toml_edit::value(new.id.as_str());
+    table["kind"] = toml_edit::value("cli");
+    table["cmd"] = toml_edit::value(new.cmd.as_str());
+    if let Some(model) = &new.model {
+        table["model"] = toml_edit::value(model.as_str());
+    }
+    if let Some(name) = &new.name {
+        table["name"] = toml_edit::value(name.as_str());
+    }
+    table["ask"] = toml_edit::value(new.ask);
+    table["instance"] = toml_edit::value(new.instance.as_str());
+    table["enabled"] = toml_edit::value(true);
+    models.push(table);
+    Ok(doc.to_string())
+}
+
 /// Removes model `id`'s `[[model]]` table, keeping the rest of the file and its comments
 /// (ADR 0032). The whole result is checked by the caller, all or nothing.
 pub fn remove_model(text: &str, id: &str) -> Result<String, String> {
