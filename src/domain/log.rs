@@ -1,7 +1,7 @@
 //! `/log` (ADR 0024): the whole thread as Markdown, built from the transcript, never from
 //! the screen, so it copies cleanly in an editor.
 
-use crate::transcript::{EventLine, Kind, Party, day_of};
+use crate::domain::transcript::{EventLine, Kind, Party, day_of};
 
 /// One rendered piece of the thread: a message, a tool line, an error. `/handoff`
 /// (ADR 0020) checks each against who it came from and went to, by identity too: a
@@ -131,7 +131,7 @@ fn quote(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transcript::Party;
+    use crate::domain::transcript::Party;
     use serde_json::json;
 
     fn event(

@@ -2522,6 +2522,7 @@ dependencies = [
  "ulid",
  "unicode-segmentation",
  "unicode-width",
+ "url",
 ]
 
 [[package]]

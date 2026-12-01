@@ -7,6 +7,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::json;
 
 use crate::agent::{self, Outcome, PEvent};
+use crate::domain::grants::rule_covers;
 use crate::registry::{Adapter, Participant, Registry};
 use crate::transcript::{self, NewEvent, Party};
 
@@ -403,35 +404,6 @@ struct Grant {
     rule: String,
     /// The approval event that made it, for the log's `who`.
     key: u64,
-}
-
-/// Whether Claude's suggested `rule` (its `ruleContent`) covers this request: `prefix *` or
-/// `prefix:*` match a command starting with `prefix` (whole words), anything else must be
-/// the command or path exactly. Matched against the request's full input, never the card's
-/// shortened text, and never for a command with shell control syntax: `cargo test:*` must
-/// not let `cargo test; rm -rf ~` through, so such a command is always asked.
-fn rule_covers(rule: &str, request: &agent::ApprovalRequest) -> bool {
-    let Some(subject) = ["command", "file_path", "path", "url", "pattern"]
-        .iter()
-        .find_map(|k| request.input.get(k).and_then(serde_json::Value::as_str))
-    else {
-        return false;
-    };
-    const CONTROL: &[char] = &[
-        ';', '&', '|', '`', '$', '<', '>', '(', ')', '{', '}', '\n', '\r', '\\',
-    ];
-    if subject.contains(CONTROL) {
-        return false;
-    }
-    match rule.strip_suffix(" *").or_else(|| rule.strip_suffix(":*")) {
-        Some(prefix) => {
-            subject == prefix
-                || subject
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with(' '))
-        }
-        None => subject == rule,
-    }
 }
 
 /// An approval card's text: the request, then its state or the keys to answer it.

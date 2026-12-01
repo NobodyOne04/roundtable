@@ -12,6 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agent::{Outcome, PEvent};
 use crate::app::{Event, Secret};
+pub use crate::domain::compaction::estimate;
+use crate::domain::compaction::{chunk_room, compact_chunk, compact_system};
 
 const RETRY_BACKOFF: Duration = Duration::from_secs(2);
 /// Defaults when `models.toml` doesn't say (ADR 0005).
@@ -49,14 +51,6 @@ pub struct Chat {
     pub connect_timeout: Duration,
     /// No byte from the provider for this long (headers, body or stream) ends the turn.
     pub idle_timeout: Duration,
-}
-
-/// Tokens of `text`, estimated: chars/3 plus one per non-ASCII char, so code, CJK and
-/// emoji are not undercounted (ADR 0005). Deliberately pessimistic.
-pub fn estimate(text: &str) -> u64 {
-    let chars = text.chars().count() as u64;
-    let non_ascii = text.chars().filter(|c| !c.is_ascii()).count() as u64;
-    chars.div_ceil(3) + non_ascii
 }
 
 /// The messages to send, fitted to the window (ADR 0005): output space reserved first, the
@@ -243,63 +237,6 @@ fn locked<T>(value: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     value
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn compact_system(id: &str) -> String {
-    format!(
-        "You are `{id}`, one participant in a roundtable group chat. Summarize the conversation \
-         below so you can carry on from the summary alone: the goals, decisions, facts and \
-         figures, open questions, and what you said you would do. If an earlier summary is \
-         given, fold it in. Answer with the summary only."
-    )
-}
-
-/// The text of a `/compact` chunk that fits the window (ADR 0021), as `fit` counts it: the
-/// window less the output budget, less the instruction and the wrapper around the summary and
-/// the chunk. `summary` is the carried summary's estimate, `None` for none. The parts are
-/// estimated separately: `estimate` is subadditive, so this never lets through a prompt `fit`
-/// would refuse. `Err` when the window is too small for that.
-fn chunk_room(id: &str, window: u64, summary: Option<u64>) -> Result<u64, String> {
-    let wrapper = match summary {
-        Some(tokens) => {
-            estimate("Earlier summary:\n") + tokens + estimate("\n\nThe conversation since:\n")
-        }
-        None => estimate("The conversation:\n"),
-    };
-    let fixed = estimate(&compact_system(id)) + 4 + wrapper + 4;
-    (window - window / 4)
-        .checked_sub(fixed)
-        .filter(|room| *room > 0)
-        .ok_or_else(|| format!("the window ({window} tokens) is too small to summarize in"))
-}
-
-/// `/compact`'s next chunk (ADR 0021): the leading exchanges that fit `room`, rendered as
-/// text, with how many exchanges it took. `Err` when the next exchange alone is too big.
-fn compact_chunk(
-    id: &str,
-    room: u64,
-    batch: u64,
-    exchanges: &[(String, String)],
-) -> Result<(String, usize), String> {
-    let mut chunk = String::new();
-    let mut taken = 0;
-    for (prompt, reply) in exchanges {
-        let text = format!("user → {id}: {prompt}\n{id}: {reply}\n\n");
-        // The first exchange may use the whole room; `batch` only limits what joins it.
-        let cap = if taken == 0 { room } else { batch.min(room) };
-        if estimate(&chunk) + estimate(&text) > cap {
-            if taken == 0 {
-                return Err(format!(
-                    "an exchange (~{} tokens) doesn't fit the {room} tokens left after the summary",
-                    estimate(&text)
-                ));
-            }
-            break;
-        }
-        chunk.push_str(&text);
-        taken += 1;
-    }
-    Ok((chunk, taken))
 }
 
 /// Runs `/compact` for `id` (ADR 0021): one request per chunk, each carrying the summary so

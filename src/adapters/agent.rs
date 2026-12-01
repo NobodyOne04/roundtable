@@ -17,32 +17,7 @@ use crate::app::Event;
 /// Grace period between SIGTERM and SIGKILL when a turn is cancelled.
 const KILL_GRACE: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Kind {
-    Claude,
-    Codex,
-}
-
-impl Kind {
-    pub const ALL: [Kind; 2] = [Kind::Claude, Kind::Codex];
-
-    /// The id used in `@mentions` and the transcript.
-    pub fn id(self) -> &'static str {
-        match self {
-            Kind::Claude => "claude",
-            Kind::Codex => "codex",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Kind> {
-        Kind::ALL.into_iter().find(|k| k.id() == id)
-    }
-
-    /// The CLI binary.
-    pub fn cmd(self) -> &'static str {
-        self.id()
-    }
-}
+pub use crate::domain::cli::Kind;
 
 /// What a running turn reports, mapped from each CLI's own events.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,19 +52,7 @@ pub enum PEvent {
     Done(Outcome),
 }
 
-/// One `can_use_tool` request from Claude (recorded with 2.1.332).
-#[derive(Debug, Clone, PartialEq)]
-pub struct ApprovalRequest {
-    pub request_id: String,
-    pub tool: String,
-    /// The tool's input, sent back unchanged with an allow.
-    pub input: Value,
-    /// One line for the card: the command, the file, or the input as JSON.
-    pub summary: String,
-    /// Claude's own suggested rule for this tool (`ruleContent`, e.g. `cargo test:*`): what
-    /// "allow for this thread" grants. `None`: only once or deny.
-    pub rule: Option<String>,
-}
+pub use crate::domain::grants::ApprovalRequest;
 
 /// The `control_response` line that answers an approval request on Claude's stdin.
 pub fn approval_response(request_id: &str, allow: bool, input: &Value, message: &str) -> String {
