@@ -37,3 +37,12 @@ unicode-width = "0.2"
 [dev-dependencies]
 insta = "1"
 tempfile = "3.27.0"
+
+# ADR 0038: product code never panics. Tests may (clippy.toml).
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"

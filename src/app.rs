@@ -804,7 +804,10 @@ pub struct App {
 impl Default for App {
     /// The default registry with every CLI available; the binary passes real ones to `new`.
     fn default() -> Self {
-        let registry = Registry::parse(crate::registry::DEFAULT_FILE).expect("valid default");
+        // shortcut: the built-in file is checked by registry's `the_default_file_is_valid`; if it
+        // were ever rejected, the app would start empty rather than panic.
+        let registry =
+            Registry::parse(crate::registry::DEFAULT_FILE).unwrap_or_else(|_| Registry::empty());
         let checks = registry
             .participants
             .iter()
@@ -821,7 +824,7 @@ impl App {
             dirty: true,
             lines: vec![],
             input: String::new(),
-            registry: Registry::parse("").expect("empty registry"),
+            registry: Registry::empty(),
             checks: Checks::new(),
             seats: vec![],
             edit_lock: None,
@@ -2663,7 +2666,9 @@ impl App {
         }
         let mut effects = vec![];
         for p in targets {
-            let seat = self.seat_mut(&p.id).expect("seat");
+            let Some(seat) = self.seat_mut(&p.id) else {
+                continue;
+            };
             let why = if seat.compaction.running.is_some() {
                 Some("already compacting")
             } else if seat.history.is_empty() {
@@ -2676,9 +2681,13 @@ impl App {
                 continue;
             }
             let covered = seat.history.len();
-            let upto = *seat.compaction.at.last().expect("parallel to history");
+            let Some(&upto) = seat.compaction.at.last() else {
+                continue;
+            };
             let key = self.next_key();
-            let seat = self.seat_mut(&p.id).expect("seat");
+            let Some(seat) = self.seat_mut(&p.id) else {
+                continue;
+            };
             seat.compaction.running = Some((key, p.identity.clone(), covered));
             let previous = seat.compaction.checkpoint.as_ref().map(|(s, _)| s.clone());
             let exchanges = seat.history.to_vec();
@@ -2784,7 +2793,10 @@ impl App {
             event.tokens_out = Some(usage.1);
         }
         // Applied by `checkpoint_saved`, once the loop has it on disk.
-        self.seat_mut(id).expect("seat").compaction.saving = Some(Saving {
+        let Some(seat) = self.seat_mut(id) else {
+            return vec![];
+        };
+        seat.compaction.saving = Some(Saving {
             key,
             summary,
             seq,
@@ -2805,7 +2817,9 @@ impl App {
         }) else {
             return vec![];
         };
-        let saving = seat.compaction.saving.take().expect("found");
+        let Some(saving) = seat.compaction.saving.take() else {
+            return vec![];
+        };
         std::sync::Arc::make_mut(&mut seat.history).drain(..saving.covered);
         seat.compaction.at.drain(..saving.covered);
         seat.compaction.checkpoint = Some((saving.summary, saving.seq));
@@ -3449,7 +3463,9 @@ impl App {
     }
 
     fn deliver(&mut self, id: &str, prompt: String, writable: bool, origin: u64) -> Vec<Effect> {
-        let participant = self.registry.get(id).expect("routed ids exist").clone();
+        let Some(participant) = self.registry.get(id).cloned() else {
+            return vec![];
+        };
         if !participant.enabled {
             self.push("roundtable", format!("`{id}` is disabled"), LineKind::Error);
             return vec![];
@@ -3462,7 +3478,9 @@ impl App {
             );
             return vec![];
         }
-        let seat = self.seat_mut(id).expect("every participant has a seat");
+        let Some(seat) = self.seat_mut(id) else {
+            return vec![];
+        };
         if seat.busy || seat.held {
             seat.queue.push_back(Queued {
                 prompt,
@@ -3491,7 +3509,9 @@ impl App {
             return vec![];
         }
         if writable && self.seats.iter().any(|s| s.busy && s.writable) {
-            let seat = self.seat_mut(&p.id).expect("seat");
+            let Some(seat) = self.seat_mut(&p.id) else {
+                return vec![];
+            };
             seat.queue.push_front(Queued {
                 prompt,
                 writable: true,
@@ -3516,7 +3536,9 @@ impl App {
             kind: LineKind::Streaming,
             expanded: false,
         });
-        let seat = self.seat_mut(&p.id).expect("seat");
+        let Some(seat) = self.seat_mut(&p.id) else {
+            return vec![];
+        };
         seat.busy = true;
         seat.writable = writable;
         seat.turn_identity = Some(p.identity.clone());
@@ -3533,7 +3555,9 @@ impl App {
         let session = seat.session.clone();
         let history = seat.history.clone();
         let key = self.next_key();
-        self.seat_mut(&p.id).expect("seat").delivery_key = key;
+        if let Some(seat) = self.seat_mut(&p.id) {
+            seat.delivery_key = key;
+        }
         let delivery = record(
             router(),
             vec![self.party(&p.id)],
@@ -3829,7 +3853,9 @@ impl App {
                     format!("{} → {} (handoff summary)", h.summarizer, h.target),
                 )
             });
-        let seat = self.seat_mut(id).expect("seat");
+        let Some(seat) = self.seat_mut(id) else {
+            return vec![];
+        };
         seat.busy = false;
         // Only a model error makes the instance unavailable; a transient failure does not (ADR 0028).
         if outcome == Outcome::Failed {
@@ -3888,7 +3914,9 @@ impl App {
         {
             // Keyed, so a later `/compact` can name this reply as its `upto` (ADR 0021).
             link.key = self.next_key();
-            let seat = self.seat_mut(id).expect("seat");
+            let Some(seat) = self.seat_mut(id) else {
+                return vec![];
+            };
             // Copies only if a turn still shares it; normally the runner is done with it.
             std::sync::Arc::make_mut(&mut seat.history).push((prompt, text.clone()));
             seat.compaction.at.push(At::Key(link.key));
@@ -3956,7 +3984,9 @@ impl App {
             .collect();
         let mut effects = vec![];
         for id in held {
-            let seat = self.seat_mut(&id).expect("seat");
+            let Some(seat) = self.seat_mut(&id) else {
+                continue;
+            };
             seat.held = false;
             let Some(q) = seat.queue.pop_front() else {
                 continue;
@@ -4325,7 +4355,9 @@ impl App {
         };
         let busy = self.seats.iter().any(|s| s.id == to && (s.busy || s.held));
         if busy {
-            let seat = self.seat_mut(&to).expect("every participant has a seat");
+            let Some(seat) = self.seat_mut(&to) else {
+                return vec![];
+            };
             seat.queue.push_back(Queued {
                 prompt,
                 writable: false,

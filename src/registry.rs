@@ -213,6 +213,18 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// Nothing configured: the start when the file is rejected (ADR 0011).
+    pub fn empty() -> Self {
+        Registry {
+            participants: vec![],
+            default: None,
+            writer: None,
+            editor: vec![],
+            talk: Talk::default(),
+            warnings: vec![],
+        }
+    }
+
     /// Parses and validates a whole file. Any error rejects all of it (ADR 0011).
     pub fn parse(text: &str) -> Result<Registry, String> {
         let raw: RawFile = toml::from_str(text).map_err(|err| err.to_string())?;

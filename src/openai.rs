@@ -237,6 +237,14 @@ pub async fn run(id: String, chat: Chat, tx: mpsc::Sender<Event>, cancel: Cancel
 }
 
 /// The instruction of every `/compact` request (ADR 0021).
+/// A mutex's contents even after a panic elsewhere poisoned it: the text read so far is still
+/// the reply, and the turn reports its own failure.
+fn locked<T>(value: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    value
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn compact_system(id: &str) -> String {
     format!(
         "You are `{id}`, one participant in a roundtable group chat. Summarize the conversation \
@@ -308,7 +316,7 @@ pub async fn compact(
 ) -> (Result<String, String>, (u64, u64)) {
     let usage = std::sync::Mutex::new((0, 0));
     let result = summarize(&id, chat, exchanges, previous, &tx, &cancel, &usage).await;
-    let used = *usage.lock().expect("usage");
+    let used = *locked(&usage);
     (result, used)
 }
 
@@ -325,10 +333,10 @@ async fn summarize(
     let text = std::sync::Mutex::new(String::new());
     let collect = |event| {
         match event {
-            PEvent::TextDelta(delta) => text.lock().expect("text").push_str(&delta),
-            PEvent::Error(why) => errors.lock().expect("errors").push(why),
+            PEvent::TextDelta(delta) => locked(&text).push_str(&delta),
+            PEvent::Error(why) => locked(&errors).push(why),
             PEvent::Usage { input, output, .. } => {
-                let mut used = usage.lock().expect("usage");
+                let mut used = locked(usage);
                 used.0 += input;
                 used.1 += output;
             }
@@ -338,7 +346,7 @@ async fn summarize(
     };
     let failed = |outcome| match outcome {
         Outcome::Interrupted => "cancelled".to_string(),
-        _ => errors.lock().expect("errors").join("; "),
+        _ => locked(&errors).join("; "),
     };
     let (client, key) = connect(&chat, tx, cancel, &collect).await.map_err(failed)?;
     let window = chat.context_window;
@@ -379,7 +387,7 @@ async fn summarize(
                 None => format!("The conversation:\n{chunk}"),
             };
             let (messages, _) = fit(&chat, &[])?;
-            text.lock().expect("text").clear();
+            locked(&text).clear();
             let mut reason = None;
             let mut retried = false;
             let refused = loop {
@@ -414,7 +422,7 @@ async fn summarize(
                     chat.max_output
                 ));
             }
-            let done = text.lock().expect("text").trim().to_string();
+            let done = locked(&text).trim().to_string();
             if done.is_empty() {
                 return Err("the summary came back empty".into());
             }
