@@ -154,7 +154,7 @@ impl CheckoutLock {
         sync_dir(self.dir.parent().unwrap_or(&self.dir))
     }
 
-    fn try_lock(&self) -> io::Result<Option<File>> {
+    fn try_lock(&self) -> io::Result<Option<Held>> {
         self.ensure_dir()?;
         let file = OpenOptions::new()
             .mode(0o600)
@@ -164,7 +164,7 @@ impl CheckoutLock {
             .truncate(false)
             .open(self.dir.join("writer.lock"))?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
+            Ok(()) => Ok(Some(Held(file))),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(e)) => Err(e),
         }
@@ -244,7 +244,21 @@ impl CheckoutLock {
 #[derive(Debug)]
 pub struct WriterGuard {
     lock: CheckoutLock,
-    _file: File,
+    _file: Held,
+}
+
+/// The lock file while it is locked. Dropping it unlocks explicitly before closing: `flock`
+/// belongs to the open file description, and a process this one is spawning holds a copy of
+/// every descriptor until it execs, so a plain close could leave the lock held a moment longer
+/// and a writer starting right after would be refused as busy.
+#[derive(Debug)]
+struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // Best effort: the close that follows releases it anyway once no copy is left.
+        let _ = self.0.unlock();
+    }
 }
 
 impl WriterGuard {
@@ -307,6 +321,21 @@ mod tests {
         guard.finish().unwrap();
         assert_eq!(lock.marker(), MarkerState::Absent);
         other.begin(&marker_for("T2", Path::new("/other"))).unwrap();
+    }
+
+    #[test]
+    fn the_lock_is_released_even_while_a_copy_of_its_file_is_open() {
+        let (_d, lock) = lock();
+        let guard = lock.begin(&marker_for("T1", Path::new("/data"))).unwrap();
+        // What a process being spawned holds until it execs: another descriptor for the
+        // same open file. Closing ours alone would not release an `flock`.
+        let copy = guard._file.0.try_clone().unwrap();
+        guard.finish().unwrap();
+        assert!(
+            lock.try_lock().unwrap().is_some(),
+            "released though the copy is open"
+        );
+        drop(copy);
     }
 
     #[test]
