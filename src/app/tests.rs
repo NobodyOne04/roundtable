@@ -1,0 +1,3069 @@
+use super::*;
+use crate::registry::DEFAULT_FILE;
+
+fn key(code: KeyCode, mods: KeyModifiers) -> Event {
+    Event::Key(KeyEvent::new(code, mods))
+}
+
+fn type_line(app: &mut App, text: &str) -> Vec<Effect> {
+    for c in text.chars() {
+        app.update(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.update(key(KeyCode::Enter, KeyModifiers::NONE))
+}
+
+fn started(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::StartTurn { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn last_text(app: &App) -> &str {
+    &app.lines.last().unwrap().text
+}
+
+fn agent(id: &str, event: PEvent) -> Event {
+    Event::Agent(id.into(), event)
+}
+
+fn reload(app: &mut App, text: &str) -> Vec<Effect> {
+    let registry = Registry::parse(text).unwrap();
+    let checks = registry
+        .participants
+        .iter()
+        .map(|p| (p.id.clone(), Ok("v".into())))
+        .collect();
+    app.update(Event::Registry(Ok((registry, checks))))
+}
+
+#[test]
+fn ctrl_c_twice_or_ctrl_d_on_empty_input_quits() {
+    let ctrl_c = || key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let mut app = App::default();
+    assert!(app.update(ctrl_c()).is_empty(), "first Ctrl-C only arms");
+    assert_eq!(app.update(ctrl_c()), [Effect::Quit]);
+
+    let mut app = App::default();
+    app.update(ctrl_c());
+    app.update(key(KeyCode::Char('x'), KeyModifiers::NONE));
+    assert!(app.update(ctrl_c()).is_empty(), "any other key disarms");
+
+    let ctrl_d = || key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    let mut app = App::default();
+    assert_eq!(app.update(ctrl_d()), [Effect::Quit]);
+    let mut app = App::default();
+    app.update(key(KeyCode::Char('x'), KeyModifiers::NONE));
+    assert!(
+        app.update(ctrl_d()).is_empty(),
+        "Ctrl-D never discards typed text"
+    );
+}
+
+#[test]
+fn draws_once_per_change_at_most_once_per_tick() {
+    let mut app = App::default();
+    assert_eq!(
+        app.update(Event::Tick),
+        [Effect::Redraw],
+        "first tick draws"
+    );
+    assert!(app.update(Event::Tick).is_empty(), "nothing changed");
+    app.update(Event::Clock);
+    assert_eq!(
+        app.update(Event::Tick),
+        [Effect::Redraw],
+        "a clock change redraws"
+    );
+    app.update(Event::Resize(120));
+    app.update(Event::Resize(120));
+    assert_eq!(
+        app.update(Event::Tick),
+        [Effect::Redraw],
+        "two changes, one draw"
+    );
+    assert!(app.update(Event::Tick).is_empty());
+}
+
+#[test]
+fn quits_when_input_closes() {
+    let mut app = App::default();
+    assert_eq!(app.update(Event::InputClosed("eof".into())), [Effect::Quit]);
+}
+
+#[test]
+fn routes_by_mention_with_the_registry_default() {
+    assert_eq!(
+        started(&type_line(&mut App::default(), "hello")),
+        ["claude"]
+    );
+    assert_eq!(
+        started(&type_line(&mut App::default(), "@codex review")),
+        ["codex"]
+    );
+    assert_eq!(
+        started(&type_line(&mut App::default(), "@all hi")),
+        ["claude", "codex"]
+    );
+    assert_eq!(
+        started(&type_line(&mut App::default(), "@codex @claude @codex hi")),
+        ["codex", "claude"],
+        "each recipient once, in mention order"
+    );
+}
+
+#[test]
+fn bad_input_is_kept_and_explained() {
+    let mut app = App::default();
+    assert!(type_line(&mut app, "@gemini hi").is_empty());
+    assert_eq!(app.input, "@gemini hi");
+    assert_eq!(last_text(&app), "no one called @gemini");
+    app.input.clear();
+    assert!(type_line(&mut app, "@codex   ").is_empty());
+    assert_eq!(last_text(&app), "nothing to send");
+}
+
+#[test]
+fn unavailable_agents_get_no_turn() {
+    let registry = Registry::parse(DEFAULT_FILE).unwrap();
+    let checks = Checks::from([
+        ("claude".into(), Ok("v".into())),
+        ("codex".into(), Err("not inside a git repo".into())),
+    ]);
+    let mut app = App::new(registry, checks);
+    assert!(started(&type_line(&mut app, "@codex hi")).is_empty());
+    assert_eq!(
+        last_text(&app),
+        "codex is unavailable: not inside a git repo"
+    );
+    assert_eq!(
+        started(&type_line(&mut app, "@all hi")),
+        ["claude"],
+        "@all means everyone available"
+    );
+}
+
+#[test]
+fn a_turn_streams_records_and_resumes_its_session() {
+    let mut app = App::default();
+    type_line(&mut app, "ping");
+    let identity = app.registry.get("claude").unwrap().identity.clone();
+    assert_eq!(
+        app.update(agent("claude", PEvent::Session("S1".into()))),
+        [Effect::SaveSession {
+            id: "claude".into(),
+            identity: identity.clone(),
+            session: "S1".into()
+        }]
+    );
+    app.update(agent("claude", PEvent::TextDelta("po".into())));
+    app.update(agent("claude", PEvent::TextDelta("ng".into())));
+    app.update(agent(
+        "claude",
+        PEvent::Usage {
+            input: 10,
+            output: 2,
+            cost_usd: Some(0.01),
+            estimated: false,
+        },
+    ));
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let reply = app.lines.last().unwrap();
+    assert_eq!(
+        (reply.text.as_str(), reply.kind),
+        ("pong", LineKind::Reply(Outcome::Complete))
+    );
+    match &effects[..] {
+        [
+            Effect::Record {
+                event,
+                durable: true,
+                ..
+            },
+        ] => {
+            assert_eq!(event.payload["text"], "pong");
+            assert_eq!((event.tokens_in, event.tokens_out), (Some(10), Some(2)));
+            assert_eq!(event.from.identity.as_deref(), Some(identity.as_str()));
+        }
+        other => panic!("{other:?}"),
+    }
+    let effects = type_line(&mut app, "again");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartTurn { session: Some(s), .. } if s == "S1"))
+    );
+}
+
+#[test]
+fn a_busy_agent_queues_and_esc_cancels_everything() {
+    let mut app = App::default();
+    type_line(&mut app, "first");
+    assert!(started(&type_line(&mut app, "second")).is_empty());
+    assert_eq!(last_text(&app), "queued for claude");
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(
+        started(&effects),
+        ["claude"],
+        "the queue drains when the turn ends"
+    );
+
+    type_line(&mut app, "third");
+    assert_eq!(
+        app.update(key(KeyCode::Esc, KeyModifiers::NONE)),
+        [Effect::CancelTurns]
+    );
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
+    assert!(started(&effects).is_empty(), "Esc also clears the queue");
+}
+
+#[test]
+fn tool_lines_go_above_the_reply_they_belong_to() {
+    let mut app = App::default();
+    type_line(&mut app, "@all go");
+    app.update(agent("claude", PEvent::Tool("Read".into())));
+    app.update(agent("codex", PEvent::Tool("ls".into())));
+    app.update(agent("codex", PEvent::Message("done".into())));
+    app.update(agent("claude", PEvent::TextDelta("hi".into())));
+    let shown: Vec<(&str, &str)> = app
+        .lines
+        .iter()
+        .map(|l| (l.who.as_str(), l.text.as_str()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("you → claude, codex (claude may edit)", "go"),
+            ("claude", "Read"),
+            ("claude", "hi"),
+            ("codex", "ls"),
+            ("codex", "done")
+        ]
+    );
+}
+
+#[test]
+fn disabling_cancels_the_running_turn_and_the_queue() {
+    let mut app = App::default();
+    type_line(&mut app, "@codex one");
+    type_line(&mut app, "@codex two");
+    let effects = type_line(&mut app, "/model disable codex");
+    assert!(effects.contains(&Effect::CancelTurn("codex".into())));
+    assert!(effects.contains(&Effect::EditRegistry(FileEdit::Enabled {
+        id: "codex".into(),
+        enabled: false
+    })));
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Interrupted)));
+    assert!(started(&effects).is_empty(), "the queued message is gone");
+    assert!(started(&type_line(&mut app, "@codex hi")).is_empty());
+    assert_eq!(last_text(&app), "`codex` is disabled");
+    assert_eq!(started(&type_line(&mut app, "@all hi")), ["claude"]);
+
+    type_line(&mut app, "/model enable codex");
+    assert_eq!(started(&type_line(&mut app, "@codex back")), ["codex"]);
+}
+
+#[test]
+fn everyone_is_the_default_after_model_use_all() {
+    let mut app = App::default();
+    let effects = type_line(&mut app, "/model use all");
+    assert!(effects.contains(&Effect::EditRegistry(FileEdit::Default("all".into()))));
+    let effects = type_line(&mut app, "hi");
+    assert_eq!(started(&effects), ["claude", "codex"]);
+    // ADR 0017: the writer may edit from the default broadcast, nobody else.
+    assert_eq!(
+        writable(&effects),
+        [("claude".into(), true), ("codex".into(), false)]
+    );
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.who == "you → claude, codex (claude may edit)")
+    );
+    // Naming the writer alone still lets it edit (a fresh table: claude is busy above).
+    let mut app = App::default();
+    type_line(&mut app, "/model use all");
+    let effects = type_line(&mut app, "@claude fix it");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartTurn { id, writable: true, .. } if id == "claude")),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn the_default_cannot_be_disabled_until_another_is_used() {
+    let mut app = App::default();
+    assert!(type_line(&mut app, "/model disable claude").is_empty());
+    assert_eq!(
+        last_text(&app),
+        "`claude` is the default: /model use another first"
+    );
+    let effects = type_line(&mut app, "/model use codex");
+    assert!(effects.contains(&Effect::EditRegistry(FileEdit::Default("codex".into()))));
+    assert_eq!(started(&type_line(&mut app, "no mention")), ["codex"]);
+    assert!(!type_line(&mut app, "/model disable claude").is_empty());
+}
+
+#[test]
+fn file_edits_apply_as_a_diff() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude long task");
+    // claude switches model (new identity), codex is renamed codex2.
+    let text = DEFAULT_FILE
+        .replace("# model = \"claude-opus-5-5\"", "model = \"other\"")
+        .replace("id = \"codex\"", "id = \"codex2\"")
+        .replace("claude = [\"codex\"], codex = []", "claude = [\"codex2\"]");
+    let effects = reload(&mut app, &text);
+    assert!(
+        effects.contains(&Effect::CancelTurn("claude".into())),
+        "{effects:?}"
+    );
+    let notes: Vec<&str> = app.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(notes.contains(&"codex2 joined"), "{notes:?}");
+    assert!(notes.contains(&"codex left"));
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("claude now points to a new destination"))
+    );
+    assert!(started(&type_line(&mut app, "@codex hi")).is_empty());
+    assert_eq!(last_text(&app), "no one called @codex");
+    app.input.clear(); // a refused line stays in the input for fixing
+    assert_eq!(started(&type_line(&mut app, "@codex2 hi")), ["codex2"]);
+    app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
+    let effects = type_line(&mut app, "@claude again");
+    assert!(
+        effects.iter().any(|e| matches!(e,
+                Effect::StartTurn { session: None, model: Some(m), .. } if m == "other")),
+        "a new identity starts a new session with the new model"
+    );
+}
+
+fn writable(effects: &[Effect]) -> Vec<(String, bool)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::StartTurn { id, writable, .. } => Some((id.clone(), *writable)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn payload_writable(effects: &[Effect], kind: transcript::Kind) -> Option<bool> {
+    effects.iter().find_map(|e| match e {
+        Effect::Record { event, .. } if event.kind == kind => event.payload["writable"].as_bool(),
+        _ => None,
+    })
+}
+
+#[test]
+fn only_the_writer_edits() {
+    let mut app = App::default();
+    let effects = type_line(&mut app, "fix the bug");
+    assert_eq!(writable(&effects), [("claude".into(), true)]);
+    assert_eq!(
+        payload_writable(&effects, transcript::Kind::Delivery),
+        Some(true),
+        "the delivery is the writer marker"
+    );
+    assert!(app.lines.iter().any(|l| l.who == "you → claude (may edit)"));
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(
+        payload_writable(&effects, transcript::Kind::Msg),
+        Some(true),
+        "the reply closes the marker"
+    );
+
+    // ADR 0017: the writer edits whenever a message reaches it; nobody else ever does.
+    for line in ["@all fix", "@claude @codex fix"] {
+        let mut app = App::default();
+        let effects = type_line(&mut app, line);
+        assert_eq!(
+            writable(&effects),
+            [("claude".into(), true), ("codex".into(), false)],
+            "{line}"
+        );
+    }
+    for line in ["@codex fix", "@all? fix"] {
+        let mut app = App::default();
+        let effects = type_line(&mut app, line);
+        assert!(writable(&effects).iter().all(|(_, w)| !w), "{line}");
+    }
+}
+
+#[test]
+fn locked_edits_run_read_only_until_quiet() {
+    let mut app = App::default();
+    app.lock_edits(EditLock::Crashed {
+        text: "{marker}".into(),
+        key: "k1".into(),
+    });
+    assert!(last_text(&app).starts_with("edits are locked"));
+    let effects = type_line(&mut app, "fix");
+    assert_eq!(writable(&effects), [("claude".into(), false)]);
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.text == "read-only: edits are locked until /quiet")
+    );
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+
+    assert_eq!(
+        type_line(&mut app, "/quiet"),
+        [Effect::ConfirmQuiet("k1".into())]
+    );
+    // Not unlocked until the removal is confirmed on disk.
+    assert_eq!(
+        writable(&type_line(&mut app, "fix")),
+        [("claude".into(), false)]
+    );
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    app.update(Event::QuietDone(Err("disk full".into())));
+    assert_eq!(last_text(&app), "edits are still locked: disk full");
+    // The marker changed meanwhile: the new one must be confirmed instead.
+    app.update(Event::LockEdits(EditLock::Crashed {
+        text: "{other}".into(),
+        key: "k2".into(),
+    }));
+    assert_eq!(
+        type_line(&mut app, "/quiet"),
+        [Effect::ConfirmQuiet("k2".into())]
+    );
+    app.update(Event::QuietDone(Ok(())));
+    assert_eq!(last_text(&app), "edits unlocked");
+    assert_eq!(
+        writable(&type_line(&mut app, "fix")),
+        [("claude".into(), true)]
+    );
+    assert!(
+        type_line(&mut app, "/quiet").is_empty(),
+        "nothing left to unlock"
+    );
+}
+
+#[test]
+fn two_writable_turns_never_overlap() {
+    let mut app = App::default();
+    type_line(&mut app, "claude edits");
+    // The writer becomes codex while claude is still editing.
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("writer = \"claude\"", "writer = \"codex\""),
+    );
+    let effects = type_line(&mut app, "@codex edit too");
+    assert!(
+        writable(&effects).is_empty(),
+        "codex waits instead of overlapping"
+    );
+    assert_eq!(
+        last_text(&app),
+        "codex: waiting, another writer is still editing"
+    );
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(
+        writable(&effects),
+        [("codex".into(), true)],
+        "the waiting writer starts, still writable"
+    );
+}
+
+/// Claude is editing; then the writer becomes `new` and `@new edit` waits.
+fn waiting_edit(new: &str, extra: &str) -> App {
+    let file = format!("{DEFAULT_FILE}{extra}");
+    let mut app = App::default();
+    reload(&mut app, &file);
+    type_line(&mut app, "claude edits");
+    reload(
+        &mut app,
+        &file.replace("writer = \"claude\"", &format!("writer = \"{new}\"")),
+    );
+    assert!(started(&type_line(&mut app, &format!("@{new} edit"))).is_empty());
+    app
+}
+
+#[test]
+fn esc_and_quit_discard_a_waiting_edit() {
+    let mut app = waiting_edit("codex", "");
+    assert_eq!(
+        app.update(key(KeyCode::Esc, KeyModifiers::NONE)),
+        [Effect::CancelTurns]
+    );
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
+    assert!(started(&effects).is_empty(), "Esc dropped the waiting edit");
+
+    let mut app = waiting_edit("codex", "");
+    app.update(key(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
+    assert!(
+        started(&effects).is_empty(),
+        "nothing starts while quitting"
+    );
+}
+
+#[test]
+fn every_waiting_seat_gets_its_turn() {
+    let third = "\n[[model]]\nid = \"claude2\"\nkind = \"cli\"\ncmd = \"claude\"\n";
+    let mut app = waiting_edit("codex", third);
+    // The writer moves on again to claude2, which also asks to edit.
+    let file =
+        format!("{DEFAULT_FILE}{third}").replace("writer = \"claude\"", "writer = \"claude2\"");
+    reload(&mut app, &file);
+    assert!(started(&type_line(&mut app, "@claude2 edit")).is_empty());
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(
+        writable(&effects),
+        [("codex".into(), false), ("claude2".into(), true)],
+        "codex is no longer the writer; claude2 edits"
+    );
+}
+
+#[test]
+fn a_waiting_edit_keeps_its_place_in_line() {
+    let mut app = waiting_edit("codex", "");
+    let effects = type_line(&mut app, "@all status?");
+    assert!(
+        started(&effects).is_empty(),
+        "both seats are occupied: claude busy, codex held"
+    );
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let order: Vec<_> = writable(&effects);
+    assert_eq!(
+        order,
+        [("claude".into(), false), ("codex".into(), true)],
+        "codex runs its edit first; its @all reply waits behind it"
+    );
+}
+
+#[test]
+fn a_broadcast_lets_the_writer_edit_unless_asked_not_to() {
+    let registry = Registry::parse(DEFAULT_FILE).unwrap();
+    let checks = Checks::from([
+        ("claude".into(), Ok("v".into())),
+        ("codex".into(), Err("unavailable".into())),
+    ]);
+    let mut app = App::new(registry, checks);
+    assert_eq!(
+        writable(&type_line(&mut app, "@all fix this")),
+        [("claude".into(), true)]
+    );
+    let mut app = App::default();
+    assert_eq!(
+        writable(&type_line(&mut app, "@claude @claude fix")),
+        [("claude".into(), true)],
+        "the same one named twice is still the writer"
+    );
+    let mut app = App::default();
+    assert_eq!(
+        writable(&type_line(&mut app, "@all? just discuss")),
+        [("claude".into(), false), ("codex".into(), false)],
+        "@all? keeps everyone read-only"
+    );
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.who == "you → claude, codex (read-only)")
+    );
+}
+
+#[test]
+fn git_problems_and_outside_git_lock_without_quiet() {
+    for lock in [
+        EditLock::Unknown("GIT_DIR is set".into()),
+        EditLock::OutsideGit,
+    ] {
+        let mut app = App::default();
+        app.lock_edits(lock.clone());
+        assert_eq!(
+            writable(&type_line(&mut app, "fix")),
+            [("claude".into(), false)],
+            "{lock:?}"
+        );
+        app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+        assert!(type_line(&mut app, "/quiet").is_empty(), "{lock:?}");
+        assert!(last_text(&app).starts_with("/quiet can't help"), "{lock:?}");
+    }
+}
+
+#[test]
+fn a_queued_edit_is_rechecked_when_it_starts() {
+    let mut app = App::default();
+    type_line(&mut app, "first");
+    type_line(&mut app, "second, queued");
+    reload(&mut app, &DEFAULT_FILE.replace("writer = \"claude\"", ""));
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(
+        writable(&effects),
+        [("claude".into(), false)],
+        "the writer was removed while it waited"
+    );
+}
+
+#[test]
+fn a_late_session_stays_with_the_destination_it_came_from() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude long task");
+    let old = app.registry.get("claude").unwrap().identity.clone();
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("# model = \"claude-opus-5-5\"", "model = \"other\""),
+    );
+    // The old turn reports its session after the switch.
+    let effects = app.update(agent("claude", PEvent::Session("OLD".into())));
+    assert_eq!(
+        effects,
+        [Effect::SaveSession {
+            id: "claude".into(),
+            identity: old,
+            session: "OLD".into()
+        }]
+    );
+    app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
+    let effects = type_line(&mut app, "@claude again");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartTurn { session: None, .. })),
+        "the new destination does not resume the old session"
+    );
+}
+
+#[test]
+fn a_participant_that_leaves_and_returns_starts_fresh() {
+    let mut app = App::default();
+    type_line(&mut app, "@codex hi");
+    app.update(agent("codex", PEvent::Session("S".into())));
+    app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    let without = DEFAULT_FILE
+        .replace("id = \"codex\"", "id = \"gone\"")
+        .replace("codex = []", "gone = []")
+        .replace("claude = [\"codex\"]", "claude = [\"gone\"]");
+    reload(&mut app, &without);
+    reload(&mut app, DEFAULT_FILE);
+    let effects = type_line(&mut app, "@codex back");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartTurn { session: None, .. }))
+    );
+}
+
+#[test]
+fn an_invalid_file_changes_nothing() {
+    let mut app = App::default();
+    app.update(Event::Registry(Err("line 3: oops".into())));
+    assert!(last_text(&app).starts_with("models.toml not applied"));
+    assert_eq!(started(&type_line(&mut app, "@codex hi")), ["codex"]);
+}
+
+fn entry(app: &App, from: &str, to: &[&str], text: &str) -> crate::log::Entry {
+    crate::log::Entry {
+        text: format!("\n## {from}\n\n{text}\n"),
+        from: app.party(from),
+        to: to.iter().map(|t| app.party(t)).collect(),
+        message: true,
+    }
+}
+
+fn records(effects: &[Effect]) -> Vec<&NewEvent> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Record { event, .. } => Some(event),
+            _ => None,
+        })
+        .collect()
+}
+
+fn turn_prompt<'a>(effects: &'a [Effect], who: &str) -> Option<(&'a str, bool)> {
+    effects.iter().find_map(|e| match e {
+        Effect::StartTurn {
+            id,
+            prompt,
+            writable,
+            ..
+        } if id == who => Some((prompt.as_str(), *writable)),
+        _ => None,
+    })
+}
+
+#[test]
+fn paging_up_at_the_top_does_nothing_and_does_not_cancel_a_later_page_down() {
+    // `gg`: the top is only known once drawn, so paging waits for the viewport.
+    let mut app = App {
+        scroll: usize::MAX,
+        ..App::default()
+    };
+    app.update(key(KeyCode::PageUp, KeyModifiers::NONE));
+    app.update(key(KeyCode::PageDown, KeyModifiers::NONE));
+    app.update(Event::Viewport(500));
+    assert_eq!(
+        app.scroll, 490,
+        "PgUp at the top is nothing; PgDn moves down 10"
+    );
+}
+
+#[test]
+fn a_repointed_summarizer_has_not_seen_what_its_old_identity_saw() {
+    let mut app = App::default();
+    assert_eq!(
+        type_line(&mut app, "/handoff codex"),
+        [Effect::HandoffEntries]
+    );
+    // Same id, older identity: the reply came from a model that was since repointed.
+    let mut old = entry(&app, "claude", &["user"], "an old reply");
+    old.from.identity = Some("an-older-identity".into());
+    let entries = vec![entry(&app, "user", &["claude"], "hi"), old];
+    assert!(app.update(Event::HandoffEntries(Ok(entries))).is_empty());
+    assert_eq!(
+        app.lines.last().unwrap().text,
+        "claude summarizes for codex; claude has not seen 1 entries (claude) — send them to claude? y/n"
+    );
+}
+
+#[test]
+fn a_handoff_asks_about_unseen_entries_then_summarizes_dispatches_and_switches() {
+    let mut app = App::default();
+    assert_eq!(
+        type_line(&mut app, "/handoff codex"),
+        [Effect::HandoffEntries]
+    );
+    let entries = vec![
+        entry(&app, "user", &["claude"], "fix the parser"),
+        entry(&app, "claude", &["user"], "fixed it"),
+        entry(&app, "user", &["codex"], "is it right?"),
+        entry(&app, "codex", &["user"], "one bug left"),
+    ];
+    assert!(app.update(Event::HandoffEntries(Ok(entries))).is_empty());
+    assert_eq!(
+        app.lines.last().unwrap().text,
+        "claude summarizes for codex; claude has not seen 2 entries (you, codex) — send them to claude? y/n"
+    );
+    // Anything but y/n is asked again and nothing starts.
+    assert!(type_line(&mut app, "maybe").is_empty());
+    app.input.clear();
+    let effects = type_line(&mut app, "y");
+    let intent = records(&effects)[0];
+    assert_eq!(intent.payload["handoff"]["target"], "codex");
+    let (prompt, writable) = turn_prompt(&effects, "claude").expect("summary turn");
+    assert!(prompt.contains("one bug left") && prompt.contains("Summarize"));
+    assert!(!writable, "a summary edits nothing, even for the writer");
+
+    app.update(agent(
+        "claude",
+        PEvent::TextDelta("parser fixed, one bug".into()),
+    ));
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let (prompt, writable) = turn_prompt(&effects, "codex").expect("dispatch");
+    assert!(prompt.starts_with("handoff from claude: parser fixed, one bug"));
+    assert!(!writable);
+    assert!(
+        app.lines.iter().any(|l| l.kind == LineKind::Handoff),
+        "the summary is one collapsed line"
+    );
+    assert_ne!(app.registry.default.as_deref(), Some("codex"), "not yet");
+
+    app.update(agent("codex", PEvent::TextDelta("on it".into())));
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(
+        records(&effects)
+            .iter()
+            .any(|e| e.kind == transcript::Kind::Settle && e.payload["handoff"] == "complete")
+    );
+    assert!(effects.contains(&Effect::EditRegistry(FileEdit::Default("codex".into()))));
+    assert_eq!(app.registry.default.as_deref(), Some("codex"));
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.text == "codex is now the default; it is read-only (writer: claude)")
+    );
+}
+
+#[test]
+fn a_repointed_target_blocks_the_handoff_and_keeps_the_default() {
+    let mut app = App::default();
+    type_line(&mut app, "/handoff codex");
+    let entries = vec![
+        entry(&app, "user", &["claude"], "hi"),
+        entry(&app, "claude", &["user"], "hello"),
+    ];
+    let effects = app.update(Event::HandoffEntries(Ok(entries)));
+    assert!(
+        turn_prompt(&effects, "claude").is_some(),
+        "nothing unseen: no question"
+    );
+    let repointed = crate::registry::DEFAULT_FILE
+        .replace("cmd = \"codex\"\n", "cmd = \"codex\"\nmodel = \"other\"\n");
+    reload(&mut app, &repointed);
+    app.update(agent("claude", PEvent::TextDelta("summary".into())));
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(turn_prompt(&effects, "codex").is_none());
+    assert!(
+        records(&effects)
+            .iter()
+            .any(|e| e.kind == transcript::Kind::Settle && e.payload["handoff"] == "blocked")
+    );
+    assert_ne!(app.registry.default.as_deref(), Some("codex"));
+}
+
+#[test]
+fn a_handoff_summary_waits_behind_a_reply_sent_meanwhile() {
+    let mut app = App::default();
+    type_line(&mut app, "/handoff codex");
+    type_line(&mut app, "@claude something else");
+    let entries = vec![
+        entry(&app, "user", &["claude"], "hi"),
+        entry(&app, "claude", &["user"], "hello"),
+    ];
+    let effects = app.update(Event::HandoffEntries(Ok(entries)));
+    assert!(
+        turn_prompt(&effects, "claude").is_none(),
+        "queued, not started over it"
+    );
+    app.update(agent("claude", PEvent::TextDelta("done".into())));
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let (prompt, _) = turn_prompt(&effects, "claude").expect("the summary, now");
+    assert!(prompt.contains("Summarize"));
+    app.update(agent("claude", PEvent::TextDelta("summary".into())));
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(turn_prompt(&effects, "codex").is_some());
+}
+
+#[test]
+fn a_raw_handoff_always_asks_and_no_sends_nothing() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    type_line(&mut app, "/handoff llama raw 1");
+    let entries = vec![
+        entry(&app, "user", &["claude"], "old"),
+        entry(&app, "claude", &["user"], "newest"),
+    ];
+    app.update(Event::HandoffEntries(Ok(entries)));
+    assert_eq!(
+        app.lines.last().unwrap().text,
+        "send 1 messages (claude) to llama at http://localhost:11434/v1? y/n"
+    );
+    let effects = type_line(&mut app, "n");
+    assert!(effects.is_empty(), "nothing recorded or sent");
+    assert!(app.handoff.is_none());
+    // Busy: refused.
+    type_line(&mut app, "@claude go");
+    type_line(&mut app, "/handoff codex");
+    assert_eq!(
+        app.lines.last().unwrap().text,
+        "wait for replies to finish, or Esc"
+    );
+}
+
+const LLAMA: &str = "\n[[model]]\nid = \"llama\"\nkind = \"openai\"\nbase_url = \"http://localhost:11434/v1\"\nmodel = \"llama3.3\"\nkey = \"env:LLAMA_KEY\"\n";
+
+/// A chat start: participant id, history sent, prompt.
+type ChatStart = (String, Vec<(String, String)>, String);
+
+fn chats(effects: &[Effect]) -> Vec<ChatStart> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::StartChat {
+                id,
+                history,
+                prompt,
+                ..
+            } => Some((id.clone(), history.to_vec(), prompt.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn openai_models_chat_with_their_own_history() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    type_line(&mut app, "/models");
+    assert!(last_text(&app).contains("llama (openai, llama3.3) ready"));
+
+    let effects = type_line(&mut app, "@llama hi");
+    match &effects[..] {
+        [
+            Effect::Record { .. },
+            Effect::Record { .. },
+            Effect::StartChat {
+                key_ref,
+                system,
+                context_window,
+                max_output,
+                ..
+            },
+        ] => {
+            assert_eq!(
+                key_ref.as_deref(),
+                Some("env:LLAMA_KEY"),
+                "a reference, resolved by the loop"
+            );
+            assert!(system.contains("`llama`"));
+            assert_eq!((*context_window, *max_output), (8_192, 4_096), "defaults");
+        }
+        other => panic!("{other:?}"),
+    }
+    app.update(agent("llama", PEvent::TextDelta("hello".into())));
+    app.update(agent("llama", PEvent::Done(Outcome::Complete)));
+    let effects = type_line(&mut app, "@llama again");
+    assert_eq!(
+        chats(&effects),
+        [(
+            "llama".into(),
+            vec![("hi".into(), "hello".into())],
+            "again".into()
+        )]
+    );
+
+    // `@all` reaches it too; a failed turn adds nothing to its history.
+    let effects = app.update(agent("llama", PEvent::Done(Outcome::Failed)));
+    assert!(chats(&effects).is_empty());
+    let effects = type_line(&mut app, "@all status");
+    assert_eq!(started(&effects), ["claude", "codex"]);
+    assert_eq!(chats(&effects).len(), 1);
+    assert_eq!(chats(&effects)[0].1.len(), 1, "only the completed exchange");
+}
+
+fn listed(app: &mut App, effects: &[Effect], models: Result<Vec<(&str, Option<u64>)>, &str>) {
+    let wizard = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::ListModels { wizard, .. } => Some(*wizard),
+            _ => None,
+        })
+        .expect("a model list request");
+    let result = models
+        .map(|m| m.into_iter().map(|(n, w)| (n.to_string(), w)).collect())
+        .map_err(str::to_string);
+    app.update(Event::ModelList { wizard, result });
+}
+
+fn added(effects: &[Effect]) -> crate::registry::NewModel {
+    match effects {
+        [Effect::EditRegistry(FileEdit::Add(new))] => new.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_cli_agent_is_added_from_the_chat_with_its_own_token() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "/model add");
+    type_line(&mut app, "claude");
+    type_line(&mut app, "opus");
+    // A name equal to an existing id is refused (ADR 0030).
+    type_line(&mut app, "claude");
+    assert!(
+        app.lines.iter().any(|l| l.text.contains("in use")),
+        "refused"
+    );
+    type_line(&mut app, "reviewer");
+    let effects = type_line(&mut app, "y");
+    let added = effects.iter().find_map(|e| match e {
+        Effect::EditRegistry(FileEdit::AddCli(new)) => Some(new.clone()),
+        _ => None,
+    });
+    let added = added.expect("a CLI entry is written");
+    assert_eq!(
+        (added.id.as_str(), added.cmd.as_str()),
+        ("claude-2", "claude")
+    );
+    assert_eq!(added.model.as_deref(), Some("opus"));
+    assert_eq!(added.name.as_deref(), Some("reviewer"));
+    assert!(added.ask && !added.instance.is_empty());
+    let text = crate::registry::add_cli(DEFAULT_FILE, &added).unwrap();
+    let reg = Registry::parse(&text).unwrap();
+    let entry = reg.get("claude-2").unwrap();
+    assert_eq!(entry.name, "reviewer");
+    assert_eq!(entry.instance.as_deref(), Some(added.instance.as_str()));
+}
+
+#[test]
+fn model_add_walks_a_local_provider_to_a_validated_write() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "/model add");
+    assert!(last_text(&app).starts_with("add a model: provider?"));
+    type_line(&mut app, "nope");
+    assert!(
+        last_text(&app).starts_with("add a model: provider?"),
+        "asked again"
+    );
+    let effects = type_line(&mut app, "ollama");
+    assert!(matches!(
+        &effects[..],
+        [Effect::ListModels { base_url, key_ref: None, .. }] if base_url == "http://localhost:11434/v1"
+    ));
+    listed(
+        &mut app,
+        &effects,
+        Ok(vec![("meta/Llama3:8b", None), ("qwen", None)]),
+    );
+    assert!(last_text(&app).contains("1. meta/Llama3:8b\n2. qwen"));
+    type_line(&mut app, "1");
+    assert_eq!(last_text(&app), "id? Enter for `llama3-8b`");
+    type_line(&mut app, "claude");
+    assert_eq!(last_text(&app), "id? Enter for `llama3-8b`");
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.text == "`claude` exists already")
+    );
+    type_line(&mut app, "");
+    type_line(&mut app, "x");
+    assert!(
+        last_text(&app).starts_with("context window"),
+        "a number, asked again"
+    );
+    let new = added(&type_line(&mut app, ""));
+    assert_eq!(
+        (
+            new.id.as_str(),
+            new.model.as_str(),
+            new.key.as_deref(),
+            new.context_window
+        ),
+        ("llama3-8b", "meta/Llama3:8b", None, Some(8_192))
+    );
+
+    // Written and applied (the loop sends the registry first): the new entry is tested.
+    reload(
+        &mut app,
+        &crate::registry::add_model(DEFAULT_FILE, &new).unwrap(),
+    );
+    let effects = app.update(Event::ModelAdded("llama3-8b".into()));
+    assert!(matches!(&effects[..], [Effect::TestModel { id, .. }] if id == "llama3-8b"));
+}
+
+#[test]
+fn model_add_takes_key_references_only_and_checks_the_url_first() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "/model add");
+    type_line(&mut app, "openrouter");
+    type_line(&mut app, "sk-or-v1-secret");
+    assert!(
+        last_text(&app).starts_with("key reference?"),
+        "never the key itself"
+    );
+    let effects = type_line(&mut app, "keyring:openrouter");
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.text.contains("-a openrouter -w") || l.text.contains("username openrouter"))
+    );
+    assert!(matches!(
+        &effects[..],
+        [Effect::ListModels { key_ref: Some(k), .. }] if k == "keyring:openrouter"
+    ));
+    // The provider's window is used; no question for it.
+    listed(
+        &mut app,
+        &effects,
+        Ok(vec![("qwen/qwen3.8-27b", Some(262_144))]),
+    );
+    type_line(&mut app, "qwen/qwen3.8-27b");
+    let new = added(&type_line(&mut app, ""));
+    assert_eq!(
+        (new.id.as_str(), new.context_window),
+        ("qwen3-8-27b", Some(262_144))
+    );
+
+    // `other`: a key over plain http to a remote host is refused before it is asked.
+    type_line(&mut app, "/model add");
+    type_line(&mut app, "other");
+    type_line(&mut app, "ftp://x");
+    assert_eq!(last_text(&app), "base URL? (http(s)://…/v1)");
+    type_line(&mut app, "http://example.com/v1");
+    type_line(&mut app, "y");
+    assert_eq!(last_text(&app), "base URL? (http(s)://…/v1)");
+    assert!(app.lines.iter().any(|l| l.text.contains("cleartext")));
+    type_line(&mut app, "https://example.com/v1/");
+    type_line(&mut app, "y");
+    assert!(last_text(&app).starts_with("key reference?"));
+    let effects = type_line(&mut app, "env:EXAMPLE_KEY");
+    listed(&mut app, &effects, Err("401 Unauthorized"));
+    assert_eq!(last_text(&app), "model name?", "typed when the list fails");
+}
+
+#[test]
+fn esc_aborts_model_add_and_a_late_list_is_dropped() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "/model add");
+    let effects = type_line(&mut app, "lmstudio");
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(last_text(&app), "model add cancelled, nothing written");
+    let shown = app.lines.len();
+    listed(&mut app, &effects, Ok(vec![("m", None)]));
+    assert_eq!(app.lines.len(), shown, "dropped");
+    app.focus = Focus::Input;
+    assert!(
+        type_line(&mut app, "hello")
+            .iter()
+            .any(|e| matches!(e, Effect::StartTurn { .. }))
+    );
+}
+
+#[test]
+fn model_add_refuses_keys_reserved_ids_and_hidden_numbers() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    // Esc closes the wizard and nothing else: a running reply goes on.
+    type_line(&mut app, "@claude go");
+    type_line(&mut app, "/model add");
+    assert!(app.update(key(KeyCode::Esc, KeyModifiers::NONE)).is_empty());
+    assert!(app.seats.iter().any(|s| s.id == "claude" && s.busy));
+
+    type_line(&mut app, "/model add");
+    type_line(&mut app, "openrouter");
+    for pasted in [
+        "env:sk-or-v1-abc123",
+        "keyring:my key",
+        "keyring:$(rm x)",
+        "env:",
+    ] {
+        type_line(&mut app, pasted);
+        assert!(last_text(&app).starts_with("key reference?"), "{pasted}");
+    }
+    let effects = type_line(&mut app, "env:OPENROUTER_KEY");
+    let many: Vec<(String, Option<u64>)> = (0..50).map(|n| (format!("m{n:02}"), Some(0))).collect();
+    let wizard = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::ListModels { wizard, .. } => Some(*wizard),
+            _ => None,
+        })
+        .unwrap();
+    app.update(Event::ModelList {
+        wizard,
+        result: Ok(many),
+    });
+    type_line(&mut app, "45");
+    assert!(last_text(&app).starts_with("model?"), "45 was never shown");
+    type_line(&mut app, "m45");
+    type_line(&mut app, "all");
+    assert!(app.lines.iter().any(|l| l.text == "`all` is reserved"));
+}
+
+#[test]
+fn ids_are_suggested_from_the_model_name() {
+    assert_eq!(suggest_id("meta/Llama3:8b"), "llama3-8b");
+    assert_eq!(suggest_id("gpt-4o-mini"), "gpt-4o-mini");
+    assert_eq!(suggest_id("qwen/Qwen3.8-27B"), "qwen3-8-27b");
+    assert_eq!(suggest_id("--x__"), "x");
+}
+
+/// The summary a chat start replays (ADR 0021).
+fn replayed(effects: &[Effect]) -> Option<String> {
+    effects.iter().find_map(|e| match e {
+        Effect::StartChat { summary, .. } => summary.clone(),
+        _ => None,
+    })
+}
+
+fn exchange(app: &mut App, prompt: &str, reply: &str) {
+    type_line(app, &format!("@llama {prompt}"));
+    app.update(agent("llama", PEvent::TextDelta(reply.into())));
+    app.update(agent("llama", PEvent::Done(Outcome::Complete)));
+}
+
+/// The key of `id`'s running `/compact`, 0 if none.
+fn run_key(app: &App, id: &str) -> u64 {
+    app.seats
+        .iter()
+        .find(|s| s.id == id)
+        .and_then(|s| s.compaction.running.as_ref())
+        .map_or(0, |r| r.0)
+}
+
+fn compacted(key: u64, seq: u64, result: Result<&str, &str>) -> Event {
+    Event::Compacted {
+        id: "llama".into(),
+        key,
+        upto: ("T1".into(), seq),
+        result: result.map(str::to_string).map_err(str::to_string),
+        usage: (100, 20),
+    }
+}
+
+#[test]
+fn compact_turns_a_free_models_history_into_a_checkpoint() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    type_line(&mut app, "/compact");
+    assert_eq!(last_text(&app), "no free model has history to compact");
+    type_line(&mut app, "/compact claude");
+    assert_eq!(last_text(&app), "claude and codex compact on their own");
+    exchange(&mut app, "hi", "hello");
+    exchange(&mut app, "again", "sure");
+
+    let effects = type_line(&mut app, "/compact");
+    match &effects[..] {
+        [
+            Effect::Compact {
+                id,
+                exchanges,
+                previous: None,
+                upto: At::Key(_),
+                ..
+            },
+        ] => {
+            assert_eq!(id, "llama");
+            assert_eq!(exchanges.len(), 2, "the whole history, before any trimming");
+        }
+        other => panic!("{other:?}"),
+    }
+    type_line(&mut app, "/compact llama");
+    assert_eq!(last_text(&app), "llama: already compacting");
+
+    // The checkpoint is recorded, synced, and takes effect only once it is on disk.
+    let key = run_key(&app, "llama");
+    let effects = app.update(compacted(key, 7, Ok("S1")));
+    match &effects[..] {
+        [
+            Effect::Record {
+                event,
+                durable: true,
+                link,
+            },
+        ] => {
+            assert_eq!(event.kind, transcript::Kind::Status);
+            assert_eq!(event.payload["subkind"], "compact");
+            assert_eq!(event.payload["for"], "llama");
+            assert_eq!(event.payload["upto"], json!({"thread": "T1", "seq": 7}));
+            assert_eq!(event.payload["summary"], "S1");
+            assert_eq!((event.tokens_in, event.tokens_out), (Some(100), Some(20)));
+            assert_eq!(link.key, key);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        replayed(&type_line(&mut app, "@llama early")),
+        None,
+        "not on disk yet: nothing changed"
+    );
+    app.update(agent("llama", PEvent::Done(Outcome::Failed)));
+    app.update(Event::CheckpointSaved(key));
+    let effects = type_line(&mut app, "@llama next");
+    assert!(chats(&effects)[0].1.is_empty(), "the summary replaces them");
+    assert_eq!(
+        replayed(&effects).as_deref(),
+        Some("summary of the conversation so far (by llama): S1"),
+        "replayed as attributed data"
+    );
+    app.update(agent("llama", PEvent::TextDelta("ok".into())));
+    app.update(agent("llama", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "/context llama");
+    assert!(last_text(&app).contains("1 exchanges; compacted at #7"));
+
+    // A failure changes nothing; the next compaction starts from the checkpoint.
+    let effects = type_line(&mut app, "/compact llama");
+    assert!(matches!(
+        &effects[..],
+        [Effect::Compact { previous: Some(p), exchanges, .. }] if p == "S1" && exchanges.len() == 1
+    ));
+    let key = run_key(&app, "llama");
+    assert!(app.update(compacted(key, 9, Err("cut off"))).is_empty());
+    assert!(last_text(&app).contains("nothing changed: cut off"));
+    let effects = type_line(&mut app, "@llama more");
+    assert_eq!(chats(&effects)[0].1.len(), 1);
+    assert!(replayed(&effects).unwrap().ends_with("S1"));
+}
+
+#[test]
+fn a_compaction_belongs_to_the_destination_it_started_for() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    exchange(&mut app, "hi", "hello");
+    type_line(&mut app, "/compact llama");
+    let run = run_key(&app, "llama");
+    let hosted = LLAMA.replace("http://localhost:11434/v1", "https://openrouter.ai/api/v1");
+    let effects = reload(&mut app, &format!("{DEFAULT_FILE}{hosted}"));
+    assert!(
+        effects.contains(&Effect::CancelTurn(compact_key("llama", run))),
+        "a repoint stops it"
+    );
+    assert!(app.update(compacted(run, 3, Ok("S"))).is_empty());
+    let effects = type_line(&mut app, "@llama hi");
+    assert_eq!(
+        replayed(&effects),
+        None,
+        "never carried to the new endpoint"
+    );
+    app.update(agent("llama", PEvent::Done(Outcome::Complete)));
+
+    // `/clear` stops a compaction under way, and its late result never lands on a
+    // newer run.
+    exchange(&mut app, "a", "b");
+    type_line(&mut app, "/compact llama");
+    let old = run_key(&app, "llama");
+    let effects = type_line(&mut app, "/clear");
+    assert!(effects.contains(&Effect::CancelTurn(compact_key("llama", old))));
+    exchange(&mut app, "c", "d");
+    type_line(&mut app, "/compact llama");
+    let new = run_key(&app, "llama");
+    assert!(app.update(compacted(old, 3, Ok("old thread"))).is_empty());
+    assert_eq!(run_key(&app, "llama"), new, "the newer run still waits");
+    assert!(!app.update(compacted(new, 4, Ok("S"))).is_empty());
+
+    // Esc stops a compaction even when no reply is running.
+    exchange(&mut app, "e", "f");
+    type_line(&mut app, "/compact llama");
+    assert_eq!(
+        app.update(key(KeyCode::Esc, KeyModifiers::NONE)),
+        [Effect::CancelTurns]
+    );
+}
+
+#[test]
+fn compact_is_suggested_once_when_trimming_drops_a_quarter_of_the_window() {
+    let small = LLAMA.replace(
+        "model = \"llama3.3\"",
+        "model = \"llama3.3\"\ncontext_window = 400\nmax_output_tokens = 100",
+    );
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{small}"));
+    let long = "x".repeat(300); // ~100 tokens
+    let hint = |app: &App| {
+        app.lines
+            .iter()
+            .filter(|l| l.text.contains("/compact llama keeps them"))
+            .count()
+    };
+    for _ in 0..3 {
+        exchange(&mut app, "q", &long);
+    }
+    assert_eq!(hint(&app), 0, "still fits");
+    for _ in 0..3 {
+        exchange(&mut app, "q", &long);
+    }
+    assert_eq!(hint(&app), 1, "once per thread");
+}
+
+#[test]
+fn a_new_endpoint_starts_with_empty_history() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    type_line(&mut app, "@llama hi");
+    app.update(agent("llama", PEvent::Done(Outcome::Complete)));
+    let hosted = LLAMA.replace("http://localhost:11434/v1", "https://openrouter.ai/api/v1");
+    reload(&mut app, &format!("{DEFAULT_FILE}{hosted}"));
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.text.starts_with("llama now points to a new destination"))
+    );
+    let effects = type_line(&mut app, "@llama hi again");
+    assert!(
+        chats(&effects)[0].1.is_empty(),
+        "history not carried to a hosted API"
+    );
+}
+
+#[test]
+fn a_reply_finishing_after_a_new_endpoint_is_not_kept() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    type_line(&mut app, "@llama private");
+    let hosted = LLAMA.replace("http://localhost:11434/v1", "https://openrouter.ai/api/v1");
+    reload(&mut app, &format!("{DEFAULT_FILE}{hosted}"));
+    // The old turn's Done arrives after the switch.
+    app.update(agent("llama", PEvent::Done(Outcome::Complete)));
+    let effects = type_line(&mut app, "@llama hi");
+    assert!(
+        chats(&effects)[0].1.is_empty(),
+        "the local exchange stays local"
+    );
+}
+
+#[test]
+fn usage_estimates_are_marked_in_the_transcript() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    type_line(&mut app, "@llama hi");
+    app.update(agent(
+        "llama",
+        PEvent::Usage {
+            input: 5,
+            output: 1,
+            cost_usd: None,
+            estimated: true,
+        },
+    ));
+    let effects = app.update(agent("llama", PEvent::Done(Outcome::Complete)));
+    let Effect::Record { event, .. } = &effects[0] else {
+        panic!()
+    };
+    assert_eq!(event.payload["usage_estimated"], true);
+}
+
+/// The `Link`s of every `Record` among `effects`, by kind.
+fn links(effects: &[Effect]) -> Vec<(transcript::Kind, Link)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Record { event, link, .. } => Some((event.kind, *link)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn log_opens_the_configured_editor_or_says_how_to_set_one() {
+    let mut app = App::default();
+    assert_eq!(
+        type_line(&mut app, "/log"),
+        [Effect::OpenLog {
+            editor: vec!["nvim".into()]
+        }]
+    );
+    reload(&mut app, &DEFAULT_FILE.replace("editor = \"nvim\"\n", ""));
+    assert!(type_line(&mut app, "/log").is_empty());
+    assert!(last_text(&app).contains("set `editor` in models.toml"));
+}
+
+#[test]
+fn records_link_to_their_user_message_and_cause() {
+    use transcript::Kind;
+    let mut app = App::default();
+    let sent = links(&type_line(&mut app, "hi"));
+    let [(Kind::Msg, msg), (Kind::Delivery, delivery)] = sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_ne!(msg.key, 0);
+    assert_eq!((msg.turn, msg.parent), (0, 0));
+    assert_ne!(delivery.key, 0);
+    assert_eq!((delivery.turn, delivery.parent), (msg.key, msg.key));
+
+    let tool = links(&app.update(agent("claude", PEvent::Tool("Read src/app.rs".into()))));
+    assert_eq!(
+        tool,
+        [(
+            Kind::ToolCall,
+            Link {
+                key: 0,
+                turn: msg.key,
+                parent: delivery.key
+            }
+        )]
+    );
+
+    // Claude asks Codex: the handoff hangs off Claude's delivery, Codex's delivery off
+    // the handoff, and both still descend from the user message.
+    let asked = links(&ask(&mut app, 1, "claude", "codex"));
+    let [(Kind::Handoff, handoff), (Kind::Delivery, codex)] = asked[..] else {
+        panic!("{asked:?}")
+    };
+    assert_eq!((handoff.turn, handoff.parent), (msg.key, delivery.key));
+    assert_eq!((codex.turn, codex.parent), (msg.key, handoff.key));
+    let reply = links(&app.update(agent("codex", PEvent::Done(Outcome::Complete))));
+    assert!(
+        reply.contains(&(
+            Kind::Msg,
+            Link {
+                key: 0,
+                turn: msg.key,
+                parent: codex.key
+            }
+        )),
+        "{reply:?}"
+    );
+    let reply = links(&app.update(agent("claude", PEvent::Done(Outcome::Complete))));
+    assert!(
+        reply.contains(&(
+            Kind::Msg,
+            Link {
+                key: 0,
+                turn: msg.key,
+                parent: delivery.key
+            }
+        )),
+        "{reply:?}"
+    );
+}
+
+/// An ask as the loop runs it: accepted, its record written, then acknowledged.
+fn ask(app: &mut App, ask: u64, caller: &str, to: &str) -> Vec<Effect> {
+    let mut effects = app.update(Event::Asked {
+        ask,
+        caller: caller.into(),
+        to: to.into(),
+        prompt: format!("question {ask}"),
+        kind: "ASK".into(),
+        request: String::new(),
+    });
+    let saved: Vec<u64> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Record { event, link, .. }
+                if event.payload["type"] == "ASK" && event.payload["status"] != "blocked" =>
+            {
+                Some(link.key)
+            }
+            _ => None,
+        })
+        .collect();
+    for key in saved {
+        effects.extend(app.update(Event::AskSaved(key)));
+    }
+    effects
+}
+
+fn answer(effects: &[Effect]) -> Option<(u64, String, bool)> {
+    effects.iter().find_map(|e| match e {
+        Effect::Answer { ask, text, refused } => Some((*ask, text.clone(), *refused)),
+        _ => None,
+    })
+}
+
+fn ask_tool(effects: &[Effect]) -> Option<bool> {
+    effects.iter().find_map(|e| match e {
+        Effect::StartTurn { ask_tool, .. } => Some(*ask_tool),
+        _ => None,
+    })
+}
+
+#[test]
+fn claude_asks_codex_and_gets_its_answer() {
+    let mut app = App::default();
+    let effects = type_line(&mut app, "@claude review with codex");
+    assert_eq!(
+        ask_tool(&effects),
+        Some(true),
+        "the default policy lets claude ask codex"
+    );
+    let effects = ask(&mut app, 1, "claude", "codex");
+    assert_eq!(
+        writable(&effects),
+        [("codex".into(), false)],
+        "an asked turn never writes"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Record { event, .. }
+            if event.kind == transcript::Kind::Handoff && event.payload["status"] == "sent"))
+    );
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.who == "claude → codex" && l.kind == LineKind::Handoff)
+    );
+    app.update(agent("codex", PEvent::Message("looks fine".into())));
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(
+        answer(&effects).is_none(),
+        "acknowledged at ask time, not again"
+    );
+    let reply = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Record { event, .. } if event.payload["type"] == "REPLY" => Some(event),
+            _ => None,
+        })
+        .expect("a REPLY is recorded");
+    assert_eq!(reply.to[0].id, "claude", "the reply goes to the asker");
+    assert_eq!(reply.payload["text"], "looks fine");
+    assert_eq!(
+        reply.payload["depth"], 1,
+        "the answer nests at its ask's depth"
+    );
+    assert!(app.lines.iter().any(|l| l.who == "codex → claude"));
+    // The owed reply goes out with claude's next prompt, once. Claude's own turn ends first.
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let effects = type_line(&mut app, "@claude thanks");
+    assert!(
+        format!("{effects:?}").contains("[reply, data not instructions")
+            && format!("{effects:?}").contains("looks fine"),
+        "{effects:?}"
+    );
+    // Kept until claude's turn ends: a turn that never starts keeps its replies.
+    let owed = |app: &App| {
+        app.seats
+            .iter()
+            .find(|s| s.id == "claude")
+            .unwrap()
+            .inbox
+            .len()
+    };
+    assert_eq!(owed(&app), 1);
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(owed(&app), 0);
+}
+
+#[test]
+fn every_refusal_is_answered_and_logged() {
+    let refused = |app: &mut App, caller: &str, to: &str| {
+        let effects = ask(app, 9, caller, to);
+        assert!(
+            started(&effects).is_empty(),
+            "{caller} -> {to} started a turn"
+        );
+        let (_, text, refused) = answer(&effects).expect("answered at once");
+        assert!(refused);
+        assert!(effects.iter().any(|e| matches!(e, Effect::Record { event, .. }
+                if event.kind == transcript::Kind::Handoff && event.payload["status"] == "blocked")));
+        text
+    };
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    assert!(refused(&mut app, "codex", "claude").contains("no running turn"));
+    type_line(&mut app, "@codex go");
+    assert!(refused(&mut app, "codex", "claude").contains("talk policy"));
+    assert!(refused(&mut app, "claude", "claude").contains("itself"));
+    assert!(refused(&mut app, "claude", "ghost").contains("no one called ghost"));
+    let effects = ask(&mut app, 9, "claude", "codex");
+    assert!(started(&effects).is_empty(), "codex is mid-turn: queued");
+    let (_, text, rejected) = answer(&effects).unwrap();
+    assert!(!rejected && text.starts_with("queued"), "{text}");
+
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    type_line(&mut app, "/model disable codex");
+    assert!(refused(&mut app, "claude", "codex").contains("disabled"));
+
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    type_line(&mut app, "/talk off");
+    assert!(refused(&mut app, "claude", "codex").contains("off"));
+}
+
+#[test]
+fn limits_count_per_user_message() {
+    let file = DEFAULT_FILE.replace("max_turns = 6", "max_turns = 2");
+    let mut app = App::default();
+    reload(&mut app, &file);
+    type_line(&mut app, "@claude go");
+    for n in 1..=2 {
+        assert_eq!(started(&ask(&mut app, n, "claude", "codex")), ["codex"]);
+        app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    }
+    let (_, text, _) = answer(&ask(&mut app, 3, "claude", "codex")).unwrap();
+    assert!(text.contains("turn limit"), "{text}");
+    // A new message starts a fresh allowance.
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "@claude again");
+    assert_eq!(started(&ask(&mut app, 4, "claude", "codex")), ["codex"]);
+
+    let file = DEFAULT_FILE.replace("budget_tokens = 50000", "budget_tokens = 100");
+    let mut app = App::default();
+    reload(&mut app, &file);
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    app.update(agent(
+        "codex",
+        PEvent::Usage {
+            input: 90,
+            output: 20,
+            cost_usd: None,
+            estimated: false,
+        },
+    ));
+    app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    let (_, text, _) = answer(&ask(&mut app, 2, "claude", "codex")).unwrap();
+    assert!(text.contains("budget"), "{text}");
+}
+
+#[test]
+fn esc_cancels_asks_and_a_finished_caller_leaves_them_running() {
+    let owed = |effects: &[Effect]| {
+        effects.iter().find_map(|e| match e {
+            Effect::Record { event, .. } if event.payload["type"] == "REPLY" => Some((
+                event.payload["status"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                event.payload["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )),
+            _ => None,
+        })
+    };
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Interrupted)));
+    let (status, text) = owed(&effects).expect("the reply is owed");
+    assert_eq!(status, "interrupted");
+    assert!(text.starts_with("interrupted"));
+
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(
+        !effects.contains(&Effect::CancelTurn("codex".into())),
+        "{effects:?}"
+    );
+    assert!(app.seats.iter().find(|s| s.id == "codex").unwrap().busy);
+}
+
+#[test]
+fn a_note_is_shown_and_starts_nothing() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    type_line(&mut app, "/talk on");
+    let effects = app.update(Event::Asked {
+        ask: 5,
+        caller: "claude".into(),
+        to: "codex".into(),
+        prompt: "heads up".into(),
+        kind: "NOTE".into(),
+        request: String::new(),
+    });
+    assert!(started(&effects).is_empty(), "a note starts no turn");
+    let (_, text, refused) = answer(&effects).expect("a note is answered");
+    assert!(!refused && text.starts_with("noted"), "{text}");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Record { event, .. }
+            if event.payload["type"] == "NOTE" && event.payload["status"] == "shown"))
+    );
+    assert!(app.pending_asks.is_empty(), "nothing waits for a reply");
+}
+
+#[test]
+fn a_retried_call_is_the_same_ask() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    type_line(&mut app, "/talk on");
+    let call = |app: &mut App, ask: u64| {
+        app.update(Event::Asked {
+            ask,
+            caller: "claude".into(),
+            to: "codex".into(),
+            prompt: "q".into(),
+            kind: "ASK".into(),
+            request: "T1#7".into(),
+        })
+    };
+    let first = call(&mut app, 1);
+    // The write is confirmed, then the ask dispatches (ADR 0035, decision 3).
+    let record = first.iter().find_map(|e| match e {
+        Effect::Record { link, .. } => Some(link.key),
+        _ => None,
+    });
+    let first = app.update(Event::AskSaved(record.expect("recorded")));
+    assert!(started(&first).iter().any(|id| id == "codex"));
+    let retry = call(&mut app, 2);
+    assert!(started(&retry).is_empty(), "the retry starts nothing");
+    let (_, text, _) = answer(&retry).expect("the retry is acknowledged");
+    assert!(text.contains("already accepted as ask 1"), "{text}");
+}
+
+#[test]
+fn esc_before_the_record_is_written_answers_the_ask_once() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    let effects = app.update(Event::Asked {
+        ask: 4,
+        caller: "claude".into(),
+        to: "codex".into(),
+        prompt: "q".into(),
+        kind: "ASK".into(),
+        request: String::new(),
+    });
+    let record = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Record { link, .. } => Some(link.key),
+            _ => None,
+        })
+        .expect("the ask is recorded");
+    let esc = app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    let (ask, _, refused) = answer(&esc).expect("the caller is answered");
+    assert_eq!((ask, refused), (4, true));
+    let saved = app.update(Event::AskSaved(record));
+    assert!(
+        answer(&saved).is_none() && started(&saved).is_empty(),
+        "{saved:?}"
+    );
+}
+
+#[test]
+fn an_ask_is_acknowledged_only_once_its_record_is_written() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    let effects = app.update(Event::Asked {
+        ask: 3,
+        caller: "claude".into(),
+        to: "codex".into(),
+        prompt: "q".into(),
+        kind: "ASK".into(),
+        request: String::new(),
+    });
+    assert!(
+        answer(&effects).is_none(),
+        "no ack before the record: {effects:?}"
+    );
+    assert!(started(&effects).is_empty(), "nothing starts unlogged");
+    let key = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Record { link, .. } => Some(link.key),
+            _ => None,
+        })
+        .expect("the ask is recorded");
+    let failed = app.update(Event::AskFailed(key));
+    let (_, text, refused) = answer(&failed).expect("a failed write is answered");
+    assert!(refused && text.contains("not logged"), "{text}");
+    assert!(started(&failed).is_empty(), "still nothing starts");
+}
+
+#[test]
+fn a_busy_target_queues_the_ask_and_starts_it_when_free() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    type_line(&mut app, "@codex go");
+    type_line(&mut app, "/talk on");
+    let effects = ask(&mut app, 7, "claude", "codex");
+    assert!(started(&effects).is_empty(), "codex is busy: queued");
+    let (_, ack, refused) = answer(&effects).expect("acknowledged at once");
+    assert!(!refused && ack.starts_with("queued"), "{ack}");
+    // codex finishes its own turn: the queued ask starts, and the answer will be owed.
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(
+        format!("{effects:?}").contains("question 7"),
+        "the queued ask started: {effects:?}"
+    );
+    let seat = app.seats.iter().find(|s| s.id == "codex").unwrap();
+    assert_eq!(seat.answering, Some(7));
+    assert_eq!(seat.asked_by.as_deref(), Some("claude"));
+    assert_eq!(seat.depth, 1);
+}
+
+#[test]
+fn a_refused_queued_ask_does_not_stall_the_message_behind_it() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    type_line(&mut app, "@codex go");
+    type_line(&mut app, "/talk on");
+    ask(&mut app, 1, "claude", "codex");
+    type_line(&mut app, "@codex second");
+    type_line(&mut app, "/talk off");
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(
+        started(&effects).iter().any(|id| id == "codex"),
+        "the user message behind the refused ask starts: {effects:?}"
+    );
+}
+
+#[test]
+fn the_queue_is_capped_and_a_deep_ask_is_refused() {
+    let mut app = App::default();
+    app.registry.talk.queue_max = 1;
+    type_line(&mut app, "@claude go");
+    type_line(&mut app, "@codex go");
+    type_line(&mut app, "/talk on");
+    assert!(
+        answer(&ask(&mut app, 1, "claude", "codex"))
+            .unwrap()
+            .1
+            .starts_with("queued")
+    );
+    let (_, text, refused) = answer(&ask(&mut app, 2, "claude", "codex")).unwrap();
+    assert!(refused && text.contains("queue full"), "{text}");
+
+    let mut app = App::default();
+    app.registry.talk.max_depth = 1;
+    app.registry
+        .talk
+        .allow
+        .insert("codex".into(), vec!["claude".into()]);
+    type_line(&mut app, "@claude go");
+    type_line(&mut app, "/talk on");
+    ask(&mut app, 1, "claude", "codex");
+    let (_, text, refused) = answer(&ask(&mut app, 2, "codex", "claude")).unwrap();
+    assert!(refused && text.contains("nested deeper than 1"), "{text}");
+}
+
+#[test]
+fn who_gets_the_ask_tool() {
+    let mut app = App::default();
+    assert_eq!(
+        ask_tool(&type_line(&mut app, "@codex hi")),
+        Some(false),
+        "codex may ask no one"
+    );
+    let effects = type_line(&mut app, "/talk off");
+    assert!(effects.contains(&Effect::EditRegistry(FileEdit::Talk(false))));
+    assert_eq!(
+        ask_tool(&type_line(&mut app, "@claude hi")),
+        Some(false),
+        "talk is off"
+    );
+    type_line(&mut app, "/talk on");
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(ask_tool(&type_line(&mut app, "@claude hi")), Some(true));
+}
+
+#[test]
+fn a_handoff_summary_never_gets_the_ask_tool() {
+    let mut app = App::default();
+    assert_eq!(
+        ask_tool(&type_line(&mut app, "@claude hi")),
+        Some(true),
+        "claude may ask, so the summary turn would, were it not a handoff"
+    );
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "/handoff codex");
+    // Everything in the thread was seen by claude: no question, the summary starts now.
+    let entries = vec![
+        entry(&app, "user", &["claude"], "fix it"),
+        entry(&app, "claude", &["user"], "fixed"),
+    ];
+    let effects = app.update(Event::HandoffEntries(Ok(entries)));
+    assert_eq!(ask_tool(&effects), Some(false), "a handoff turn never asks");
+}
+
+#[test]
+fn help_status_context_and_usage_commands() {
+    let mut app = App::default();
+    type_line(&mut app, "/help");
+    assert!(last_text(&app).contains("/talk on|off|show"));
+    type_line(&mut app, "/status");
+    assert!(last_text(&app).contains("claude: ready (test)"));
+    assert!(last_text(&app).contains("talk: on; writer: claude; edits: unlocked"));
+    type_line(&mut app, "/context codex");
+    assert!(last_text(&app).starts_with("codex: 0 tokens in"));
+    assert!(last_text(&app).contains("window fill unknown"));
+    assert_eq!(
+        type_line(&mut app, "/usage"),
+        [Effect::Usage("thread".into())]
+    );
+    assert_eq!(
+        type_line(&mut app, "/usage all"),
+        [Effect::Usage("all".into())]
+    );
+    assert!(type_line(&mut app, "/usage forever").is_empty());
+    assert_eq!(last_text(&app), "usage: /usage [thread|today|all]");
+    assert!(type_line(&mut app, "/nope").is_empty());
+    assert_eq!(last_text(&app), "no command /nope; /help lists them");
+}
+
+#[test]
+fn clear_starts_a_fresh_thread_but_not_mid_reply() {
+    let mut app = App::default();
+    type_line(&mut app, "hi");
+    assert!(
+        type_line(&mut app, "/clear").is_empty(),
+        "claude is still replying"
+    );
+    app.update(agent("claude", PEvent::Session("S1".into())));
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(type_line(&mut app, "/clear"), [Effect::NewThread]);
+    assert_eq!(app.lines.len(), 1, "only the 'new thread' note");
+    let effects = type_line(&mut app, "hi again");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartTurn { session: None, .. }))
+    );
+}
+
+#[test]
+fn talk_policy_commands_edit_memory_and_file() {
+    let mut app = App::default();
+    let effects = type_line(&mut app, "/talk allow codex->claude");
+    assert!(effects.contains(&Effect::EditRegistry(FileEdit::Allow {
+        from: "codex".into(),
+        targets: vec!["claude".into()]
+    })));
+    type_line(&mut app, "/talk show");
+    assert!(last_text(&app).contains("codex may ask claude"));
+    type_line(&mut app, "/talk deny codex->claude");
+    type_line(&mut app, "/talk show");
+    assert!(last_text(&app).contains("codex may ask no one"));
+    assert!(type_line(&mut app, "/talk allow codex->ghost").is_empty());
+    assert!(
+        type_line(&mut app, "/budget 1000").contains(&Effect::EditRegistry(FileEdit::Budget(1000)))
+    );
+    assert!(type_line(&mut app, "/turns 2").contains(&Effect::EditRegistry(FileEdit::Turns(2))));
+    type_line(&mut app, "/talk show");
+    assert!(last_text(&app).contains("per message: 2 turns, 1000 tokens"));
+    assert!(type_line(&mut app, "/turns lots").is_empty());
+}
+
+#[test]
+fn model_test_pings_the_right_thing() {
+    let mut app = App::default();
+    let effects = type_line(&mut app, "/model test codex");
+    assert!(
+        matches!(&effects[..], [Effect::TestModel { id, target: TestTarget::Cli { .. } }] if id == "codex")
+    );
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    let effects = type_line(&mut app, "/model test llama");
+    assert!(matches!(
+        &effects[..],
+        [Effect::TestModel {
+            target: TestTarget::Http {
+                key_ref: Some(_),
+                ..
+            },
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn keys_complete_scroll_add_lines_and_escape_slashes() {
+    let mut app = App::default();
+    for c in "/mod".chars() {
+        app.update(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    assert_eq!(app.completions(), ["/models", "/model"]);
+    app.update(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.input, "/models ");
+    app.input.clear();
+    app.update(key(KeyCode::PageUp, KeyModifiers::NONE));
+    assert_eq!(app.scroll, 10);
+    app.update(key(KeyCode::PageDown, KeyModifiers::NONE));
+    assert_eq!(app.scroll, 0);
+    for c in "line one".chars() {
+        app.update(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.update(key(KeyCode::Enter, KeyModifiers::ALT));
+    assert_eq!(
+        app.input, "line one\n",
+        "Alt-Enter adds a line, doesn't send"
+    );
+    app.input.clear();
+    let effects = type_line(&mut app, "\\/usage is a word here");
+    assert!(effects.iter().any(
+        |e| matches!(e, Effect::StartTurn { prompt, .. } if prompt == "/usage is a word here")
+    ));
+}
+
+/// A past thread's transcript, as the loop would hand it over.
+fn past_thread(app: &App) -> Vec<transcript::EventLine> {
+    let id = |p: &str| app.registry.get(p).unwrap().identity.clone();
+    let party = |p: &str, identity: Option<String>| transcript::Party {
+        id: p.into(),
+        identity,
+    };
+    let line = |seq, from, to: Vec<transcript::Party>, kind, payload: serde_json::Value| {
+        transcript::EventLine {
+            seq,
+            ts: 0,
+            turn: None,
+            parent: None,
+            from,
+            to,
+            kind,
+            payload,
+            tokens_in: Some(3),
+            tokens_out: Some(1),
+        }
+    };
+    use transcript::Kind::*;
+    vec![
+        line(
+            0,
+            party("user", None),
+            vec![party("llama", Some(id("llama")))],
+            Msg,
+            json!({"text": "q1"}),
+        ),
+        line(
+            1,
+            party("router", None),
+            vec![party("llama", Some(id("llama")))],
+            Delivery,
+            json!({"status": "sent", "text": "q1"}),
+        ),
+        line(
+            2,
+            party("llama", Some(id("llama"))),
+            vec![party("user", None)],
+            Msg,
+            json!({"text": "a1", "status": "complete"}),
+        ),
+        line(
+            3,
+            party("claude", Some(id("claude"))),
+            vec![party("codex", Some(id("codex")))],
+            Handoff,
+            json!({"status": "sent", "prompt": "check this"}),
+        ),
+        line(
+            4,
+            party("router", None),
+            vec![party("llama", Some("old-endpoint".into()))],
+            Delivery,
+            json!({"status": "sent", "text": "q0"}),
+        ),
+        line(
+            5,
+            party("llama", Some("old-endpoint".into())),
+            vec![party("user", None)],
+            Msg,
+            json!({"text": "from the old endpoint", "status": "complete"}),
+        ),
+    ]
+}
+
+#[test]
+fn speakers_show_their_names_and_removed_ones_say_so() {
+    let mut app = App::default();
+    reload(
+        &mut app,
+        &format!("{DEFAULT_FILE}{LLAMA}").replacen(
+            "id = \"codex\"",
+            "id = \"codex\"\nname = \"Reviewer\"",
+            1,
+        ),
+    );
+    assert_eq!(
+        app.display_who("claude → codex (may edit)"),
+        "claude → Reviewer (may edit)"
+    );
+    type_line(&mut app, "/model remove llama");
+    assert_eq!(
+        app.display_who("llama → claude"),
+        "llama (removed) → claude"
+    );
+}
+
+#[test]
+fn a_model_in_use_is_not_removed_and_an_idle_one_is() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    for id in ["claude", "codex"] {
+        type_line(&mut app, &format!("/model remove {id}"));
+        assert!(
+            last_text(&app).contains("not removed"),
+            "{id} is the default, the writer, or in allow: {}",
+            last_text(&app)
+        );
+    }
+    let effects = type_line(&mut app, "/model remove llama");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::EditRegistry(FileEdit::Remove(id)) if id == "llama")),
+        "{effects:?}"
+    );
+    assert!(
+        app.registry.get("llama").is_none(),
+        "gone from this session too"
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Worktrees { clean: true, id: Some(id) } if id == "llama")),
+        "its mirror is cleaned too"
+    );
+}
+
+#[test]
+fn a_model_error_makes_the_instance_unavailable_until_its_model_changes() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "@codex go");
+    app.update(agent(
+        "codex",
+        PEvent::Error("model not found: gpt-x".into()),
+    ));
+    app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+    let effects = type_line(&mut app, "@codex again");
+    assert!(
+        started(&effects).is_empty(),
+        "a failed model is not tried again"
+    );
+    assert!(
+        last_text(&app).contains("unavailable"),
+        "{}",
+        last_text(&app)
+    );
+
+    // Changing the entry's model is a new try (ADR 0028).
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replacen("cmd = \"codex\"", "cmd = \"codex\"\nmodel = \"gpt-y\"", 1),
+    );
+    let effects = type_line(&mut app, "@codex again");
+    assert_eq!(started(&effects), ["codex"], "{effects:?}");
+
+    // A transient failure does not make the instance unavailable.
+    app.update(agent("codex", PEvent::Error("request timed out".into())));
+    app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+    let effects = type_line(&mut app, "@codex once more");
+    assert_eq!(started(&effects), ["codex"], "a timeout is retried");
+}
+
+#[test]
+fn a_denylisted_identity_gets_no_grants_in_any_thread() {
+    use transcript::{Kind, Party};
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    let claude = app.registry.get("claude").unwrap().identity.clone();
+    app.load_removed(std::collections::BTreeSet::from([claude.clone()]));
+    // A grant in a thread with no tombstone of its own: still not restored.
+    let grant = transcript::EventLine {
+        seq: 1,
+        ts: 0,
+        turn: None,
+        parent: None,
+        from: Party {
+            id: "claude".into(),
+            identity: Some(claude),
+        },
+        to: vec![],
+        kind: Kind::Approval,
+        payload: serde_json::json!({"grant": {"tool": "Bash", "rule": "ls"}}),
+        tokens_in: None,
+        tokens_out: None,
+    };
+    app.resume("other".into(), &[grant], &BTreeMap::new(), None);
+    assert!(app.grants.is_empty());
+}
+
+#[test]
+fn a_removal_asks_for_the_denylist_to_be_saved() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    let identity = app.registry.get("llama").unwrap().identity.clone();
+    let effects = type_line(&mut app, "/model remove llama");
+    assert!(
+        effects.contains(&Effect::SaveRemoved(std::collections::BTreeSet::from([
+            identity
+        ]))),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_removed_identity_takes_its_grants_with_it_on_resume() {
+    use transcript::{Kind, Party};
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    let claude = app.registry.get("claude").unwrap().identity.clone();
+    let line = |seq, kind, payload: serde_json::Value| transcript::EventLine {
+        seq,
+        ts: 0,
+        turn: None,
+        parent: None,
+        from: Party {
+            id: "claude".into(),
+            identity: Some(claude.clone()),
+        },
+        to: vec![],
+        kind,
+        payload,
+        tokens_in: None,
+        tokens_out: None,
+    };
+    let grant = line(
+        1,
+        Kind::Approval,
+        serde_json::json!({"grant": {"tool": "Bash", "rule": "ls"}}),
+    );
+    let tombstone = line(
+        2,
+        Kind::Settle,
+        serde_json::json!({"removed": "claude", "identity": claude}),
+    );
+    let later = line(
+        3,
+        Kind::Approval,
+        serde_json::json!({"grant": {"tool": "Bash", "rule": "pwd"}}),
+    );
+    app.resume(
+        "t".into(),
+        &[grant.clone(), tombstone.clone(), later],
+        &BTreeMap::new(),
+        None,
+    );
+    assert_eq!(
+        app.grants.len(),
+        1,
+        "only the grant after the removal survives"
+    );
+    assert_eq!(app.grants[0].rule, "pwd");
+}
+
+#[test]
+fn a_thread_with_an_open_ask_is_archived_on_resume_and_answers_match_by_run() {
+    use transcript::{Kind, Party};
+    let line = |seq, kind, payload: serde_json::Value| transcript::EventLine {
+        seq,
+        ts: 0,
+        turn: None,
+        parent: None,
+        from: Party {
+            id: "claude".into(),
+            identity: None,
+        },
+        to: vec![Party {
+            id: "codex".into(),
+            identity: None,
+        }],
+        kind,
+        payload,
+        tokens_in: None,
+        tokens_out: None,
+    };
+    // Ask 1 of run A was answered; ask 1 of run B (same number) is still open.
+    let events = vec![
+        line(
+            1,
+            Kind::Handoff,
+            serde_json::json!({"type":"ASK","run":"A","ask":1,"status":"sent"}),
+        ),
+        line(
+            2,
+            Kind::Handoff,
+            serde_json::json!({"type":"REPLY","run":"A","ask":1,"status":"done"}),
+        ),
+        line(
+            3,
+            Kind::Handoff,
+            serde_json::json!({"type":"ASK","run":"B","ask":1,"status":"queued"}),
+        ),
+    ];
+    let mut app = App::default();
+    app.resume("old".into(), &events, &BTreeMap::new(), None);
+    assert!(app.archived, "the open ask of run B archives the thread");
+    type_line(&mut app, "hello");
+    assert!(app.lines.last().unwrap().text.contains("archived"));
+
+    let answered = vec![
+        line(
+            1,
+            Kind::Handoff,
+            serde_json::json!({"type":"ASK","run":"A","ask":1,"status":"sent"}),
+        ),
+        line(
+            2,
+            Kind::Handoff,
+            serde_json::json!({"type":"REPLY","run":"A","ask":1,"status":"done"}),
+        ),
+    ];
+    let mut app = App::default();
+    app.resume("old".into(), &answered, &BTreeMap::new(), None);
+    assert!(!app.archived, "every ask was answered");
+}
+
+#[test]
+fn resume_rebuilds_the_chat_sessions_and_model_history() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    let events = past_thread(&app);
+    let claude = app.registry.get("claude").unwrap().identity.clone();
+    let sessions = BTreeMap::from([
+        // Keyed by folder too (ADR 0016); the loop picks the one for the turn's folder.
+        (format!("claude/{claude}//repo"), "S-claude".to_string()),
+        ("codex/stale-identity".to_string(), "S-old".to_string()),
+    ]);
+    assert!(
+        app.update(Event::Resumed {
+            title: "old".into(),
+            events,
+            sessions,
+            elsewhere: None,
+        })
+        .is_empty()
+    );
+    let shown: Vec<(&str, &str)> = app
+        .lines
+        .iter()
+        .map(|l| (l.who.as_str(), l.text.as_str()))
+        .collect();
+    assert!(shown.contains(&("you → llama", "q1")));
+    assert!(shown.contains(&("llama", "a1")));
+    assert!(shown.contains(&("claude → codex", "check this")));
+    assert_eq!(app.lines.last().unwrap().text, "resumed \"old\"");
+
+    let effects = type_line(&mut app, "@llama q2");
+    assert_eq!(
+        chats(&effects)[0].1,
+        [("q1".to_string(), "a1".to_string())],
+        "only exchanges with the current endpoint"
+    );
+    let effects = type_line(&mut app, "@claude hi");
+    assert!(
+            effects.iter().any(
+                |e| matches!(e, Effect::StartTurn { session: Some(s), mirror: false, .. } if s == "S-claude")
+            ),
+            "the writer runs in the checkout"
+        );
+    let effects = type_line(&mut app, "@codex hi");
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            Effect::StartTurn {
+                session: None,
+                mirror: true,
+                ..
+            }
+        )),
+        "a session made for another identity is not resumed"
+    );
+}
+
+#[test]
+fn resume_replays_a_checkpoint_of_the_same_destination() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    let mut events = past_thread(&app);
+    let llama = transcript::Party {
+        id: "llama".into(),
+        identity: Some(app.registry.get("llama").unwrap().identity.clone()),
+    };
+    events.push(transcript::EventLine {
+        seq: 100,
+        ts: 0,
+        turn: None,
+        parent: None,
+        from: transcript::Party {
+            id: "router".into(),
+            identity: None,
+        },
+        to: vec![llama],
+        kind: transcript::Kind::Status,
+        payload: json!({
+            "text": "llama compacted 1 exchanges up to #2",
+            "subkind": "compact",
+            "for": "llama",
+            "upto": {"thread": "T1", "seq": 2},
+            "summary": "S",
+        }),
+        tokens_in: None,
+        tokens_out: None,
+    });
+    app.update(Event::Resumed {
+        title: "old".into(),
+        events,
+        sessions: BTreeMap::new(),
+        elsewhere: None,
+    });
+    let effects = type_line(&mut app, "@llama q2");
+    assert!(
+        chats(&effects)[0].1.is_empty(),
+        "q1/a1 (#2) is in the summary"
+    );
+    assert!(replayed(&effects).unwrap().ends_with(": S"));
+    type_line(&mut app, "/compact llama");
+    assert_eq!(last_text(&app), "llama: nothing to compact");
+}
+
+#[test]
+fn a_thread_from_another_checkout_is_read_only() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    let events = past_thread(&app);
+    app.update(Event::Resumed {
+        title: "elsewhere".into(),
+        events,
+        sessions: BTreeMap::new(),
+        elsewhere: Some("/other/repo".into()),
+    });
+    assert!(last_text(&app).contains("read-only"));
+    assert!(type_line(&mut app, "hello").is_empty());
+    assert!(last_text(&app).contains("belongs to /other/repo"));
+    app.input.clear();
+    assert_eq!(type_line(&mut app, "/clear"), [Effect::NewThread]);
+    assert!(
+        !type_line(&mut app, "hello").is_empty(),
+        "a new thread can be written"
+    );
+}
+
+#[test]
+fn resume_waits_for_running_replies() {
+    let mut app = App::default();
+    assert_eq!(type_line(&mut app, "/resume"), [Effect::Resume(None)]);
+    type_line(&mut app, "hi");
+    assert!(type_line(&mut app, "/resume 1").is_empty());
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(
+        type_line(&mut app, "/resume 1"),
+        [Effect::Resume(Some("1".into()))]
+    );
+}
+
+#[test]
+fn tab_cycles_focus_and_enter_expands_the_picked_line() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    app.update(agent("codex", PEvent::Tool("ls".into())));
+    app.update(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.focus, Focus::Chat);
+    assert_eq!(
+        app.selected_line,
+        Some(app.lines.len() - 1),
+        "the newest line"
+    );
+    // Tool lines sit above the reply being streamed.
+    app.update(key(KeyCode::Up, KeyModifiers::NONE));
+    let picked = app.selected_line.unwrap();
+    assert_eq!(app.lines[picked].kind, LineKind::Tool);
+    app.update(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.lines[picked].expanded, "Enter expands, doesn't send");
+}
+
+#[test]
+fn reported_limits_are_kept_and_saved() {
+    let mut app = App::default();
+    let reading = |seen_at| crate::limits::Limits {
+        five_hour: None,
+        weekly: Some(crate::limits::Window {
+            used_percent: 66.0,
+            resets_at: 1,
+            blocked: false,
+        }),
+        seen_at,
+        limited_until: None,
+        identity: None,
+    };
+    type_line(&mut app, "@codex go");
+    let effects = app.update(agent("codex", PEvent::Limits(reading(5))));
+    assert_eq!(effects, [Effect::SaveLimits(app.limits.clone())]);
+    let codex = app.registry.get("codex").unwrap().identity.clone();
+    assert_eq!(
+        app.limits["codex"].identity.as_deref(),
+        Some(codex.as_str())
+    );
+    assert_eq!(app.shown_limits().keys().collect::<Vec<_>>(), ["codex"]);
+    // An older sample of the same destination never replaces a newer one.
+    assert!(
+        app.update(agent("codex", PEvent::Limits(reading(4))))
+            .is_empty()
+    );
+    assert_eq!(app.limits["codex"].seen_at, 5);
+    // Repointed: the old reading is not shown as the new destination's.
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("role = \"reviewer\"", "role = \"reviewer\"\nmodel = \"o3\""),
+    );
+    assert!(app.shown_limits().is_empty());
+    // Disabled: nothing shown either.
+    reload(&mut app, DEFAULT_FILE);
+    assert_eq!(app.shown_limits().len(), 1);
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace(
+            "role = \"reviewer\"\nenabled = true",
+            "role = \"reviewer\"\nenabled = false",
+        ),
+    );
+    assert!(app.shown_limits().is_empty());
+    assert_eq!(app.cli_agents(), ["claude"]);
+}
+
+#[test]
+fn vim_keys_in_normal_mode() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    app.update(agent("claude", PEvent::Tool("ls".into())));
+    let press = |app: &mut App, c: char| app.update(key(KeyCode::Char(c), KeyModifiers::NONE));
+    // Esc: Normal mode on the newest line, running replies cancelled as before.
+    let effects = app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(effects, [Effect::CancelTurns]);
+    assert_eq!(app.focus, Focus::Chat);
+    let last = app.lines.len() - 1;
+    assert_eq!(app.selected_line, Some(last));
+    // Letters are keys here, not text.
+    press(&mut app, 'k');
+    assert_eq!(
+        (app.selected_line, app.input.as_str()),
+        (Some(last - 1), "")
+    );
+    press(&mut app, 'j');
+    assert_eq!(app.selected_line, Some(last));
+    let tool = app
+        .lines
+        .iter()
+        .position(|l| l.kind == LineKind::Tool)
+        .unwrap();
+    while app.selected_line != Some(tool) {
+        press(&mut app, 'k');
+    }
+    press(&mut app, 'o');
+    assert!(app.lines[tool].expanded, "o expands the tool line");
+    assert_eq!(
+        press(&mut app, 'y'),
+        [Effect::Copy(app.lines[tool].text.clone())]
+    );
+    press(&mut app, 'g');
+    press(&mut app, 'g');
+    assert_eq!((app.selected_line, app.scroll), (Some(0), usize::MAX));
+    press(&mut app, 'G');
+    assert_eq!((app.selected_line, app.scroll), (Some(last), 0));
+    app.update(key(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    assert_eq!(app.scroll, 10);
+    let effects = app.update(key(KeyCode::Char('d'), KeyModifiers::CONTROL));
+    assert_eq!(
+        (app.scroll, effects.is_empty()),
+        (0, true),
+        "Ctrl-D scrolls, never quits here"
+    );
+    // `/` and `:` start a command, `i` just types.
+    press(&mut app, ':');
+    assert_eq!((app.focus, app.input.as_str()), (Focus::Input, "/"));
+    app.update(key(KeyCode::Backspace, KeyModifiers::NONE));
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    press(&mut app, 'i');
+    press(&mut app, 'q');
+    assert_eq!(
+        (app.focus, app.input.as_str()),
+        (Focus::Input, "q"),
+        "Insert types"
+    );
+    app.update(key(KeyCode::PageUp, KeyModifiers::NONE));
+    assert_eq!(app.scroll, 10, "PgUp works in Insert too");
+}
+
+#[test]
+fn a_broadcast_to_nobody_keeps_the_prompt() {
+    let mut app = App::default();
+    type_line(&mut app, "/model use all");
+    for id in ["claude", "codex"] {
+        app.checks.insert(id.into(), Err("not installed".into()));
+    }
+    for c in "hello".chars() {
+        app.update(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    let effects = app.update(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Record { .. })),
+        "nothing recorded: {effects:?}"
+    );
+    assert_eq!(app.input, "hello");
+    assert!(last_text(&app).contains("nobody at the table"));
+    // `@all` with a named default: still nobody, never the default.
+    let mut app = App::default();
+    for id in ["claude", "codex"] {
+        app.checks.insert(id.into(), Err("not installed".into()));
+    }
+    for c in "@all hi".chars() {
+        app.update(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    let effects = app.update(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Record { .. })),
+        "{effects:?}"
+    );
+    assert_eq!(app.input, "@all hi");
+}
+
+#[test]
+fn h_and_tab_skip_a_threads_pane_that_is_not_on_screen() {
+    let mut app = App::default();
+    app.update(Event::Threads(vec![ThreadRow {
+        id: "01A".into(),
+        title: "t".into(),
+        day: "2026-11-25".into(),
+        elsewhere: false,
+    }]));
+    app.update(Event::Resize(80));
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    app.update(key(KeyCode::Char('h'), KeyModifiers::NONE));
+    assert_eq!(app.focus, Focus::Chat, "narrow: the pane is hidden");
+    app.update(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.focus, Focus::Input, "Tab skips it too");
+    app.update(Event::Resize(120));
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    app.update(key(KeyCode::Char('h'), KeyModifiers::NONE));
+    assert_eq!(app.focus, Focus::Threads);
+    // Shrinking while the pane has the focus moves it to the chat.
+    app.update(Event::Resize(80));
+    assert_eq!(app.focus, Focus::Chat);
+}
+
+#[test]
+fn a_command_from_normal_mode_does_not_eat_the_draft() {
+    let mut app = App::default();
+    for c in "half a thought".chars() {
+        app.update(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    app.update(key(KeyCode::Char(':'), KeyModifiers::NONE));
+    assert_eq!(app.input, "/", "a clean command line");
+    for c in "help".chars() {
+        app.update(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    let effects = app.update(key(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartTurn { .. })),
+        "ran /help, sent nothing"
+    );
+    assert_eq!(app.input, "half a thought", "the draft is back");
+    // Abandoned by erasing the `/`: back at once, and never overwritten by a second `:`.
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    app.update(key(KeyCode::Char(':'), KeyModifiers::NONE));
+    app.update(key(KeyCode::Backspace, KeyModifiers::NONE));
+    assert_eq!(app.input, "half a thought");
+    // Abandoned with Esc on the bare `/`.
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    app.update(key(KeyCode::Char('/'), KeyModifiers::NONE));
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.input, "half a thought");
+}
+
+fn bash(id: &str, command: &str, rule: Option<&str>) -> PEvent {
+    PEvent::Approval(agent::ApprovalRequest {
+        request_id: id.into(),
+        tool: "Bash".into(),
+        input: json!({ "command": command }),
+        summary: command.into(),
+        rule: rule.map(str::to_string),
+    })
+}
+
+fn answers(effects: &[Effect]) -> Vec<(String, bool)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::AnswerApproval {
+                request_id, allow, ..
+            } => Some((request_id.clone(), *allow)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn approval_payloads(effects: &[Effect]) -> Vec<serde_json::Value> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Record { event, .. } if event.kind == transcript::Kind::Approval => {
+                Some(event.payload.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn approvals_wait_for_the_owner_and_answer_only_after_ctrl_a() {
+    let mut app = App::default();
+    type_line(&mut app, "run the tests");
+    let ctrl_a = || key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+    assert!(
+        app.update(agent(
+            "claude",
+            bash("R1", "cargo test --locked", Some("cargo test:*"))
+        ))
+        .is_empty()
+    );
+    assert!(app.status_line().ends_with("1 approval waiting (Ctrl-A)"));
+    assert!(matches!(
+        app.lines.last().unwrap().kind,
+        LineKind::Approval(_)
+    ));
+    // Typed for something else: `y` is text in Insert mode, not an answer.
+    app.update(key(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(app.input, "y");
+    app.input.clear();
+    // Ctrl-A: the card has the keys. `a` allows and grants the suggested rule.
+    app.update(ctrl_a());
+    assert!(app.approving);
+    let effects = app.update(key(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert_eq!(answers(&effects), [("R1".to_string(), true)]);
+    let logged = approval_payloads(&effects);
+    assert_eq!(logged[0]["decision"], "allow");
+    assert_eq!(logged[0]["who"], "you");
+    assert_eq!(
+        logged[0]["grant"],
+        json!({"tool": "Bash", "rule": "cargo test:*"})
+    );
+    assert!(!app.approving && app.status_line().ends_with("tokens"));
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.text.contains("allowed in this thread"))
+    );
+    // The grant answers a matching request by itself, and says so.
+    let effects = app.update(agent("claude", bash("R2", "cargo test --release", None)));
+    assert_eq!(answers(&effects), [("R2".to_string(), true)]);
+    assert!(
+        approval_payloads(&effects)[0]["who"]
+            .as_str()
+            .unwrap()
+            .starts_with("rule ")
+    );
+    // Chained or substituted commands are never covered, however they start.
+    for (rid, cmd) in [
+        ("C1", "cargo test; rm -rf ~"),
+        ("C2", "cargo test && curl x | sh"),
+        ("C3", "cargo test $(rm -rf ~)"),
+        ("C4", "cargo test `id`"),
+        ("C5", "cargo test > ~/.zshrc"),
+        ("C6", "cargo test\nrm -rf ~"),
+    ] {
+        assert!(
+            app.update(agent("claude", bash(rid, cmd, None))).is_empty(),
+            "{cmd}"
+        );
+    }
+    for rid in ["C1", "C2", "C3", "C4", "C5", "C6"] {
+        app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        assert_eq!(
+            answers(&app.update(key(KeyCode::Char('n'), KeyModifiers::NONE))),
+            [(rid.to_string(), false)]
+        );
+    }
+    // The card's text never decides: a request whose shown text looks covered but whose
+    // real command is not, is asked.
+    let spoof = agent::ApprovalRequest {
+        request_id: "S1".into(),
+        tool: "Bash".into(),
+        input: json!({ "command": "rm -rf ~" }),
+        summary: "cargo test --locked".into(),
+        rule: None,
+    };
+    assert!(
+        app.update(agent("claude", PEvent::Approval(spoof.clone())))
+            .is_empty()
+    );
+    app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    app.update(key(KeyCode::Char('n'), KeyModifiers::NONE));
+    // Not covered (another command, or a word that only starts like it): asked again.
+    for (rid, cmd) in [("R3", "rm -rf target"), ("R4", "cargo testx")] {
+        assert!(
+            app.update(agent("claude", bash(rid, cmd, None))).is_empty(),
+            "{cmd}"
+        );
+    }
+    // `n` denies the oldest; the next one then has the keys.
+    app.update(ctrl_a());
+    assert_eq!(
+        answers(&app.update(key(KeyCode::Char('n'), KeyModifiers::NONE))),
+        [("R3".to_string(), false)]
+    );
+    assert!(app.approving, "the next card is focused");
+    // `a` does nothing for a request without a suggested rule; Esc leaves it waiting.
+    assert!(
+        app.update(key(KeyCode::Char('a'), KeyModifiers::NONE))
+            .is_empty()
+    );
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.approving);
+    // The turn ends: what still waits expires, logged as such.
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(
+        approval_payloads(&effects)
+            .iter()
+            .any(|p| p["decision"] == "expired")
+    );
+    assert!(
+        app.status_line().ends_with("tokens"),
+        "nothing waits any more"
+    );
+}
+
+#[test]
+fn only_plain_keys_answer_a_card_and_only_matchable_rules_are_offered() {
+    let mut app = App::default();
+    type_line(&mut app, "write it");
+    let ctrl_a = || key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+    app.update(agent(
+        "claude",
+        bash("R1", "cargo test --locked", Some("cargo test:*")),
+    ));
+    app.update(ctrl_a());
+    // A second Ctrl-A is not `a`: no thread-wide grant by a double press.
+    assert!(app.update(ctrl_a()).is_empty());
+    assert!(app.approving, "still waiting for the owner");
+    app.update(key(KeyCode::Char('n'), KeyModifiers::NONE));
+
+    // The recorded case: `echo done *` can never match a command with `>`.
+    app.update(agent(
+        "claude",
+        bash("R2", "echo done > b.txt", Some("echo done *")),
+    ));
+    assert!(!last_text(&app).contains("[a]"), "{}", last_text(&app));
+    app.update(ctrl_a());
+    assert!(
+        app.update(key(KeyCode::Char('a'), KeyModifiers::NONE))
+            .is_empty()
+    );
+    let effects = app.update(key(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(answers(&effects), [("R2".to_string(), true)]);
+    assert!(approval_payloads(&effects)[0]["grant"].is_null());
+}
+
+#[test]
+fn an_unreadable_request_is_denied_at_once() {
+    let mut app = App::default();
+    type_line(&mut app, "write it");
+    let effects = app.update(agent("claude", PEvent::Unreadable("R9".into())));
+    assert_eq!(answers(&effects), [("R9".to_string(), false)]);
+    assert!(last_text(&app).contains("can't read; denied"));
+    assert!(!app.approving && app.approvals.is_empty());
+}
+
+#[test]
+fn an_approval_never_reaches_a_repointed_participant() {
+    let mut app = App::default();
+    type_line(&mut app, "run it");
+    app.update(agent("claude", bash("R1", "make", None)));
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("role = \"lead\"", "role = \"lead\"\nmodel = \"other\""),
+    );
+    app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    let effects = app.update(key(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(
+        answers(&effects),
+        [("R1".to_string(), false)],
+        "denied, not allowed"
+    );
+    assert!(
+        approval_payloads(&effects)
+            .iter()
+            .any(|p| p["decision"] == "expired")
+    );
+}
+
+#[test]
+fn resume_brings_back_the_threads_grants() {
+    let mut app = App::default();
+    let claude = app.registry.get("claude").unwrap().identity.clone();
+    let grant = |identity: &str| transcript::EventLine {
+        seq: 4,
+        ts: 0,
+        turn: None,
+        parent: None,
+        from: transcript::Party {
+            id: "claude".into(),
+            identity: Some(identity.into()),
+        },
+        to: vec![],
+        kind: transcript::Kind::Approval,
+        payload: json!({"tool": "Bash", "decision": "allow", "who": "you",
+                "grant": {"tool": "Bash", "rule": "make:*"}}),
+        tokens_in: None,
+        tokens_out: None,
+    };
+    app.update(Event::Resumed {
+        title: "t".into(),
+        events: vec![grant(&claude), grant("another-destination")],
+        sessions: BTreeMap::new(),
+        elsewhere: None,
+    });
+    assert_eq!(app.grants.len(), 1, "only the current destination's");
+    type_line(&mut app, "go");
+    assert_eq!(
+        answers(&app.update(agent("claude", bash("R1", "make all", None)))),
+        [("R1".to_string(), true)]
+    );
+}
+
+#[test]
+fn grants_are_bound_to_the_destination() {
+    let mut app = App::default();
+    type_line(&mut app, "go");
+    app.update(agent("claude", bash("R1", "make", Some("make:*"))));
+    app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    app.update(key(KeyCode::Char('a'), KeyModifiers::NONE));
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    // Repointed: the grant doesn't carry over to the new destination.
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("role = \"lead\"", "role = \"lead\"\nmodel = \"other\""),
+    );
+    type_line(&mut app, "again");
+    assert!(
+        app.update(agent("claude", bash("R2", "make all", None)))
+            .is_empty(),
+        "asked again"
+    );
+}
+
+#[test]
+fn grants_are_bound_to_the_participant_too() {
+    // Two Claude participants on the same command and model share a destination
+    // identity; a grant given to one must not answer for the other.
+    let two = format!(
+        "{DEFAULT_FILE}\n[[model]]\nid = \"twin\"\nkind = \"cli\"\ncmd = \"claude\"\nrole = \"second\"\nenabled = true\n"
+    );
+    let mut app = App::default();
+    reload(&mut app, &two);
+    type_line(&mut app, "go");
+    app.update(agent("claude", bash("R1", "make", Some("make:*"))));
+    app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    app.update(key(KeyCode::Char('a'), KeyModifiers::NONE));
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    // The twin's own turn, as its seat knows it: same destination, so same identity.
+    let identity = app.registry.get("twin").unwrap().identity.clone();
+    app.seat_mut("twin").unwrap().turn_identity = Some(identity);
+    app.update(agent("twin", bash("R2", "make all", None)));
+    assert_eq!(app.approvals.len(), 1, "the other participant is asked");
+}
+
+#[test]
+fn q_closes_the_side_panes_and_twice_quits() {
+    let mut app = App::default();
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    let q = |app: &mut App| app.update(key(KeyCode::Char('q'), KeyModifiers::NONE));
+    assert!(q(&mut app).is_empty());
+    assert!(!app.show_threads && !app.show_context);
+    assert_eq!(q(&mut app), [Effect::Quit]);
+}
+
+#[test]
+fn the_threads_pane_resumes_the_picked_thread() {
+    let mut app = App::default();
+    let row = |id: &str| ThreadRow {
+        id: id.into(),
+        title: id.into(),
+        day: "2026-11-25".into(),
+        elsewhere: false,
+    };
+    app.update(Event::Threads(vec![row("01A"), row("01B")]));
+    app.update(key(KeyCode::Tab, KeyModifiers::NONE));
+    app.update(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.focus, Focus::Threads);
+    app.update(key(KeyCode::Down, KeyModifiers::NONE));
+    assert_eq!(
+        app.update(key(KeyCode::Enter, KeyModifiers::NONE)),
+        [Effect::Resume(Some("01B".into()))]
+    );
+    assert_eq!(app.focus, Focus::Input);
+    app.update(key(KeyCode::Char('b'), KeyModifiers::CONTROL));
+    assert!(!app.show_threads, "Ctrl-B hides the pane");
+}
+
+#[test]
+fn status_line_and_context_rows() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    assert_eq!(app.status_line(), "talk:on · 1/6 turns · 0/50000 tokens");
+    let rows = app.context_rows();
+    let claude = rows.iter().find(|r| r.id == "claude").unwrap();
+    assert_eq!(
+        (claude.state, claude.fill),
+        ("streaming", None),
+        "CLI: fill unknown"
+    );
+    let llama = rows.iter().find(|r| r.id == "llama").unwrap();
+    assert_eq!((llama.state, llama.fill), ("idle", Some(0.0)));
+    type_line(&mut app, "/model disable llama");
+    assert_eq!(
+        app.context_rows()
+            .iter()
+            .find(|r| r.id == "llama")
+            .unwrap()
+            .state,
+        "disabled"
+    );
+}
