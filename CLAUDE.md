@@ -14,7 +14,8 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 - `src/main.rs`: entry point only: arguments, terminal setup/teardown (raw mode, bracketed paste, panic hook), then `runner::prepare` and `runner::run`.
 - `src/infra/runner.rs`: the event loop, its source tasks (terminal input, tick, the `ask` socket, the registry watcher), `Runtime` and the effect runner (ADR 0002).
 - `src/lib.rs`: the library (all logic); `main.rs` only runs the terminal.
-- `src/adapters/agent.rs`: Claude Code and Codex adapters (command + JSON parser) and the process runner: process group, cancel, reap (ADR 0004).
+- `src/adapters/agent.rs`: Claude Code and Codex adapters: the command line and the JSON parser (ADR 0004).
+- `src/infra/process.rs`: one turn's CLI process: its own process group, the prompt on stdin (and approval answers), cancel (SIGTERM, then SIGKILL), reap, the stderr tail.
 - `tests/fixtures/`: recorded CLI output per version (`claude-<ver>-turnN.jsonl`, `codex-<ver>-turnN.jsonl`), stripped of paths and account fields.
 - `src/domain/registry.rs`: `models.toml` parsing and validation (all or nothing), default file, identities (FNV-1a), comment-keeping edits (ADR 0011).
 - `src/application/commands.rs`: the slash-command table (`/help` and completion come from it) (ADR 0008).

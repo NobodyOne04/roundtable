@@ -1180,7 +1180,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                                 return;
                             }
                         }
-                        agent::run(id, kind, turn, tx, token, answers).await;
+                        crate::infra::process::run(id, kind, turn, tx, token, answers).await;
                     });
                 }
                 Effect::StartChat {
