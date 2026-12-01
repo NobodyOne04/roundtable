@@ -19,7 +19,7 @@ const KILL_GRACE: Duration = Duration::from_secs(2);
 
 /// Runs one turn of participant `id` (a `kind` CLI) and reports through `tx` under that id.
 /// Ends with exactly one `Done`.
-pub async fn run(
+pub(crate) async fn run(
     id: String,
     kind: Kind,
     turn: Turn,
@@ -47,7 +47,7 @@ pub async fn run(
 }
 
 /// The runner, separate from `command` so tests can drive it with a fake CLI.
-pub async fn run_command(
+async fn run_command(
     id: String,
     kind: Kind,
     mut cmd: Command,
