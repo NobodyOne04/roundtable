@@ -436,7 +436,7 @@ async fn runner_reads_the_prompt_from_stdin_and_streams_events() {
 
 #[test]
 fn recorded_approval_request_and_answer() {
-    let recorded = include_str!("../../tests/fixtures/claude-2.1.332-approval.txt");
+    let recorded = include_str!("../../../tests/fixtures/claude-2.1.332-approval.txt");
     let line = |prefix: &str| {
         recorded
             .lines()
