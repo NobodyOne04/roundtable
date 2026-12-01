@@ -102,18 +102,29 @@ def expand(tree):
     return paths
 
 
-def paths_in(code):
+def resolve(path, here):
+    """`self::`/`super::` paths made absolute from module `here` (e.g. crate::adapters::agent)."""
+    segs, base = path.split("::"), here.split("::")
+    if segs[0] not in ("self", "super"):
+        return path
+    while segs and segs[0] in ("self", "super"):
+        if segs.pop(0) == "super":
+            base = base[:-1]
+    return "::".join(base + segs)
+
+
+def paths_in(code, here="crate"):
     """(line, path) for every `use` path and every path written inline."""
     found = []
     line_of = lambda pos: code.count("\n", 0, pos) + 1
-    item = r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?use[ \t]+([^;$]+);"
+    item = r"(?<![\w$])use\s+([^;$]+);"
     for m in re.finditer(item, code):
         try:
             paths = expand(m.group(1))
         except ValueError:
             continue  # not an import after all (a macro body); inline paths are still read
         for p in paths:
-            found.append((line_of(m.start()), p))
+            found.append((line_of(m.start()), resolve(p, here)))
     for m in re.finditer(r"(?<!\w)(?<!::)(?:::)?(" + "|".join(ROOTS) + r")((?:::\w+)+)", code):
         found.append((line_of(m.start()), m.group(1) + m.group(2)))
     return found
@@ -136,9 +147,9 @@ def is_io(path):
     return segs[0] in IO_CRATES or (segs[0] == "std" and len(segs) > 1 and segs[1] in IO_STD)
 
 
-def breaches(layer, module, code):
+def breaches(layer, module, code, here="crate"):
     out = []
-    for line, path in paths_in(code):
+    for line, path in paths_in(code, here):
         t = target(path)
         if layer in ("domain", "application") and is_io(path):
             out.append((line, path, f"{layer} does no I/O"))
@@ -157,12 +168,16 @@ def check_tree():
     failed = False
     for layer in LAYERS:
         for f in sorted((pathlib.Path("src") / layer).rglob("*.rs")):
-            if f.name == "tests.rs":
-                continue
             rel = f.relative_to(pathlib.Path("src") / layer)
-            module = rel.parts[0].removesuffix(".rs") if rel.parts[0] != "mod.rs" else None
+            mods = [p.removesuffix(".rs") for p in rel.parts]
+            if "tests" in mods:
+                continue  # `tests.rs` and every module under it are test code
+            if mods[-1] == "mod":
+                mods = mods[:-1]
+            module = mods[0] if mods else None
+            here = "::".join(["crate", layer] + mods)
             code = drop_test_modules(blank(f.read_text()))
-            for line, path, why in breaches(layer, module, code):
+            for line, path, why in breaches(layer, module, code, here):
                 print(f"{f}:{line}: {path}   <- {why}")
                 failed = True
     if not failed:
@@ -198,10 +213,19 @@ def self_test():
         ("domain", None, "const R: &str = r" + "#" * 45 + "\"a\"b\"" + "#" * 45 + ";\nuse std::fs;", 1),
         ("domain", None, "define!(File:std::fs::File);", 1),
         ("domain", None, "fn f() { a::std::fs::x(); }", 0),
+        ("application", None, "#[rustfmt::skip]\nfn f() { use tokio::{process}; }", 1),
+        ("domain", None, "macro_rules! m { (use $p:path) => { use $p; }; }", 0),
+    ]
+    cases += [
+        ("adapters", "agent", "use super::super::{mcp, openai};", 2, "crate::adapters::agent::run"),
+        ("adapters", "agent", "use super::Kind;", 0, "crate::adapters::agent::run"),
+        ("domain", None, "use super::super::infra::worktree;", 1, "crate::domain::x"),
     ]
     bad = 0
-    for layer, module, code, want in cases:
-        got = breaches(layer, module, drop_test_modules(blank(code)))
+    for case in cases:
+        layer, module, code, want = case[:4]
+        here = case[4] if len(case) > 4 else "crate"
+        got = breaches(layer, module, drop_test_modules(blank(code)), here)
         if len(got) != want:
             bad += 1
             print(f"self-test: {layer}/{module}: {code!r}: want {want}, got {got}")
