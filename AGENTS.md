@@ -36,6 +36,14 @@ Checked 2026-12-01 against `main`: the older items (ADR 0007-0009, 0017, `/resum
 - ADR 0019 (`/fork`) waits for a recorded `codex exec fork` fixture where the parent
   advances after the fork (the owner records Codex fixtures).
 - ADR 0016 worktrees: one real Codex turn in its mirror has never run live.
+- The live `ask` round trip on Codex (ADR 0007): `mcp_servers.roundtable.tools.ask.approval_mode`
+  is set (#58), checked against 0.172.0's config parser only; run it once on `exec` and on
+  `exec resume`.
+
+Done 2026-12-01: your review of the ADR 0037 code-layout refactor (PRs #61-#68,
+`1278a27..d2bc892`). Three findings, all confirmed: grouped imports pass the layer check, the
+sibling-adapter check reads only top-level files, and the CLI process lifecycle is still in
+`adapters/agent.rs` (ADR 0037 puts it in infra). Claude fixes them in follow-up PRs.
 
 Done 2026-11-25 (later): your review of everything merged in PRs #21-#26 (`09c50da..eac3c13`)
 and your critique of ADRs 0016-0023; the fixes are in `bug/codex-review-fixes`.
