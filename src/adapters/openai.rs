@@ -189,6 +189,10 @@ pub async fn run(id: String, chat: Chat, tx: mpsc::Sender<Event>, cancel: Cancel
             }
         };
         let mut reason = None;
+        let sent: u64 = messages
+            .iter()
+            .map(|m| estimate(m["content"].as_str().unwrap_or_default()))
+            .sum();
         let attempt = tokio::select! {
             _ = cancel.cancelled() => Attempt::Done(Outcome::Interrupted),
             attempt = request(&client, &chat, key.as_deref(), messages, &emit, &mut reason) => attempt,
@@ -204,8 +208,11 @@ pub async fn run(id: String, chat: Chat, tx: mpsc::Sender<Event>, cancel: Cancel
                 tracing::info!(id, dropped = drop, "context too long, retrying");
             }
             Attempt::TooLong(why) => {
+                // The sizes, so the user knows what to trim even when the body is withheld.
                 emit(PEvent::Error(format!(
-                    "the model refused the request as too long: {why}"
+                    "the model refused the request as too long (~{sent} tokens sent, window {}, \
+                     {} kept for the reply): {why}",
+                    chat.context_window, chat.max_output
                 )))
                 .await;
                 break Outcome::Failed;
@@ -823,6 +830,9 @@ pub fn resolve_key(reference: &str) -> Result<String, String> {
     } else {
         return Err(format!("`{reference}` is not a key reference"));
     };
+    // Whitespace is never part of a key (an env var often ends with a newline); trimmed, so
+    // no trimming of text later can split a key either.
+    let key = key.trim().to_string();
     if key.len() < MIN_KEY_LEN {
         return Err(format!(
             "the key from {reference} is shorter than {MIN_KEY_LEN} characters; refused so it \

@@ -217,9 +217,21 @@ impl StreamRedactor {
     /// it redacted; a piece of a key stays a piece, and the loop drops it unless the turn
     /// completed.
     pub fn flush(&mut self, secrets: &[(String, String)]) -> String {
-        redact_str(&std::mem::take(&mut self.pending), secrets)
+        let held = std::mem::take(&mut self.pending);
+        // A reply cut by the provider (its length limit) can end in the start of a key. A held
+        // piece that long is not ordinary text ending like a key by chance: not released.
+        let start_of_a_key = secrets
+            .iter()
+            .any(|(key, _)| held.len() >= HELD_KEY_PIECE && key.starts_with(held.as_str()));
+        if start_of_a_key {
+            return "[redacted]".into();
+        }
+        redact_str(&held, secrets)
     }
 }
+
+/// A held piece of a key at least this long is never released (`StreamRedactor::flush`).
+const HELD_KEY_PIECE: usize = 8;
 
 /// Length of the longest suffix of `text` that is a proper prefix of `key`.
 fn held_prefix(text: &str, key: &str) -> usize {
@@ -319,6 +331,11 @@ mod tests {
             "SECR",
             "a cut-off turn still keeps its text"
         );
+        // A reply that ends in eight or more characters of a key: not released.
+        let long = vec![("sk-live-0123456789".to_string(), "env:K".to_string())];
+        let mut r = StreamRedactor::default();
+        assert_eq!(r.push("the end sk-live-01", &long), "the end ");
+        assert_eq!(r.flush(&long), "[redacted]");
         // A key that starts a longer one, split right after it: held, then the longer matches.
         let both = vec![
             ("sk-abc".to_string(), "env:S".to_string()),

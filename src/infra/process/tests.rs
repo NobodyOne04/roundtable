@@ -255,3 +255,19 @@ fn running(pid: libc::pid_t) -> bool {
         Err(_) => true,
     }
 }
+
+#[tokio::test]
+async fn a_stderr_tail_never_starts_inside_a_line() {
+    // More than the kept 4 KiB: the first kept line was cut at its front.
+    let script = r#"head -c 5000 /dev/zero | tr '\0' 'k'; printf '\nreal cause\n' >&2; exit 1"#;
+    let script = script.replace("tr '\\0' 'k';", "tr '\\0' 'k' >&2;");
+    let events = run_fake(&script, CancellationToken::new()).await;
+    let error = events
+        .iter()
+        .find_map(|e| match e {
+            PEvent::Error(text) => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(error, "real cause", "the cut line is dropped");
+}

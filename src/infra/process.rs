@@ -234,6 +234,7 @@ async fn stderr_tail(mut stderr: tokio::process::ChildStderr) -> String {
     const KEEP: usize = 4096;
     let mut tail: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
+    let mut dropped = false;
     while let Ok(n) = stderr.read(&mut chunk).await {
         if n == 0 {
             break;
@@ -241,6 +242,15 @@ async fn stderr_tail(mut stderr: tokio::process::ChildStderr) -> String {
         tail.extend_from_slice(&chunk[..n]);
         if tail.len() > KEEP {
             tail.drain(..tail.len() - KEEP);
+            dropped = true;
+        }
+    }
+    // Its first line was cut at the front: it could begin with the end of a key, which no
+    // redaction matches. Dropped, or the whole tail when it is one line.
+    if dropped {
+        match tail.iter().position(|&b| b == b'\n') {
+            Some(at) => drop(tail.drain(..=at)),
+            None => return "(the last stderr line was too long to show)".into(),
         }
     }
     let text = String::from_utf8_lossy(&tail);
