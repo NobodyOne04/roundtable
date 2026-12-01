@@ -12,8 +12,8 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::agent::Outcome;
 use crate::app::{App, ChatLine, Focus, LineKind};
+use crate::domain::turn::Outcome;
 
 /// Side panes only where the chat keeps at least 60 columns (ADR 0009).
 use crate::app::WIDE;
@@ -131,7 +131,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> usize {
         ),
         // Plan windows at 80% or more (ADR 0014); the clock is read here, not in `App`.
         Span::styled(
-            crate::limits::warnings(
+            crate::domain::limits::warnings(
                 &app.shown_limits(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -360,10 +360,10 @@ fn draw_context(frame: &mut Frame, app: &App, area: Rect) {
         // A full plan window blocks the CLI until it resets (ADR 0014).
         let limited = limits
             .get(&r.id)
-            .and_then(|l| crate::limits::blocked_until(l, now))
+            .and_then(|l| crate::domain::limits::blocked_until(l, now))
             .map(|until| {
-                let local = |s: i64| crate::limits::local_ms(s, utc_offset_at);
-                crate::limits::when(local(until), local(now as i64 / 1000))
+                let local = |s: i64| crate::domain::limits::local_ms(s, utc_offset_at);
+                crate::domain::limits::when(local(until), local(now as i64 / 1000))
             });
         // The name (ADR 0036), then the id it routes by and the model it runs.
         rows.push(Line::from(vec![

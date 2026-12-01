@@ -10,17 +10,15 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::agent::{Outcome, PEvent};
 use crate::app::{Event, Secret};
 pub use crate::domain::compaction::estimate;
 use crate::domain::compaction::{chunk_room, compact_chunk, compact_system};
+pub use crate::domain::registry::{
+    DEFAULT_CONNECT_TIMEOUT_S, DEFAULT_CONTEXT_WINDOW, DEFAULT_IDLE_TIMEOUT_S, DEFAULT_MAX_OUTPUT,
+};
+use crate::domain::turn::{Outcome, PEvent};
 
 const RETRY_BACKOFF: Duration = Duration::from_secs(2);
-/// Defaults when `models.toml` doesn't say (ADR 0005).
-pub const DEFAULT_CONTEXT_WINDOW: u64 = 8_192;
-pub const DEFAULT_MAX_OUTPUT: u64 = 4_096;
-pub const DEFAULT_CONNECT_TIMEOUT_S: u64 = 10;
-pub const DEFAULT_IDLE_TIMEOUT_S: u64 = 120;
 /// Shorter keys are refused: every key must be redactable without hitting ordinary words.
 const MIN_KEY_LEN: usize = 8;
 /// Caps on what a provider may make us hold in memory (ADR 0005 review).

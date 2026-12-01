@@ -3,12 +3,11 @@
 //! pure; the runner reads Codex's file and the loop keeps `limits.json`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::transcript::day_of;
+use crate::domain::transcript::day_of;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Window {
@@ -201,36 +200,6 @@ pub fn blocked_until(l: &Limits, now_ms: u64) -> Option<i64> {
         .map(|w| w.resets_at)
         .chain(l.limited_until.filter(|&t| t > secs(now_ms)))
         .max()
-}
-
-/// The session file of Codex thread `thread_id` under `codex_home`
-/// (`sessions/YYYY/MM/DD/rollout-*-<thread_id>.jsonl`), newest day first.
-pub fn codex_session_file(codex_home: &Path, thread_id: &str) -> Option<std::path::PathBuf> {
-    let suffix = format!("-{thread_id}.jsonl");
-    let sorted = |dir: &Path| -> Vec<std::path::PathBuf> {
-        let mut v: Vec<_> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .collect();
-        v.sort_unstable_by(|a, b| b.cmp(a));
-        v
-    };
-    for year in sorted(&codex_home.join("sessions")) {
-        for month in sorted(&year) {
-            for day in sorted(&month) {
-                if let Some(file) = sorted(&day).into_iter().find(|f| {
-                    f.file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&suffix))
-                }) {
-                    return Some(file);
-                }
-            }
-        }
-    }
-    None
 }
 
 /// The `/usage` block: one row per CLI agent in `ids`. `now_ms` and `offset_at` (the local
@@ -521,18 +490,6 @@ mod tests {
             Some(1_795_641_000)
         );
         assert_eq!(blocked_until(&full(1_795_630_000), NOW), None);
-    }
-
-    #[test]
-    fn finds_the_codex_session_file_by_thread_id() {
-        let home = tempfile::tempdir().unwrap();
-        let day = home.path().join("sessions/2026/11/25");
-        std::fs::create_dir_all(&day).unwrap();
-        let file = day.join("rollout-2026-11-25T19-41-33-01a2-abc.jsonl");
-        std::fs::write(&file, "").unwrap();
-        std::fs::write(day.join("rollout-2026-11-25T19-00-00-other.jsonl"), "").unwrap();
-        assert_eq!(codex_session_file(home.path(), "01a2-abc"), Some(file));
-        assert_eq!(codex_session_file(home.path(), "missing"), None);
     }
 
     #[test]

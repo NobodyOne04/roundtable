@@ -297,10 +297,10 @@ impl App {
             );
             let context_window = p
                 .context_window
-                .unwrap_or(crate::openai::DEFAULT_CONTEXT_WINDOW);
+                .unwrap_or(crate::domain::registry::DEFAULT_CONTEXT_WINDOW);
             let max_output = p
                 .max_output_tokens
-                .unwrap_or(crate::openai::DEFAULT_MAX_OUTPUT);
+                .unwrap_or(crate::domain::registry::DEFAULT_MAX_OUTPUT);
             // Attributed conversation data, never a system message (ADR 0021).
             let summary = self
                 .seats
@@ -336,10 +336,10 @@ impl App {
                     max_output,
                     connect_timeout_s: p
                         .connect_timeout_s
-                        .unwrap_or(crate::openai::DEFAULT_CONNECT_TIMEOUT_S),
+                        .unwrap_or(crate::domain::registry::DEFAULT_CONNECT_TIMEOUT_S),
                     idle_timeout_s: p
                         .idle_timeout_s
-                        .unwrap_or(crate::openai::DEFAULT_IDLE_TIMEOUT_S),
+                        .unwrap_or(crate::domain::registry::DEFAULT_IDLE_TIMEOUT_S),
                 },
             ];
         };
@@ -573,7 +573,7 @@ impl App {
         // Only a model error makes the instance unavailable; a transient failure does not (ADR 0028).
         if outcome == Outcome::Failed {
             let error = seat.last_error.take();
-            if let Some(why) = error.filter(|e| agent::is_model_failure(e)) {
+            if let Some(why) = error.filter(|e| is_model_failure(e)) {
                 seat.model_failed = Some(why);
             }
         }

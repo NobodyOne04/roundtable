@@ -2518,9 +2518,9 @@ fn tab_cycles_focus_and_enter_expands_the_picked_line() {
 #[test]
 fn reported_limits_are_kept_and_saved() {
     let mut app = App::default();
-    let reading = |seen_at| crate::limits::Limits {
+    let reading = |seen_at| crate::domain::limits::Limits {
         five_hour: None,
-        weekly: Some(crate::limits::Window {
+        weekly: Some(crate::domain::limits::Window {
             used_percent: 66.0,
             resets_at: 1,
             blocked: false,
@@ -2717,7 +2717,7 @@ fn a_command_from_normal_mode_does_not_eat_the_draft() {
 }
 
 fn bash(id: &str, command: &str, rule: Option<&str>) -> PEvent {
-    PEvent::Approval(agent::ApprovalRequest {
+    PEvent::Approval(ApprovalRequest {
         request_id: id.into(),
         tool: "Bash".into(),
         input: json!({ "command": command }),
@@ -2821,7 +2821,7 @@ fn approvals_wait_for_the_owner_and_answer_only_after_ctrl_a() {
     }
     // The card's text never decides: a request whose shown text looks covered but whose
     // real command is not, is asked.
-    let spoof = agent::ApprovalRequest {
+    let spoof = ApprovalRequest {
         request_id: "S1".into(),
         tool: "Bash".into(),
         input: json!({ "command": "rm -rf ~" }),

@@ -6,10 +6,12 @@ use std::collections::{BTreeMap, VecDeque};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::json;
 
-use crate::agent::{self, Outcome, PEvent};
+use crate::domain::cli;
+use crate::domain::grants::ApprovalRequest;
 use crate::domain::grants::rule_covers;
+use crate::domain::transcript::{self, NewEvent, Party};
+use crate::domain::turn::{Outcome, PEvent, is_model_failure};
 use crate::registry::{Adapter, Participant, Registry};
-use crate::transcript::{self, NewEvent, Party};
 
 /// Preflight result per participant id: the CLI version, or why it can't take turns.
 pub type Checks = BTreeMap<String, Result<String, String>>;
@@ -48,7 +50,7 @@ pub enum Event {
     /// A connection on roundtable's socket asking on behalf of `request.caller`. Handled by
     /// the loop (it checks the token first), never by `update`.
     AskIncoming {
-        request: crate::mcp::AskRequest,
+        request: crate::domain::ask::AskRequest,
         reply: Responder,
     },
     /// A chat turn resolved its API key: the loop adds it to the transcript redaction list.
@@ -130,7 +132,7 @@ pub enum EditLock {
 }
 
 /// Where an `ask`'s answer goes: the waiting `roundtable mcp` connection.
-pub struct Responder(pub tokio::sync::oneshot::Sender<crate::mcp::AskAnswer>);
+pub struct Responder(pub tokio::sync::oneshot::Sender<crate::domain::ask::AskAnswer>);
 
 impl std::fmt::Debug for Responder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -152,7 +154,7 @@ impl std::fmt::Debug for Secret {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TestTarget {
     /// Rerun the CLI's preflight (version, repo and config checks).
-    Cli { kind: agent::Kind, cmd: String },
+    Cli { kind: cli::Kind, cmd: String },
     /// One minimal request to the chat API.
     Http {
         base_url: String,
@@ -232,7 +234,7 @@ pub enum Effect {
     },
     StartTurn {
         id: String,
-        kind: agent::Kind,
+        kind: cli::Kind,
         cmd: String,
         model: Option<String>,
         prompt: String,
@@ -298,7 +300,7 @@ pub enum Effect {
     },
     /// Keep the CLIs' plan limits in `limits.json` (ADR 0014), so a restart shows the last
     /// known values.
-    SaveLimits(BTreeMap<String, crate::limits::Limits>),
+    SaveLimits(BTreeMap<String, crate::domain::limits::Limits>),
     /// The removed identities, for `removed.json` in the data folder (ADR 0032, the denylist).
     SaveRemoved(std::collections::BTreeSet<String>),
     /// `y` in Normal mode (ADR 0015): put the text on the clipboard (OSC 52, by the loop).
@@ -388,7 +390,7 @@ struct Pending {
     /// Its card's `LineKind::Approval` key.
     key: u64,
     id: String,
-    request: agent::ApprovalRequest,
+    request: ApprovalRequest,
     /// The destination asking: an answer never reaches a repointed participant.
     identity: Option<String>,
 }
@@ -407,7 +409,7 @@ struct Grant {
 }
 
 /// An approval card's text: the request, then its state or the keys to answer it.
-fn card(request: &agent::ApprovalRequest, state: &str) -> String {
+fn card(request: &ApprovalRequest, state: &str) -> String {
     let head = format!("{}: {}", request.tool, request.summary);
     if state != "waiting" {
         return format!("{head}\n{state}");
@@ -602,11 +604,13 @@ impl Seat {
     /// Estimated tokens of a free model's memory: the checkpoint's summary and the history.
     fn used(&self) -> u64 {
         let summary = self.compaction.checkpoint.as_ref();
-        summary.map_or(0, |(s, _)| crate::openai::estimate(s))
+        summary.map_or(0, |(s, _)| crate::domain::compaction::estimate(s))
             + self
                 .history
                 .iter()
-                .map(|(q, a)| crate::openai::estimate(q) + crate::openai::estimate(a))
+                .map(|(q, a)| {
+                    crate::domain::compaction::estimate(q) + crate::domain::compaction::estimate(a)
+                })
                 .sum::<u64>()
     }
 
@@ -766,7 +770,7 @@ pub struct App {
     /// First Ctrl-C (or `q` in Normal mode) arms, the second quits.
     quit_armed: bool,
     /// Each CLI agent's plan limits as last reported (ADR 0014), by participant id.
-    pub limits: BTreeMap<String, crate::limits::Limits>,
+    pub limits: BTreeMap<String, crate::domain::limits::Limits>,
     /// A message draft put aside by `/` or `:` in Normal mode, back after the command.
     stashed_draft: Option<String>,
     /// Normal mode saw `g`: a second one goes to the top (`gg`, ADR 0015).

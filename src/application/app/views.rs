@@ -23,7 +23,7 @@ impl App {
                 let fill = (p.adapter == Adapter::OpenAi).then(|| {
                     let window = p
                         .context_window
-                        .unwrap_or(crate::openai::DEFAULT_CONTEXT_WINDOW);
+                        .unwrap_or(crate::domain::registry::DEFAULT_CONTEXT_WINDOW);
                     (seat.used() as f64 / window.max(1) as f64).min(1.0)
                 });
                 Some(ContextRow {
@@ -41,7 +41,7 @@ impl App {
 
     /// The readings that still describe an enabled CLI agent's current destination: a
     /// repointed, disabled or removed id shows nothing (ADR 0014).
-    pub fn shown_limits(&self) -> BTreeMap<String, crate::limits::Limits> {
+    pub fn shown_limits(&self) -> BTreeMap<String, crate::domain::limits::Limits> {
         self.registry
             .participants
             .iter()

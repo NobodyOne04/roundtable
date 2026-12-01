@@ -377,7 +377,10 @@ fn a_caller_gets_only_the_roundtable_server_and_only_the_ask_tool() {
     let servers = config["mcpServers"].as_object().unwrap();
     assert_eq!(servers.keys().collect::<Vec<_>>(), ["roundtable"]);
     assert_eq!(servers["roundtable"]["args"][0], "mcp");
-    assert_eq!(servers["roundtable"]["env"][crate::mcp::ENV_TOKEN], "T1");
+    assert_eq!(
+        servers["roundtable"]["env"][crate::domain::ask::ENV_TOKEN],
+        "T1"
+    );
     assert!(
         args.contains(&"--strict-mcp-config".into()),
         "still read-only isolation"
@@ -758,4 +761,16 @@ fn running(pid: libc::pid_t) -> bool {
         Ok(stat) => !stat.contains(") Z "),
         Err(_) => true,
     }
+}
+
+#[test]
+fn finds_the_codex_session_file_by_thread_id() {
+    let home = tempfile::tempdir().unwrap();
+    let day = home.path().join("sessions/2026/11/25");
+    std::fs::create_dir_all(&day).unwrap();
+    let file = day.join("rollout-2026-11-25T19-41-33-01a2-abc.jsonl");
+    std::fs::write(&file, "").unwrap();
+    std::fs::write(day.join("rollout-2026-11-25T19-00-00-other.jsonl"), "").unwrap();
+    assert_eq!(codex_session_file(home.path(), "01a2-abc"), Some(file));
+    assert_eq!(codex_session_file(home.path(), "missing"), None);
 }

@@ -844,7 +844,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
         if let Event::Tick = event {
             let now = now_ms();
             // Through the local queue, as every event the loop raises; drawn next tick.
-            if crate::limits::resets_between(&app.shown_limits(), last_tick, now) {
+            if crate::domain::limits::resets_between(&app.shown_limits(), last_tick, now) {
                 local.push_back(Event::Clock);
             }
             last_tick = now;
@@ -1376,7 +1376,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                 Effect::Usage(scope) => {
                     let agents = app.cli_agents();
                     let agents: Vec<&str> = agents.iter().map(String::as_str).collect();
-                    let limits = crate::limits::report(
+                    let limits = crate::domain::limits::report(
                         &agents,
                         &app.shown_limits(),
                         now_ms(),

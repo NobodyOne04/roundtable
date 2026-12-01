@@ -434,11 +434,11 @@ impl App {
                     p.id
                 ),
                 Adapter::OpenAi => {
-                    let window = p.context_window.unwrap_or(crate::openai::DEFAULT_CONTEXT_WINDOW);
+                    let window = p.context_window.unwrap_or(crate::domain::registry::DEFAULT_CONTEXT_WINDOW);
                     let compacted = match &seat.compaction.checkpoint {
                         Some((summary, seq)) => format!(
                             "; compacted at #{seq}, summary ~{} tokens",
-                            crate::openai::estimate(summary)
+                            crate::domain::compaction::estimate(summary)
                         ),
                         None => String::new(),
                     };

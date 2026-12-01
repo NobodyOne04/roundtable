@@ -11,5 +11,5 @@ pub mod infra;
 // The old paths keep working while the migration runs (ADR 0037, step 2).
 pub use adapters::{agent, mcp, openai};
 pub use application::{app, commands};
-pub use domain::{log, registry};
-pub use infra::{limits, transcript, worktree, writer_lock};
+pub use domain::{limits, log, registry};
+pub use infra::{transcript, worktree, writer_lock};
