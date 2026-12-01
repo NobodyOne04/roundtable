@@ -230,11 +230,6 @@ impl StreamRedactor {
     }
 }
 
-/// Leads text whose front was cut (a CLI's long stderr line): it may begin with the end of a
-/// key, which `strip_key_end` removes before anything is shown. A private-use character, so
-/// real text never carries it; the loop shows `…` in its place.
-pub const CUT_FRONT: char = '\u{E000}';
-
 /// `text` (cut at its front) without its longest start that could be the end of a known key
 /// in any spelling: the counterpart of holding back a possible start of one.
 pub fn strip_key_end<'a>(text: &'a str, secrets: &[(String, String)]) -> &'a str {

@@ -583,10 +583,8 @@ struct Seat {
     heard: bool,
     /// Its turn was interrupted: asks it still sends are refused.
     cancelled: bool,
-    /// The rejection reason of the running turn's last own error, if it was one (ADR 0028).
+    /// The rejection reason in the error that ended the running turn, if any (ADR 0028).
     last_error: Option<String>,
-    /// The running turn reported an error of its own (`PEvent::Error`).
-    saw_error: bool,
     /// The rejection reason in its failed CLI's stderr tail, the fallback.
     stderr_reason: Option<String>,
     /// The model itself failed (unknown, unavailable, rejected): the instance is unavailable

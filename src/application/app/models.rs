@@ -640,7 +640,6 @@ impl App {
                     heard: false,
                     cancelled: false,
                     last_error: None,
-                    saw_error: false,
                     stderr_reason: None,
                     model_failed: None,
                     inbox: vec![],

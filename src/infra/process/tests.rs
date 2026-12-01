@@ -107,7 +107,13 @@ async fn runner_reports_failure_with_stderr() {
     let events = run_fake("echo boom >&2; exit 3", CancellationToken::new()).await;
     assert_eq!(
         events,
-        [PEvent::Stderr("boom".into()), PEvent::Done(Outcome::Failed)]
+        [
+            PEvent::Stderr {
+                text: "boom".into(),
+                front_cut: false,
+            },
+            PEvent::Done(Outcome::Failed)
+        ]
     );
 }
 
@@ -133,8 +139,11 @@ async fn an_explicit_failure_is_shown_with_its_stderr() {
     assert_eq!(
         events,
         [
-            PEvent::Error("usage limit".into()),
-            PEvent::Stderr("noise".into()),
+            PEvent::Failed("usage limit".into()),
+            PEvent::Stderr {
+                text: "noise".into(),
+                front_cut: false,
+            },
             PEvent::Done(Outcome::Failed)
         ]
     );
@@ -211,7 +220,10 @@ async fn only_the_tail_of_noisy_stderr_is_kept() {
     assert_eq!(
         events,
         [
-            PEvent::Stderr("noise 19998\nnoise 19999\nlast".into()),
+            PEvent::Stderr {
+                text: "noise 19998\nnoise 19999\nlast".into(),
+                front_cut: false,
+            },
             PEvent::Done(Outcome::Failed)
         ]
     );
@@ -265,15 +277,13 @@ async fn a_stderr_line_cut_at_its_front_is_marked() {
     let error = events
         .iter()
         .find_map(|e| match e {
-            PEvent::Stderr(text) => Some(text.clone()),
+            PEvent::Stderr { text, front_cut } => Some((text.clone(), *front_cut)),
             _ => None,
         })
         .unwrap();
-    assert!(
-        error.starts_with(crate::domain::transcript::CUT_FRONT),
-        "a cut front is marked for the loop to strip"
-    );
-    assert!(error.ends_with("real cause"), "{error}");
+    let (text, front_cut) = error;
+    assert!(front_cut, "a cut front is flagged for the loop to strip");
+    assert!(text.ends_with("real cause"), "{text}");
 }
 
 #[tokio::test]
@@ -284,7 +294,7 @@ async fn a_stderr_line_cut_exactly_at_its_start_is_kept() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, PEvent::Stderr(t) if t.contains("model gpt-x not found"))),
+            .any(|e| matches!(e, PEvent::Stderr { text, front_cut: false } if text.contains("model gpt-x not found"))),
         "{events:?}"
     );
 }
@@ -296,7 +306,7 @@ async fn one_over_long_stderr_line_is_kept_and_marked() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, PEvent::Stderr(t) if t.starts_with(crate::domain::transcript::CUT_FRONT) && t.ends_with('z'))),
+            .any(|e| matches!(e, PEvent::Stderr { text, front_cut: true } if text.ends_with('z'))),
         "{events:?}"
     );
 }

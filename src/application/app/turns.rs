@@ -262,7 +262,6 @@ impl App {
         seat.heard = false;
         seat.cancelled = false;
         seat.last_error = None;
-        seat.saw_error = false;
         seat.stderr_reason = None;
         seat.reply = Some(index);
         seat.usage = None;
@@ -529,19 +528,20 @@ impl App {
                 self.limits.insert(id.to_string(), limits);
                 vec![Effect::SaveLimits(self.limits.clone())]
             }
-            PEvent::Error(whole) => self.turn_error(id, whole, false, party, link),
-            PEvent::Stderr(whole) => self.turn_error(id, whole, true, party, link),
+            PEvent::Error(whole) => self.turn_error(id, whole, Said::GoesOn, party, link),
+            PEvent::Failed(whole) => self.turn_error(id, whole, Said::Ended, party, link),
+            PEvent::Stderr { text, .. } => self.turn_error(id, text, Said::Stderr, party, link),
             PEvent::Done(outcome) => self.finish(id, outcome),
         }
     }
 
-    /// An error the turn reported, or the stderr tail of its failed CLI (`stderr`). Shown and
-    /// recorded clipped, with the words that say why a model was rejected kept in view.
+    /// An error the turn reported (`said`), shown and recorded clipped, with the words that say
+    /// why a model was rejected kept in view.
     fn turn_error(
         &mut self,
         id: &str,
         whole: String,
-        stderr: bool,
+        said: Said,
         party: Party,
         link: Link,
     ) -> Vec<Effect> {
@@ -559,17 +559,13 @@ impl App {
         if let Some(reason) = reason.as_ref().filter(|r| !text.contains(r.as_str())) {
             text = format!("{text}\n… {reason}");
         }
+        // A rejection is told by the error that ended the turn, else by the stderr tail; an error
+        // the CLI went on after never (ADR 0028).
         if let Some(seat) = self.seat_mut(id) {
-            if stderr {
-                // The fallback: it decides only when the turn reported no error of its own.
-                if seat.stderr_reason.is_none() {
-                    seat.stderr_reason = reason;
-                }
-            } else {
-                // The turn's last error decides: a recoverable one followed by a transient
-                // failure is not a rejection.
-                seat.saw_error = true;
-                seat.last_error = reason;
+            match said {
+                Said::Ended => seat.last_error = reason,
+                Said::Stderr => seat.stderr_reason = reason,
+                Said::GoesOn => {}
             }
         }
         self.push(id, text.clone(), LineKind::Error);
@@ -618,12 +614,8 @@ impl App {
         seat.busy = false;
         // Only a model error makes the instance unavailable; a transient failure does not (ADR 0028).
         if outcome == Outcome::Failed {
-            // The turn's last own error decides; the stderr tail only when there was none.
-            let error = if seat.saw_error {
-                seat.last_error.take()
-            } else {
-                seat.stderr_reason.take()
-            };
+            // The terminal error's reason, else the stderr tail's.
+            let error = seat.last_error.take().or(seat.stderr_reason.take());
             // Only a CLI's rejection reason is ever kept there, already short.
             if let Some(why) = error.filter(|_| cli) {
                 seat.model_failed = Some(why);
@@ -763,4 +755,16 @@ impl App {
         }
         effects
     }
+}
+
+/// How a turn's error was said (ADR 0028): only the one that ended it, or the stderr tail,
+/// tells a model rejection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Said {
+    /// The CLI went on after it (Codex's `error`), or roundtable noticed it.
+    GoesOn,
+    /// It ended the turn (`PEvent::Failed`).
+    Ended,
+    /// The failed CLI's stderr tail.
+    Stderr,
 }

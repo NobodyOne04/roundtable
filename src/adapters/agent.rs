@@ -280,7 +280,7 @@ fn parse_claude(v: &Value) -> Vec<PEvent> {
             let mut out = vec![];
             if v.get("is_error").and_then(Value::as_bool) == Some(true) {
                 let msg = str_at(v, &["result"]).unwrap_or("Claude reported an error");
-                out.push(PEvent::Error(msg.into()));
+                out.push(PEvent::Failed(msg.into()));
             }
             out.push(PEvent::Usage {
                 input: u64_at(v, &["usage", "input_tokens"])
@@ -319,7 +319,7 @@ fn parse_codex(v: &Value) -> Vec<PEvent> {
         Some("error") => vec![PEvent::Error(
             str_at(v, &["message"]).unwrap_or("Codex error").into(),
         )],
-        Some("turn.failed") => vec![PEvent::Error(
+        Some("turn.failed") => vec![PEvent::Failed(
             str_at(v, &["error", "message"])
                 .unwrap_or("Codex turn failed")
                 .into(),

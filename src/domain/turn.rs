@@ -23,11 +23,19 @@ pub enum PEvent {
         /// Counted by roundtable because the provider didn't report it (ADR 0005).
         estimated: bool,
     },
+    /// An error the turn goes on after (Codex's `error`), or one roundtable noticed itself.
+    /// Shown, never taken as a model rejection: the CLI may have recovered (ADR 0028).
     Error(String),
+    /// The error that ended the turn, as the CLI said it (Claude's error `result`, Codex's
+    /// `turn.failed`): what tells a model rejection (ADR 0028).
+    Failed(String),
     /// The tail of a failed CLI's stderr, sent once after the process is gone. Shown like an
-    /// error, but it decides whether the model was rejected only when the turn reported no
-    /// error of its own (ADR 0028).
-    Stderr(String),
+    /// error; it tells a model rejection when the terminal error did not. `front_cut`: its first
+    /// line was cut at the front, so it may start with the end of a key (the loop strips that).
+    Stderr {
+        text: String,
+        front_cut: bool,
+    },
     /// The CLI's plan limits (ADR 0014): Claude reports them in its stream, Codex in its
     /// session file, read when the turn ends.
     Limits(Limits),
@@ -126,21 +134,23 @@ pub fn model_failure_reason(text: &str, max: usize) -> Option<String> {
     // One line must say it, or two adjacent ones (a wrapped message); lines further apart, or
     // separate messages, are unrelated.
     let lines: Vec<&str> = text.lines().collect();
-    let joined;
+    let wrapped;
     let line = match lines.iter().find(|l| is_model_failure(l)) {
         Some(line) => *line,
         None => {
-            // A wrapped line continues the sentence (starts in lower case); a new message
-            // (`DNS record not found`) does not.
-            joined = lines
+            // A wrapped line continues the sentence; a new message (`DNS record not found`)
+            // starts with a capital. Classified joined by a space, shown with its line break:
+            // joining could rebuild a key that has a space in it.
+            wrapped = lines
                 .windows(2)
-                .filter(|pair| pair[1].trim_start().starts_with(|c: char| c.is_lowercase()))
-                .map(|pair| format!("{} {}", pair[0], pair[1]))
-                .find(|pair| is_model_failure(pair))?;
-            joined.as_str()
+                .filter(|pair| !pair[1].trim_start().starts_with(char::is_uppercase))
+                .find(|pair| is_model_failure(&format!("{} {}", pair[0], pair[1])))
+                .map(|pair| format!("{}\n{}", pair[0], pair[1]))?;
+            wrapped.as_str()
         }
     };
-    let at = failure_phrase(line)?;
+    // Offsets are the same with a space or a line break between the two lines.
+    let at = failure_phrase(&line.replace('\n', " "))?;
     let around = line[..at].chars().count().saturating_sub(max / 2);
     let reason: String = line.chars().skip(around).take(max).collect();
     Some(reason.trim().to_string())
@@ -176,6 +186,13 @@ mod tests {
                 .is_some(),
             "a wrapped message"
         );
+        assert!(
+            model_failure_reason("The requested model\n'gpt-x' is not supported", 300).is_some(),
+            "a wrapped message that goes on with a quote"
+        );
+        // Shown as written: a space join could rebuild a key that has a space in it.
+        let wrapped = model_failure_reason("The model gpt-x\nis not supported", 300).unwrap();
+        assert_eq!(wrapped, "The model gpt-x\nis not supported");
         // Characters that lower-case into more bytes do not shift the excerpt.
         let wide = format!("{} model not found: gpt-x", "İ".repeat(500));
         assert!(

@@ -262,20 +262,16 @@ fn a_cut_front_never_shows_the_end_of_a_key() {
     let mut rt = runtime(root.path());
     rt.add_secret("sk-live-0123456789".into(), "env:K".into());
     let mut local = std::collections::VecDeque::new();
-    let out = rt.redact_output(
-        "codex",
-        roundtable_error("\u{E000}456789 model gpt-x not found"),
-        &mut local,
-    );
-    assert_eq!(out, Some(roundtable_error("… model gpt-x not found")));
+    let cut = |text: &str| crate::agent::PEvent::Stderr {
+        text: text.into(),
+        front_cut: true,
+    };
+    let out = rt.redact_output("codex", cut("456789 model gpt-x not found"), &mut local);
+    assert_eq!(out, Some(cut("… model gpt-x not found")));
     // A cut line that starts with a whole key: redacted, not stripped into a piece.
-    let out = rt.redact_output(
-        "codex",
-        roundtable_error("\u{E000}sk-live-0123456789 rest"),
-        &mut local,
-    );
-    assert_eq!(out, Some(roundtable_error("…[redacted:env:K] rest")));
-    // A real error that starts with an ellipsis is left alone.
+    let out = rt.redact_output("codex", cut("sk-live-0123456789 rest"), &mut local);
+    assert_eq!(out, Some(cut("…[redacted:env:K] rest")));
+    // A real error that starts with an ellipsis is not a cut: left alone.
     let out = rt.redact_output(
         "codex",
         roundtable_error("…model gpt-x not found"),

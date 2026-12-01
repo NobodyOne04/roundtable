@@ -454,7 +454,7 @@ fn an_error_result_keeps_its_usage_and_says_it_failed() {
     assert_eq!(
         parse(Kind::Claude, line),
         [
-            PEvent::Error("bad".into()),
+            PEvent::Failed("bad".into()),
             PEvent::Usage {
                 input: 1,
                 output: 2,
