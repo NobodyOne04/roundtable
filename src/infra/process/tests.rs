@@ -270,7 +270,7 @@ async fn a_stderr_line_cut_at_its_front_is_marked() {
         })
         .unwrap();
     assert!(
-        error.starts_with('…'),
+        error.starts_with(crate::domain::transcript::CUT_FRONT),
         "a cut front is marked for the loop to strip"
     );
     assert!(error.ends_with("real cause"), "{error}");
@@ -296,7 +296,7 @@ async fn one_over_long_stderr_line_is_kept_and_marked() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, PEvent::Error(t) if t.starts_with('…') && t.ends_with('z'))),
+            .any(|e| matches!(e, PEvent::Error(t) if t.starts_with(crate::domain::transcript::CUT_FRONT) && t.ends_with('z'))),
         "{events:?}"
     );
 }

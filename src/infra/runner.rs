@@ -611,15 +611,20 @@ impl Runtime {
             // Whole: the app tells a model failure from its wording, then clips what it shows.
             PEvent::Error(text) => {
                 // A front cut (a long stderr line) may start with the end of a key: stripped.
+                // Whole keys first: a line that starts with one is redacted, not stripped.
                 let text = match text.strip_prefix(crate::domain::transcript::CUT_FRONT) {
-                    Some(rest) => format!(
-                        "{}{}",
-                        crate::domain::transcript::CUT_FRONT,
-                        crate::domain::transcript::strip_key_end(rest, secrets)
-                    ),
-                    None => text,
+                    Some(rest) => {
+                        let rest = clean(rest.to_string());
+                        let rest = if rest.starts_with("[redacted") {
+                            rest.as_str()
+                        } else {
+                            crate::domain::transcript::strip_key_end(&rest, secrets)
+                        };
+                        format!("…{rest}")
+                    }
+                    None => clean(text),
                 };
-                Some(PEvent::Error(clean(text)))
+                Some(PEvent::Error(text))
             }
             // Whole after redaction: the expanded line shows it; the collapsed one shows the first line.
             PEvent::Tool(text) => Some(PEvent::Tool(clean(text))),

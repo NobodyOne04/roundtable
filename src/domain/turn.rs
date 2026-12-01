@@ -119,7 +119,8 @@ fn failure_phrase(text: &str) -> Option<usize> {
 /// The words that say why the model was rejected, at most `max` characters around the phrase
 /// `is_model_failure` matched: a long CLI error is shown clipped, and this part must stay.
 pub fn model_failure_reason(text: &str, max: usize) -> Option<String> {
-    let line = text.lines().find(|l| is_model_failure(l)).unwrap_or(text);
+    // One line must say it: a model on one line and `not found` on another are unrelated.
+    let line = text.lines().find(|l| is_model_failure(l))?;
     let at = failure_phrase(line)?;
     let around = line[..at].chars().count().saturating_sub(max / 2);
     let reason: String = line.chars().skip(around).take(max).collect();
@@ -146,6 +147,11 @@ mod tests {
             Some("error: model gpt-x does not exist")
         );
         assert_eq!(model_failure_reason("request timed out", 300), None);
+        assert_eq!(
+            model_failure_reason("Retrying model request\nDNS record not found", 300),
+            None,
+            "two unrelated lines"
+        );
         // Characters that lower-case into more bytes do not shift the excerpt.
         let wide = format!("{} model not found: gpt-x", "İ".repeat(500));
         assert!(

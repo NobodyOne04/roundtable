@@ -587,13 +587,16 @@ impl App {
                 )
             });
         // ADR 0028 is about a CLI's model; an HTTP provider's failure is told by its status.
-        let cli = self
+        let current = self
             .registry
             .get(id)
-            .is_some_and(|p| matches!(p.adapter, crate::registry::Adapter::Cli(_)));
+            .filter(|p| matches!(p.adapter, crate::registry::Adapter::Cli(_)))
+            .map(|p| p.identity.clone());
         let Some(seat) = self.seat_mut(id) else {
             return vec![];
         };
+        // A rejection holds for the model that was tried: not if it was changed meanwhile.
+        let cli = current.is_some() && current == seat.turn_identity;
         seat.busy = false;
         // Only a model error makes the instance unavailable; a transient failure does not (ADR 0028).
         if outcome == Outcome::Failed {
