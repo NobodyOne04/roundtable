@@ -1803,20 +1803,13 @@ fn init_logging(root: &Path) -> Result<()> {
 
 /// Hides every known key in `text`, raw and as it appears inside JSON: tool input and
 /// approval text are serialized before they get here, which escapes quotes and backslashes.
-/// Every known key as it may be written: as is, and JSON-escaped when that differs.
+/// Every known key as it may be written (see `transcript::spellings`).
 fn key_spellings(secrets: &[(String, String)]) -> Vec<String> {
-    let mut all = vec![];
-    for (key, _) in secrets.iter().filter(|(key, _)| !key.is_empty()) {
-        all.push(key.clone());
-        if let Some(inner) = serde_json::to_string(key)
-            .ok()
-            .and_then(|json| json.get(1..json.len() - 1).map(str::to_string))
-            .filter(|inner| inner != key)
-        {
-            all.push(inner);
-        }
-    }
-    all
+    secrets
+        .iter()
+        .filter(|(key, _)| !key.is_empty())
+        .flat_map(|(key, _)| crate::domain::transcript::spellings(key))
+        .collect()
 }
 
 /// Text as the chat may show it: every known key redacted first, then each line cut.
@@ -1825,18 +1818,7 @@ fn shown(text: String, secrets: &[(String, String)]) -> String {
 }
 
 fn redact_text(text: String, secrets: &[(String, String)]) -> String {
-    let mut value = serde_json::Value::String(text);
-    transcript::redact(&mut value, secrets);
-    let escaped: Vec<(String, String)> = secrets
-        .iter()
-        .filter_map(|(key, reference)| {
-            let json = serde_json::to_string(key).ok()?;
-            let inner = json.get(1..json.len() - 1)?.to_string();
-            (inner != *key).then_some((inner, reference.clone()))
-        })
-        .collect();
-    transcript::redact(&mut value, &escaped);
-    value.as_str().unwrap_or_default().to_string()
+    crate::domain::transcript::redact_str(&text, secrets)
 }
 
 /// The terminal's key event as the app reads it (ADR 0037: the app names no terminal crate).

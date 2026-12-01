@@ -80,17 +80,74 @@ pub fn day_of(ms: u64) -> String {
 pub fn redact(value: &mut serde_json::Value, secrets: &[(String, String)]) {
     match value {
         serde_json::Value::String(text) => {
-            for (secret, reference) in secrets {
-                // Keys shorter than 8 are refused when resolved, so any non-empty one counts.
-                if !secret.is_empty() && text.contains(secret.as_str()) {
-                    *text = text.replace(secret.as_str(), &format!("[redacted:{reference}]"));
-                }
-            }
+            let clean = redact_str(text, secrets);
+            *text = clean;
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(|v| redact(v, secrets)),
         serde_json::Value::Object(map) => map.values_mut().for_each(|v| redact(v, secrets)),
         _ => {}
     }
+}
+
+/// How a key may be written in text that reached us: as is, JSON-escaped, and with `/`
+/// escaped as `\/` (a provider may nest an upstream JSON error inside its message).
+pub fn spellings(key: &str) -> Vec<String> {
+    let mut all = vec![key.to_string()];
+    if let Some(inner) = serde_json::to_string(key)
+        .ok()
+        .and_then(|json| json.get(1..json.len() - 1).map(str::to_string))
+    {
+        all.push(inner);
+    }
+    for i in 0..all.len() {
+        all.push(all[i].replace('/', "\\/"));
+    }
+    all.retain(|s| !s.is_empty());
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// `text` with every known key, in any of its `spellings`, replaced by
+/// `[redacted:<reference>]`. Matches are found in the original text and overlapping ones are
+/// merged first, so no order of replacement can leave a piece of a key behind.
+pub fn redact_str(text: &str, secrets: &[(String, String)]) -> String {
+    // Keys shorter than 8 are refused when resolved, so any non-empty one counts.
+    let mut spans: Vec<(usize, usize, &str)> = vec![];
+    for (key, reference) in secrets.iter().filter(|(key, _)| !key.is_empty()) {
+        for spelling in spellings(key) {
+            for (at, _) in text.match_indices(spelling.as_str()) {
+                spans.push((at, at + spelling.len(), reference.as_str()));
+            }
+        }
+    }
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    // By start, longest first: a match inside another is absorbed by it.
+    spans.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    let mut merged: Vec<(usize, usize, Vec<&str>)> = vec![];
+    for (start, end, reference) in spans {
+        match merged.last_mut() {
+            Some(last) if end <= last.1 => {}
+            Some(last) if start <= last.1 => {
+                last.1 = end;
+                if !last.2.contains(&reference) {
+                    last.2.push(reference);
+                }
+            }
+            _ => merged.push((start, end, vec![reference])),
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end, references) in merged {
+        out.push_str(&text[at..start]);
+        out.push_str(&format!("[redacted:{}]", references.join(",")));
+        at = end;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// Hides known keys in streamed text before it is shown or stored. Only the longest tail
@@ -152,9 +209,17 @@ pub fn clip_text(text: &str) -> String {
 }
 
 fn clip(text: &str, width: usize, height: usize) -> String {
-    let mut lines: Vec<String> = text
-        .split('\n')
-        .take(height)
+    let all: Vec<&str> = text.split('\n').collect();
+    // The first lines and the last ones: a CLI often ends with the cause.
+    let (first, last) = if all.len() > height {
+        let tail = height / 4;
+        (&all[..height - tail], &all[all.len() - tail..])
+    } else {
+        (&all[..], &all[all.len()..])
+    };
+    let skipped = all.len() - first.len() - last.len();
+    let mut lines: Vec<String> = first
+        .iter()
         .map(|line| {
             let count = line.chars().count();
             if count <= width {
@@ -167,10 +232,10 @@ fn clip(text: &str, width: usize, height: usize) -> String {
             format!("{head}…{end}")
         })
         .collect();
-    let more = text.split('\n').count().saturating_sub(height);
-    if more > 0 {
-        lines.push(format!("… {more} more lines"));
+    if skipped > 0 {
+        lines.push(format!("… {skipped} more lines"));
     }
+    lines.extend(last.iter().map(|l| (*l).to_string()));
     lines.join("\n")
 }
 
@@ -256,6 +321,20 @@ mod tests {
         redact(&mut text, std::slice::from_ref(&key));
         let shown = clip_text(text.as_str().unwrap());
         assert!(!shown.contains("sk-other"), "no piece of the key: {shown}");
+    }
+
+    #[test]
+    fn overlapping_and_escaped_keys_leave_no_piece_behind() {
+        let short = ("sk-abc".to_string(), "env:S".to_string());
+        let long = ("abc-longer-0123".to_string(), "env:L".to_string());
+        // The short key's end overlaps the start of the long one.
+        let text = "echo sk-abc-longer-0123 done";
+        let shown = redact_str(text, &[long.clone(), short.clone()]);
+        assert_eq!(shown, "echo [redacted:env:S,env:L] done");
+        // A key with `/` echoed inside a nested JSON message as `\/`.
+        let slash = ("ab/cd-SECRET".to_string(), "env:K".to_string());
+        let nested = r#"upstream: {"error":"bad key ab\/cd-SECRET"}"#;
+        assert!(!redact_str(nested, &[slash]).contains("SECRET"));
     }
 
     #[test]
