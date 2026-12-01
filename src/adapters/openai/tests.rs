@@ -403,6 +403,7 @@ async fn streams_deltas_and_reported_usage() {
                 cost_usd: None,
                 estimated: false
             },
+            PEvent::Stopped,
             PEvent::Done(Outcome::Complete)
         ]
     );

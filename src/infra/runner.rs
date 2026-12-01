@@ -625,9 +625,9 @@ impl Runtime {
                 request.rule = request.rule.filter(|rule| clean(rule.clone()) == *rule);
                 Some(PEvent::Approval(request))
             }
-            // Not shown: it tells the redactor to keep a held piece of a key at the end.
-            PEvent::LengthCut => {
-                redactor.length_cut();
+            // Not shown: it tells the redactor a held piece at the end may be released.
+            PEvent::Stopped => {
+                redactor.stopped();
                 None
             }
             PEvent::Done(outcome) => {

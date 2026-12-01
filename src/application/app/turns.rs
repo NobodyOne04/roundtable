@@ -532,7 +532,7 @@ impl App {
             PEvent::Failed(whole) => self.turn_error(id, whole, Said::Ended, party, link),
             PEvent::Stderr { text, .. } => self.turn_error(id, text, Said::Stderr, party, link),
             // The loop's redactor uses it; it never reaches the app.
-            PEvent::LengthCut => vec![],
+            PEvent::Stopped => vec![],
             PEvent::Done(outcome) => self.finish(id, outcome),
         }
     }

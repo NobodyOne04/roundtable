@@ -47,9 +47,10 @@ pub enum PEvent {
     Unreadable(String),
     /// Always the last event of a turn, sent after the process and its group are gone.
     Done(Outcome),
-    /// The provider stopped the reply at its length limit (`finish_reason: length`): its end
-    /// may be the start of a key, so a held piece of one is not released (sent before `Done`).
-    LengthCut,
+    /// The provider confirmed the reply ended normally (`finish_reason` `stop` or a tool call),
+    /// sent before `Done`. Without it (a length cut, a filter, any CLI) a held piece of a key at
+    /// the reply's end is not released: the safe default.
+    Stopped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

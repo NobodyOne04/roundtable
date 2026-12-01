@@ -200,8 +200,12 @@ pub async fn run(id: String, chat: Chat, tx: mpsc::Sender<Event>, cancel: Cancel
         };
         match attempt {
             Attempt::Done(outcome) => {
-                if reason.as_deref() == Some("length") {
-                    emit(PEvent::LengthCut).await;
+                // Only a confirmed normal stop releases a held piece of a key (fail closed).
+                if matches!(
+                    reason.as_deref(),
+                    Some("stop" | "tool_calls" | "function_call")
+                ) {
+                    emit(PEvent::Stopped).await;
                 }
                 break outcome;
             }
