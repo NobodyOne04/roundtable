@@ -1,0 +1,177 @@
+# 0037. Code layout: domain, application, adapters, infra
+
+- Status: Accepted
+- Date: 2026-12-01
+
+The code grew feature by feature into a few large files: `src/app.rs` is about 8,000 lines
+with about 215 functions, and roughly 3,000 of those lines are tests; `src/main.rs` is
+about 2,400 lines and holds the event loop and effect runner next to terminal setup. Every
+feature edits the same files, so a change means reading far more code than it needs, and
+the rules that matter most (the single state owner, what may touch the disk or a process)
+are spread over many places.
+
+This ADR fixes a layout and a dependency rule, and a migration order. It is a light
+version of layered ("clean") architecture: the layers and the rule, not its framework of
+interfaces for everything. It does not change behaviour, the event model, or any decision
+in the ADRs above.
+
+## Context: what must stay true
+- One task owns `App`; sources send `Event`s and the loop runs `Effect`s
+  ([0002](0002-single-owner-event-loop.adr)). `App::update` stays the only place state
+  changes, and it stays free of I/O.
+- Participant adapters parse CLI JSON and HTTP streams and never decide policy
+  ([0004](0004-cli-agent-adapters.adr), [0005](0005-openai-compatible-models.adr)).
+- Transcripts are append-only files written through one place
+  ([0010](0010-filesystem-event-log.adr)); the writer lock and crash marker live in the
+  checkout ([0012](0012-checkout-writer-lock.adr)); worktrees per read-only agent
+  ([0016](0016-worktree-per-agent.adr)).
+- The UI is drawn from state only, and its colours and keys follow 0009 and 0015.
+- Features keep their own ADRs. A layout change is a refactor: no behaviour change, no new
+  feature in the same change.
+
+## Decision
+
+### Layers and the dependency rule
+
+| Layer | Holds | May import | Must not import |
+|---|---|---|---|
+| `domain` | pure rules and data types: transcript kinds and parties, grant matching, handoff selection and "has seen" rules, compaction chunk sizing, registry validation, instance identities, `/log` Markdown rendering | `std` (no `std::fs`, `std::process`, `std::net`), `serde` for data types | `tokio`, `reqwest`, `crossterm`, `ratatui`, any module of the other layers |
+| `application` | `App`, `Event`, `Effect`, `App::update`, the command table, per-feature state (handoff, approvals, compaction, paging) | `domain` | adapters, infra, `tokio` tasks, `ratatui` |
+| `adapters` | one module per external system: the Claude and Codex CLIs (command building, JSON parsing), the OpenAI-compatible HTTP client, the MCP `ask` server, the terminal drawing | `domain`, `application` (the types they produce and consume), their own crate dependencies | each other; infra |
+| `infra` | files and locks (transcript store, writer lock, limits file), git worktrees, the process runner (process groups, cancel, reap), the event loop and effect runner | `domain`, `application`, `adapters` | nothing above it |
+| `main.rs` | terminal setup and teardown, reading arguments, starting the loop | everything | — |
+
+Direction: `main` → `infra` → `adapters` → `application` → `domain`. An inner layer never
+names an outer one. Adapters and infra talk to the application only through `Event`
+(in) and `Effect` (out), as they already do.
+
+No traits for a single implementation. A trait is added only where a second
+implementation exists or a test needs a fake that cannot be a plain function. No DI
+container, no generic-heavy ports.
+
+### Target tree
+
+```
+src/
+  lib.rs                 re-exports; the only public surface of the library
+  domain/
+    mod.rs
+    transcript.rs        kinds, Party, Link (from transcript.rs, data only)
+    grants.rs            rule_covers, grant matching (from app.rs, agent.rs)
+    handoff.rs           entry selection, has-seen (from app.rs, log.rs)
+    compaction.rs        chunk room, batching (from openai.rs)
+    registry.rs          parse and validate models.toml, identities (from registry.rs)
+    render.rs            /log Markdown (from log.rs)
+  application/
+    mod.rs
+    app/
+      mod.rs             App, Event, Effect, App::update (the dispatch only)
+      threads.rs, input.rs, scroll.rs, approvals.rs, handoff.rs,
+      compaction.rs, models.rs, limits.rs, grants.rs
+      tests.rs           unit tests of App (moved, see step 1)
+    commands.rs          the slash-command table (from commands.rs)
+  adapters/
+    mod.rs
+    claude.rs            Claude CLI: command, JSON parser (from agent.rs)
+    codex.rs             Codex CLI: command, JSON parser (from agent.rs)
+    openai.rs            OpenAI-compatible HTTP: streaming, retries (from openai.rs)
+    mcp.rs               the ask server and client (from mcp.rs)
+    ui.rs                terminal drawing (from ui.rs)
+  infra/
+    mod.rs
+    transcript_store.rs  files, single-instance lock, atomic writes (from transcript.rs)
+    writer_lock.rs       checkout lock and crash marker (from writer_lock.rs)
+    worktree.rs          git mirrors (from worktree.rs)
+    limits_store.rs      limits.json (from limits.rs)
+    runner.rs            process group, cancel, reap (from agent.rs); the event loop and
+                         effect runner (from main.rs)
+  snapshots/             UI snapshots, unchanged
+```
+
+The names are a proposal; the owner may rename them in review. What is fixed is the layer
+of each piece of code.
+
+### Rules enforced
+
+1. **Import rule:** a CI step fails if a file under `src/domain/` contains `use tokio`,
+   `use reqwest`, `use crossterm`, `use ratatui`, `std::fs`, `std::process`, `std::net`,
+   or a path into `application`, `adapters` or `infra`. A file under `src/application/`
+   may not contain the same I/O imports or a path into `adapters` or `infra`.
+2. **Visibility:** items are `pub(crate)` unless the library's public surface needs them.
+   `lib.rs` re-exports only what `main.rs` and the tests use.
+3. **State rule (unchanged):** only `App::update` writes state. Helper functions take
+   `&mut App` only inside `application`; `domain` takes values.
+4. **Tests live with the code they test:** unit tests in `#[cfg(test)] mod tests;` next to
+   the code, moved to `tests.rs` beside a large file. Integration tests in `tests/`.
+   Recorded fixtures stay in `tests/fixtures/`.
+5. **Layout changes ship as refactors:** a PR that moves or splits code changes no
+   behaviour, so its snapshots and fixtures do not change, and its commit subject says
+   `[refactor]`.
+
+## Migration
+
+Each step is one PR into `main`, merged in order. No step adds a feature or fixes a bug,
+so a regression points at one change. Each step must pass `cargo fmt --check`,
+`cargo clippy --all-targets --locked -- -D warnings` and `cargo test`, and leave
+`src/snapshots/` and `tests/fixtures/` byte-identical.
+
+0. **This ADR**, accepted by the owner. Feature work may continue meanwhile.
+1. **Move the tests out of the big files.** `app.rs`, `main.rs`, `openai.rs`, `worktree.rs`
+   and `agent.rs` use `#[cfg(test)] mod tests;` pointing at a sibling `tests.rs`. Nothing
+   else changes. This is the cheapest step and the one that makes every later diff smaller.
+2. **Create the folders and re-export.** `domain/`, `application/`, `adapters/`, `infra/`
+   with `git mv` of whole files and `pub use` at the old paths, so every `use crate::...`
+   keeps compiling. Renames only; no edits inside the files.
+3. **Pull pure rules into `domain/`.** Grant matching, handoff selection, compaction chunk
+   sizing, registry validation and `/log` rendering move out of their files as functions
+   over values. Their tests move with them. Each moved function is checked to take no
+   `App` and do no I/O.
+4. **Split `application/app.rs` by feature.** Each feature becomes a file with an
+   `impl App` block. `App::update` keeps the dispatch and nothing else. Done in one quiet
+   window: no open feature branch may touch `app.rs` during it.
+5. **Thin `main.rs`.** The event loop and effect runner move into `infra/runner.rs`.
+   `main.rs` keeps terminal setup and the call into the library.
+6. **Enforce the import rule in CI** (rule 1). The check runs with the existing `check`
+   job and is required on `main` after it lands.
+
+Steps 1 and 2 are mechanical and can be reviewed quickly. Steps 3 to 5 each need a careful
+review of what moved and of every changed visibility.
+
+## Consequences
+- A change to one feature touches one application file, and its adapter if it talks to an
+  external system. Reading a feature means reading a few hundred lines, not 8,000.
+- The rules that must hold (no I/O in state changes, no policy in adapters) become
+  checkable, not a matter of memory.
+- Domain rules can be tested without a runtime, which speeds up tests of grants and
+  handoff policy.
+- Cost: a one-time migration of about six PRs; more files; `pub use` re-exports for a
+  while; and contributors must learn the dependency table.
+
+## Non-goals
+- No framework (no `hexagonal` crate, no DI container, no actor system).
+- No second crate or workspace yet. If the import rule keeps being broken after step 6,
+  the domain can later move to its own crate; that is a separate ADR.
+- No change to the event model, the registry file format, the transcript format or any
+  user-visible behaviour.
+- No renames of user-facing commands, keys or messages.
+
+## Technologies and alternatives
+- Involved: plain Rust modules, `pub(crate)`, `pub use` re-exports, a grep step in the
+  existing CI.
+- Alternatives:
+  - **Keep the files as they are.** Cheapest now, but each feature keeps growing `app.rs`;
+    the cost of every later change rises with the file.
+  - **Full clean architecture (ports for every external system, a DI container).** More
+    indirection than one binary with one owner needs; it would slow each change down.
+  - **Separate crates now.** Strongest boundary, but the workspace, the public API and
+    the feature flags cost more than the problem they solve today.
+  - **Split by file only, no layers.** Smaller files, but no rule about what may import
+    what, so the same tangles come back.
+
+## Open questions for the owner
+1. Accept the layer names (`domain`, `application`, `adapters`, `infra`), or prefer
+   another vocabulary?
+2. Should step 6 (CI enforcement) be required on `main` as soon as it lands, or first run
+   as advisory for a week?
+3. Is a pause on feature work touching `app.rs` acceptable for step 4, or should step 4
+   be split further so feature branches keep moving?
