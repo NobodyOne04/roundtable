@@ -35,15 +35,15 @@ pub fn render(title: &str, events: &[EventLine], offset_at: impl Fn(i64) -> i64)
 pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entry> {
     let local = |ts: u64| ts.saturating_add_signed(offset_at((ts / 1000) as i64) * 1000);
     // Who a message or an ask actually reached: a delivery sent to that exact destination,
-    // linked to it. Being named as a recipient is not enough: a delivery can be refused
+    // caused by it (its `parent`; `turn` is the conversation's root, ADR 0010). Being named as a recipient is not enough: a delivery can be refused
     // (a disabled model, a blocked ask), and `/handoff` must not count that as seen.
     let delivered: std::collections::HashSet<(u64, &str, Option<&str>)> = events
         .iter()
         .filter(|e| e.kind == Kind::Delivery && e.payload["status"] == "sent")
-        .filter_map(|e| e.turn.map(|turn| (turn, e)))
-        .flat_map(|(turn, e)| {
+        .filter_map(|e| e.parent.map(|parent| (parent, e)))
+        .flat_map(|(parent, e)| {
             e.to.iter()
-                .map(move |p| (turn, p.id.as_str(), p.identity.as_deref()))
+                .map(move |p| (parent, p.id.as_str(), p.identity.as_deref()))
         })
         .collect();
     let mut list = vec![];
@@ -261,20 +261,38 @@ mod tests {
         // Refused (a disabled model): no delivery. The entry names no recipient.
         let alone = entries(std::slice::from_ref(&msg), |_| 0);
         assert!(alone[0].to.is_empty(), "{:?}", alone[0].to);
-        // Sent: the delivery, linked to the message, proves it.
-        let mut delivery = event(
-            2,
-            "router",
+        // Sent: the delivery, caused by the message (its parent), proves it.
+        let sent = |seq, turn, parent| {
+            let mut d = event(
+                seq,
+                "router",
+                &["codex"],
+                Kind::Delivery,
+                json!({ "status": "sent" }),
+            );
+            d.turn = Some(turn);
+            d.parent = Some(parent);
+            d
+        };
+        let both = entries(&[msg.clone(), sent(2, 1, 1)], |_| 0);
+        let ids = |e: &Entry| e.to.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&both[0]), ["codex"]);
+        // An ask in that turn reached codex: its delivery's parent is the ask, its turn the
+        // root message. The ask counts as delivered; the refused message still does not.
+        let mut ask = event(
+            3,
+            "claude",
             &["codex"],
-            Kind::Delivery,
-            json!({ "status": "sent" }),
+            Kind::Handoff,
+            json!({ "type": "ASK", "prompt": "q" }),
         );
-        delivery.turn = Some(1);
-        let both = entries(&[msg, delivery], |_| 0);
-        assert_eq!(
-            both[0].to.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-            ["codex"]
+        ask.turn = Some(1);
+        let listed = entries(&[msg, ask, sent(4, 1, 3)], |_| 0);
+        assert!(
+            listed[0].to.is_empty(),
+            "the message itself was never delivered"
         );
+        assert_eq!(ids(&listed[1]), ["codex"]);
     }
 
     #[test]
