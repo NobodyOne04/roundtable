@@ -1,0 +1,709 @@
+//! The registry in the app (ADR 0011, 0022, 0032, 0034): /models, /model add, remove, enable, test.
+
+use super::*;
+
+impl App {
+    pub(super) fn models_table(&self) -> String {
+        let mut rows = vec![];
+        for p in &self.registry.participants {
+            let mut tags = vec![];
+            if self.registry.default() == Some(p.id.as_str()) {
+                tags.push("default");
+            }
+            if self.registry.writer() == Some(p.id.as_str()) {
+                tags.push(if !self.locked() {
+                    "writer"
+                } else {
+                    "writer, locked"
+                });
+            }
+            let state = match (p.enabled, self.availability(p)) {
+                (false, _) => "disabled".to_string(),
+                (true, Ok(())) => "ready".to_string(),
+                (true, Err(why)) => format!("unavailable: {why}"),
+            };
+            let kind = match p.adapter {
+                Adapter::Cli(kind) => kind.id(),
+                Adapter::OpenAi => "openai",
+            };
+            let model = p
+                .model
+                .as_deref()
+                .map(|m| format!(", {m}"))
+                .unwrap_or_default();
+            let tags = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", tags.join(", "))
+            };
+            rows.push(format!("{} ({kind}{model}) {state}{tags}", p.id));
+        }
+        if rows.is_empty() {
+            "no models: add one to models.toml".into()
+        } else {
+            rows.join("\n")
+        }
+    }
+
+    /// The provider a speaker belongs to, for its colour (ADR 0036): `claude`, `codex`, or
+    /// `openai` for a free model; `None` for the ones that are not models.
+    pub fn provider_of(&self, id: &str) -> Option<&'static str> {
+        self.registry.get(id).map(|p| match p.adapter {
+            Adapter::Cli(agent::Kind::Claude) => "claude",
+            Adapter::Cli(agent::Kind::Codex) => "codex",
+            Adapter::OpenAi => "openai",
+        })
+    }
+
+    /// How a speaker is shown (ADR 0036): its display name, `(removed)` once it is gone. The id
+    /// is what routes and what the transcript records; this is only the label.
+    pub fn label_of(&self, id: &str) -> String {
+        if let Some(p) = self.registry.get(id) {
+            return p.name.clone();
+        }
+        match self.removed_names.get(id) {
+            Some(name) => format!("{name} (removed)"),
+            None => id.to_string(),
+        }
+    }
+
+    /// A chat label such as `claude → codex (may edit)` with each speaker's label
+    /// (ADR 0036); the rest of the text is kept.
+    pub fn display_who(&self, who: &str) -> String {
+        who.split(" → ")
+            .map(|part| {
+                let (word, rest) = part.split_once(' ').map_or((part, ""), |(w, r)| (w, r));
+                let label = self.label_of(word);
+                if rest.is_empty() {
+                    label
+                } else {
+                    format!("{label} {rest}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" → ")
+    }
+
+    /// The removed identities saved by an earlier run (the loop reads `removed.json` at start).
+    pub fn load_removed(&mut self, identities: std::collections::BTreeSet<String>) {
+        self.removed = identities;
+    }
+
+    /// `/model remove <id>` (ADR 0032): refused while the model is in use. The removal writes a
+    /// tombstone, so grants of the removed identity do not come back on resume (ADR 0029).
+    pub(super) fn remove_model(&mut self, id: &str) -> Vec<Effect> {
+        let Some(identity) = self.registry.get(id).map(|p| p.identity.clone()) else {
+            self.push("roundtable", format!("no model `{id}`"), LineKind::Error);
+            return vec![];
+        };
+        let talk = &self.registry.talk;
+        let in_use = if self.registry.default() == Some(id) {
+            Some("it is the default: /model use another first")
+        } else if self.registry.writer() == Some(id) {
+            Some("it is the writer: name another writer first")
+        } else if talk
+            .allow
+            .iter()
+            .any(|(from, to)| from == id || to.iter().any(|t| t == id))
+        {
+            Some("it is named in [talk].allow: change that first")
+        } else if self.seats.iter().any(|s| s.id == id && (s.busy || s.held)) {
+            Some("it is answering: Esc first, then remove")
+        } else {
+            None
+        };
+        if let Some(why) = in_use {
+            self.push(
+                "roundtable",
+                format!("`{id}` not removed: {why}"),
+                LineKind::Error,
+            );
+            return vec![];
+        }
+        let mut next = self.registry.clone();
+        next.participants.retain(|p| p.id != id);
+        let checks = self.checks.clone();
+        let mut effects = self.settle_queued(id, "the model was removed", "refused");
+        self.grants.retain(|g| g.participant != id);
+        effects.extend(self.apply_registry(next, checks, true));
+        let name = self
+            .registry
+            .get(id)
+            .map_or(id, |p| p.name.as_str())
+            .to_string();
+        self.removed_names.insert(id.to_string(), name.clone());
+        let tombstone = record(
+            router(),
+            vec![self.party(id)],
+            transcript::Kind::Settle,
+            json!({ "removed": id, "identity": identity, "name": name }),
+        )
+        .durable();
+        effects.push(tombstone);
+        self.removed.insert(identity);
+        effects.push(Effect::SaveRemoved(self.removed.clone()));
+        effects.push(Effect::EditRegistry(FileEdit::Remove(id.into())));
+        // Its mirror goes too (ADR 0032): the same cleanup as `/worktrees clean <id>`, which
+        // skips a mirror that is still busy.
+        effects.push(Effect::Worktrees {
+            clean: true,
+            id: Some(id.into()),
+        });
+        self.push("roundtable", format!("removed {id}"), LineKind::Info);
+        effects
+    }
+
+    pub(super) fn set_enabled(&mut self, id: &str, enabled: bool) -> Vec<Effect> {
+        if self.registry.get(id).is_none() {
+            self.push("roundtable", format!("no model `{id}`"), LineKind::Error);
+            return vec![];
+        }
+        if !enabled && self.registry.default() == Some(id) {
+            self.push(
+                "roundtable",
+                format!("`{id}` is the default: /model use another first"),
+                LineKind::Error,
+            );
+            return vec![];
+        }
+        let mut next = self.registry.clone();
+        for p in &mut next.participants {
+            if p.id == id {
+                p.enabled = enabled;
+            }
+        }
+        let checks = self.checks.clone();
+        let mut effects = self.apply_registry(next, checks, true);
+        effects.push(Effect::EditRegistry(FileEdit::Enabled {
+            id: id.into(),
+            enabled,
+        }));
+        effects
+    }
+
+    pub(super) fn use_default(&mut self, id: &str) -> Vec<Effect> {
+        if id != "all" && !self.registry.get(id).is_some_and(|p| p.enabled) {
+            self.push(
+                "roundtable",
+                format!("`{id}` is not an enabled model"),
+                LineKind::Error,
+            );
+            return vec![];
+        }
+        self.registry.default = Some(id.into());
+        let note = format!("default is now {id}");
+        self.push("roundtable", note.clone(), LineKind::Info);
+        vec![
+            status(note),
+            Effect::EditRegistry(FileEdit::Default(id.into())),
+        ]
+    }
+
+    /// `/model test <id>`: a preflight of a CLI, one tiny request to a free model.
+    pub(super) fn test_model(&mut self, id: &str) -> Vec<Effect> {
+        let Some(p) = self.registry.get(id).cloned() else {
+            self.push("roundtable", format!("no model `{id}`"), LineKind::Error);
+            return vec![];
+        };
+        let target = match p.adapter {
+            Adapter::Cli(kind) => TestTarget::Cli {
+                kind,
+                cmd: p.cmd.clone().unwrap_or_else(|| kind.cmd().into()),
+            },
+            Adapter::OpenAi => TestTarget::Http {
+                base_url: p.base_url.clone().unwrap_or_default(),
+                model: p.model.clone().unwrap_or_default(),
+                key_ref: p.key.clone(),
+            },
+        };
+        self.push("roundtable", format!("testing {id}…"), LineKind::Info);
+        vec![Effect::TestModel {
+            id: id.to_string(),
+            target,
+        }]
+    }
+
+    /// `/model add` (ADR 0022): a free model, one question at a time; `Esc` aborts.
+    pub(super) fn add_start(&mut self) -> Vec<Effect> {
+        if self.handoff.is_some() {
+            self.push(
+                "roundtable",
+                "a handoff is under way (Esc cancels it)".into(),
+                LineKind::Error,
+            );
+            return vec![];
+        }
+        let wizard = self.next_key();
+        self.adding = Some(Adding {
+            wizard,
+            step: AddStep::Provider,
+            base_url: String::new(),
+            key: None,
+            models: vec![],
+            model: String::new(),
+            window: None,
+            id: String::new(),
+            cmd: None,
+            name: None,
+            ask: true,
+        });
+        self.add_ask()
+    }
+
+    /// Shows the open step's question (or, for `Listing`, starts the lookup).
+    pub(super) fn add_ask(&mut self) -> Vec<Effect> {
+        let Some(a) = self.adding.clone() else {
+            return vec![];
+        };
+        let question = match a.step {
+            AddStep::Provider => {
+                "add a model: provider? ollama · lmstudio · openrouter · other, or claude / codex (Esc cancels)".into()
+            }
+            AddStep::CliModel => "model? Enter for the CLI's default, or its name".into(),
+            AddStep::CliName => "name? Enter for none (shown instead of the id)".into(),
+            AddStep::CliAsk => "may it ask other models? y/n (Enter for y)".into(),
+            AddStep::Url => "base URL? (http(s)://…/v1)".into(),
+            AddStep::NeedsKey => "does it need a key? y/n".into(),
+            AddStep::Key => {
+                "key reference? env:VAR or keyring:<name> (never the key itself)".into()
+            }
+            AddStep::Listing => {
+                self.push(
+                    "roundtable",
+                    format!("asking {}/models…", a.base_url),
+                    LineKind::Info,
+                );
+                return vec![Effect::ListModels {
+                    wizard: a.wizard,
+                    base_url: a.base_url,
+                    key_ref: a.key,
+                }];
+            }
+            AddStep::Model if a.models.is_empty() => "model name?".into(),
+            AddStep::Model => {
+                let mut rows: Vec<String> = a
+                    .models
+                    .iter()
+                    .take(SHOWN_MODELS)
+                    .enumerate()
+                    .map(|(n, (name, _))| format!("{}. {name}", n + 1))
+                    .collect();
+                if a.models.len() > SHOWN_MODELS {
+                    rows.push(format!(
+                        "…{} more: type the name",
+                        a.models.len() - SHOWN_MODELS
+                    ));
+                }
+                format!("model? a number or a name\n{}", rows.join("\n"))
+            }
+            AddStep::Id => match suggest_id(&a.model) {
+                id if id.is_empty() => "id? (lowercase letters, digits and -)".into(),
+                id => format!("id? Enter for `{id}`"),
+            },
+            AddStep::Window => "context window in tokens? Enter for 8192".into(),
+        };
+        self.push("roundtable", question, LineKind::Info);
+        vec![]
+    }
+
+    /// One answer to the open `/model add` question.
+    pub(super) fn add_answer(&mut self, answer: &str) -> Vec<Effect> {
+        let Some(mut a) = self.adding.clone() else {
+            return vec![];
+        };
+        let retry = |app: &mut Self, why: String| {
+            app.push("roundtable", why, LineKind::Error);
+            app.add_ask()
+        };
+        match a.step {
+            AddStep::Provider if answer == "claude" || answer == "codex" => {
+                a.cmd = Some(answer.to_string());
+                a.step = AddStep::CliModel;
+            }
+            AddStep::Provider => match PROVIDERS.iter().find(|(name, ..)| *name == answer) {
+                Some((_, url, keyed)) => {
+                    a.base_url = url.to_string();
+                    a.step = if *keyed {
+                        AddStep::Key
+                    } else {
+                        AddStep::Listing
+                    };
+                }
+                None if answer == "other" => a.step = AddStep::Url,
+                None => return retry(self, format!("`{answer}` is not one of the providers")),
+            },
+            AddStep::Url => {
+                if let Err(why) = crate::registry::check_url(answer, false) {
+                    return retry(self, why);
+                }
+                a.base_url = answer.trim_end_matches('/').to_string();
+                a.step = AddStep::NeedsKey;
+            }
+            AddStep::NeedsKey => match answer {
+                "y" | "yes" => {
+                    // Checked before any key goes near it (ADR 0022 step 2).
+                    if let Err(why) = crate::registry::check_url(&a.base_url, true) {
+                        a.step = AddStep::Url;
+                        self.adding = Some(a);
+                        return retry(self, why);
+                    }
+                    a.step = AddStep::Key;
+                }
+                "n" | "no" => a.step = AddStep::Listing,
+                _ => return retry(self, "y or n".into()),
+            },
+            AddStep::Key => {
+                // Names only: a pasted key after the prefix would land in models.toml, and
+                // the keyring name goes into a command the owner copies to a shell.
+                let env_name = |n: &str| {
+                    n.chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                };
+                let keyring_name = |n: &str| {
+                    !n.is_empty()
+                        && n.len() <= 64
+                        && n.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                };
+                if answer.strip_prefix("env:").is_some_and(|n| !env_name(n))
+                    || answer
+                        .strip_prefix("keyring:")
+                        .is_some_and(|n| !keyring_name(n))
+                {
+                    return retry(
+                        self,
+                        "a name, not the key: env:VAR (letters, digits, _) or keyring:<name> (letters, digits, . _ -)".into(),
+                    );
+                }
+                if let Some(name) = answer.strip_prefix("keyring:") {
+                    let store = if cfg!(target_os = "macos") {
+                        format!("security add-generic-password -s roundtable -a {name} -w")
+                    } else {
+                        format!(
+                            "secret-tool store --label=\"roundtable {name}\" service roundtable username {name} target default"
+                        )
+                    };
+                    self.push(
+                        "roundtable",
+                        format!("store the key outside roundtable, if you haven't: {store}"),
+                        LineKind::Info,
+                    );
+                } else if !answer.starts_with("env:") {
+                    return retry(self, "a reference: env:VAR or keyring:<name>".into());
+                }
+                a.key = Some(answer.to_string());
+                a.step = AddStep::Listing;
+            }
+            AddStep::Listing => {
+                self.push(
+                    "roundtable",
+                    "waiting for the model list (Esc cancels)".into(),
+                    LineKind::Error,
+                );
+                return vec![];
+            }
+            AddStep::Model => {
+                // Only numbers that were shown: the rest of a long list is picked by name.
+                let picked = answer
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| *n <= SHOWN_MODELS)
+                    .and_then(|n| n.checked_sub(1))
+                    .and_then(|n| a.models.get(n))
+                    .cloned();
+                let (name, window) = match picked {
+                    Some(entry) => entry,
+                    // A number that names no shown entry is a mistake, not a model name.
+                    None if answer.parse::<usize>().is_ok() => {
+                        let shown = a.models.len().min(SHOWN_MODELS);
+                        return retry(self, format!("pick 1-{shown}, or type a model name"));
+                    }
+                    None if !answer.is_empty() && !answer.contains(char::is_whitespace) => {
+                        let window = a.models.iter().find(|(n, _)| n == answer).and_then(|e| e.1);
+                        (answer.to_string(), window)
+                    }
+                    None => return retry(self, "a number from the list or a model name".into()),
+                };
+                a.model = name;
+                a.window = window;
+                a.step = AddStep::Id;
+            }
+            AddStep::Id => {
+                let id = match answer {
+                    "" => suggest_id(&a.model),
+                    id => id.to_string(),
+                };
+                if self.registry.get(&id).is_some() {
+                    return retry(self, format!("`{id}` exists already"));
+                }
+                if crate::registry::RESERVED.contains(&id.as_str()) {
+                    return retry(self, format!("`{id}` is reserved"));
+                }
+                if id.is_empty()
+                    || !id
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                {
+                    return retry(self, "an id is lowercase letters, digits and -".into());
+                }
+                a.id = id;
+                a.step = AddStep::Window;
+                if a.window.is_some() {
+                    return self.add_finish(a);
+                }
+            }
+            AddStep::CliModel => {
+                a.model = match answer {
+                    "" => String::new(),
+                    model => model.to_string(),
+                };
+                a.step = AddStep::CliName;
+            }
+            AddStep::CliName => {
+                let name = answer.trim();
+                if !name.is_empty() {
+                    let taken = self.registry.participants.iter().any(|p| {
+                        p.id.eq_ignore_ascii_case(name) || p.name.eq_ignore_ascii_case(name)
+                    });
+                    if taken {
+                        return retry(self, format!("`{name}` is in use"));
+                    }
+                    a.name = Some(name.to_string());
+                }
+                a.step = AddStep::CliAsk;
+            }
+            AddStep::CliAsk => {
+                a.ask = match answer.to_lowercase().as_str() {
+                    "" | "y" | "yes" => true,
+                    "n" | "no" => false,
+                    _ => return retry(self, "y or n".into()),
+                };
+                return self.add_finish(a);
+            }
+            AddStep::Window => {
+                let window = match answer {
+                    "" => 8_192,
+                    n => match n.parse::<u64>() {
+                        Ok(n) if n > 0 => n,
+                        _ => return retry(self, "a number of tokens".into()),
+                    },
+                };
+                a.window = Some(window);
+                return self.add_finish(a);
+            }
+        }
+        self.adding = Some(a);
+        self.add_ask()
+    }
+
+    /// `GET /models` answered: the list to pick from, or a typed name if it failed.
+    pub(super) fn add_listed(
+        &mut self,
+        wizard: u64,
+        result: Result<Vec<(String, Option<u64>)>, String>,
+    ) -> Vec<Effect> {
+        let Some(a) = self
+            .adding
+            .as_mut()
+            .filter(|a| a.wizard == wizard && a.step == AddStep::Listing)
+        else {
+            return vec![]; // cancelled, or a provider since
+        };
+        a.step = AddStep::Model;
+        match result {
+            Ok(models) if !models.is_empty() => a.models = models,
+            Ok(_) => self.push(
+                "roundtable",
+                "the endpoint lists no models".into(),
+                LineKind::Info,
+            ),
+            Err(why) => self.push(
+                "roundtable",
+                format!("couldn't list models: {why}"),
+                LineKind::Error,
+            ),
+        }
+        self.add_ask()
+    }
+
+    /// The last answer: the loop validates the whole file with the entry, writes it, and
+    /// reports `ModelAdded`, which runs `/model test`.
+    pub(super) fn add_finish(&mut self, a: Adding) -> Vec<Effect> {
+        self.adding = None;
+        if let Some(cmd) = a.cmd {
+            // A CLI agent takes the first free id from its command: claude, claude-2, …
+            let id = (1..)
+                .map(|n| {
+                    if n == 1 {
+                        cmd.clone()
+                    } else {
+                        format!("{cmd}-{n}")
+                    }
+                })
+                .find(|id| self.registry.get(id).is_none())
+                .unwrap_or_default();
+            self.push("roundtable", format!("adding {id}…"), LineKind::Info);
+            return vec![Effect::EditRegistry(FileEdit::AddCli(
+                crate::registry::NewCli {
+                    id,
+                    cmd,
+                    model: (!a.model.is_empty()).then_some(a.model),
+                    name: a.name,
+                    ask: a.ask,
+                    instance: ulid::Ulid::generate().to_string(),
+                },
+            ))];
+        }
+        self.push("roundtable", format!("adding {}…", a.id), LineKind::Info);
+        vec![Effect::EditRegistry(FileEdit::Add(
+            crate::registry::NewModel {
+                id: a.id,
+                base_url: a.base_url,
+                model: a.model,
+                key: a.key,
+                context_window: a.window,
+            },
+        ))]
+    }
+
+    /// Applies a new registry as a diff against the live one (ADR 0011).
+    pub(super) fn apply_registry(
+        &mut self,
+        next: Registry,
+        checks: Checks,
+        announce: bool,
+    ) -> Vec<Effect> {
+        let mut effects = vec![];
+        let mut notes = vec![];
+        for p in &next.participants {
+            let before = self.registry.get(&p.id).cloned();
+            match &before {
+                None => notes.push(format!("{} joined", p.id)),
+                Some(old) if old.enabled && !p.enabled => notes.push(format!("{} disabled", p.id)),
+                Some(old) if !old.enabled && p.enabled => notes.push(format!("{} enabled", p.id)),
+                _ => {}
+            }
+            let identity_changed = before
+                .as_ref()
+                .is_some_and(|old| old.identity != p.identity);
+            if identity_changed {
+                notes.push(format!(
+                    "{} now points to a new destination; its history is not carried over",
+                    p.id
+                ));
+            }
+            if !p.enabled || identity_changed {
+                effects.extend(self.unseat(&p.id));
+            }
+            // A changed model is a new try: the failure no longer applies (ADR 0028).
+            if before.as_ref().is_some_and(|old| old.model != p.model)
+                && let Some(seat) = self.seat_mut(&p.id)
+            {
+                seat.model_failed = None;
+            }
+            if identity_changed && let Some(seat) = self.seat_mut(&p.id) {
+                seat.session = None;
+                effects.extend(seat.forget());
+            }
+        }
+        let gone: Vec<String> = self
+            .registry
+            .participants
+            .iter()
+            .filter(|old| next.get(&old.id).is_none())
+            .map(|old| old.id.clone())
+            .collect();
+        for id in gone {
+            notes.push(format!("{id} left"));
+            effects.extend(self.unseat(&id));
+            // Coming back later is a fresh start, whatever it points to then.
+            if let Some(seat) = self.seat_mut(&id) {
+                seat.session = None;
+                effects.extend(seat.forget());
+            }
+        }
+        for p in &next.participants {
+            if self.seat_mut(&p.id).is_none() {
+                self.seats.push(Seat {
+                    id: p.id.clone(),
+                    busy: false,
+                    session: None,
+                    queue: VecDeque::new(),
+                    origin: 0,
+                    delivery_key: 0,
+                    answering: None,
+                    asked_by: None,
+                    depth: 0,
+                    answering_record: 0,
+                    heard: false,
+                    cancelled: false,
+                    last_error: None,
+                    model_failed: None,
+                    inbox: vec![],
+                    delivered: 0,
+                    writable: false,
+                    held: false,
+                    reply: None,
+                    usage: None,
+                    history: Default::default(),
+                    prompt: None,
+                    turn_identity: None,
+                    thread_tokens: (0, 0),
+                    compaction: Compaction::default(),
+                });
+            }
+        }
+        let warnings = next.warnings.clone();
+        // The file is the truth for the talk switch too.
+        self.talk_on = next.talk.enabled;
+        self.registry = next;
+        self.checks = checks;
+        if announce {
+            for note in notes {
+                self.push("roundtable", note.clone(), LineKind::Info);
+                effects.push(status(note));
+            }
+        }
+        for warning in warnings {
+            self.push("roundtable", warning, LineKind::Error);
+        }
+        effects
+    }
+
+    /// Stops what a participant is doing: its running turn and its queue.
+    pub(super) fn unseat(&mut self, id: &str) -> Vec<Effect> {
+        let mut effects = self.settle_queued(id, "the model was removed or disabled", "refused");
+        let Some(seat) = self.seat_mut(id) else {
+            return effects;
+        };
+        seat.queue.clear();
+        seat.held = false;
+        if seat.busy {
+            effects.push(Effect::CancelTurn(id.into()));
+        }
+        effects
+    }
+
+    pub(super) fn availability(&self, p: &Participant) -> Result<(), String> {
+        // A model that failed as a model stays unavailable until its entry changes (ADR 0028).
+        if let Some(why) = self
+            .seats
+            .iter()
+            .find(|s| s.id == p.id)
+            .and_then(|s| s.model_failed.clone())
+        {
+            return Err(why);
+        }
+        // No preflight for HTTP models: a dead endpoint shows up as the turn's error.
+        if p.adapter == Adapter::OpenAi {
+            return Ok(());
+        }
+        match self.checks.get(&p.id) {
+            Some(Ok(_)) => Ok(()),
+            Some(Err(why)) => Err(why.clone()),
+            None => Err("not checked yet".into()),
+        }
+    }
+}
