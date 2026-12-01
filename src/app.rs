@@ -1215,7 +1215,8 @@ impl App {
     /// `gg` the real top offset is only known once drawn: paging waits for it.
     fn page(&mut self, lines: i32) {
         if self.scroll == usize::MAX {
-            self.pending_page += lines as isize;
+            // Up from the top is nothing, and must not cancel a later PgDn: clamped here.
+            self.pending_page = (self.pending_page + lines as isize).min(0);
         } else {
             self.scroll = self.scroll.saturating_add_signed(lines as isize);
         }
@@ -2975,10 +2976,10 @@ impl App {
         let authors = |entries: &[&crate::log::Entry]| {
             let mut names: Vec<String> = vec![];
             for e in entries {
-                let name = if e.from == "user" {
+                let name = if e.from.id == "user" {
                     "you"
                 } else {
-                    e.from.as_str()
+                    e.from.id.as_str()
                 };
                 if !names.iter().any(|n| n == name) {
                     names.push(name.to_string());
@@ -2994,8 +2995,11 @@ impl App {
                     .and_then(|p| p.base_url.clone())
                     .map_or_else(String::new, |url| format!(" at {url}"));
                 // Named: whose replies would reach the target's provider.
-                let others: Vec<&crate::log::Entry> =
-                    kept.iter().copied().filter(|e| e.from != "user").collect();
+                let others: Vec<&crate::log::Entry> = kept
+                    .iter()
+                    .copied()
+                    .filter(|e| e.from.id != "user")
+                    .collect();
                 let whose = match authors(&others).as_str() {
                     "" => "yours only".to_string(),
                     names => names.to_string(),
@@ -3013,10 +3017,15 @@ impl App {
             }
             None => {
                 // Anything not from or to the summarizer is new to its provider: asked first.
+                // By identity: a repointed summarizer keeps its id, not what it saw.
+                let is_summarizer = |p: &Party| {
+                    p.id == h.summarizer
+                        && p.identity.as_deref().unwrap_or("") == h.summarizer_identity
+                };
                 let unseen: Vec<&crate::log::Entry> = kept
                     .iter()
                     .copied()
-                    .filter(|e| e.from != h.summarizer && !e.to.contains(&h.summarizer))
+                    .filter(|e| !is_summarizer(&e.from) && !e.to.iter().any(is_summarizer))
                     .collect();
                 let question = (!unseen.is_empty()).then(|| {
                     format!(
@@ -3609,7 +3618,9 @@ impl App {
                 writable,
                 permission_mode: p.permission_mode.clone(),
                 auto_review: p.auto_review,
-                ask_tool: self.may_ask(&p.id),
+                // A handoff's turns never ask: the summary is all the target may see (ADR 0020).
+                ask_tool: self.may_ask(&p.id)
+                    && !self.handoff.as_ref().is_some_and(|h| h.key == origin),
                 identity: p.identity.clone(),
                 mirror: self.registry.writer() != Some(p.id.as_str()),
             },
@@ -5531,11 +5542,11 @@ mod tests {
         assert_eq!(started(&type_line(&mut app, "@codex hi")), ["codex"]);
     }
 
-    fn entry(from: &str, to: &[&str], text: &str) -> crate::log::Entry {
+    fn entry(app: &App, from: &str, to: &[&str], text: &str) -> crate::log::Entry {
         crate::log::Entry {
             text: format!("\n## {from}\n\n{text}\n"),
-            from: from.into(),
-            to: to.iter().map(|t| (*t).to_string()).collect(),
+            from: app.party(from),
+            to: to.iter().map(|t| app.party(t)).collect(),
             message: true,
         }
     }
@@ -5563,6 +5574,40 @@ mod tests {
     }
 
     #[test]
+    fn paging_up_at_the_top_does_nothing_and_does_not_cancel_a_later_page_down() {
+        // `gg`: the top is only known once drawn, so paging waits for the viewport.
+        let mut app = App {
+            scroll: usize::MAX,
+            ..App::default()
+        };
+        app.update(key(KeyCode::PageUp, KeyModifiers::NONE));
+        app.update(key(KeyCode::PageDown, KeyModifiers::NONE));
+        app.update(Event::Viewport(500));
+        assert_eq!(
+            app.scroll, 490,
+            "PgUp at the top is nothing; PgDn moves down 10"
+        );
+    }
+
+    #[test]
+    fn a_repointed_summarizer_has_not_seen_what_its_old_identity_saw() {
+        let mut app = App::default();
+        assert_eq!(
+            type_line(&mut app, "/handoff codex"),
+            [Effect::HandoffEntries]
+        );
+        // Same id, older identity: the reply came from a model that was since repointed.
+        let mut old = entry(&app, "claude", &["user"], "an old reply");
+        old.from.identity = Some("an-older-identity".into());
+        let entries = vec![entry(&app, "user", &["claude"], "hi"), old];
+        assert!(app.update(Event::HandoffEntries(Ok(entries))).is_empty());
+        assert_eq!(
+            app.lines.last().unwrap().text,
+            "claude summarizes for codex; claude has not seen 1 entries (claude) — send them to claude? y/n"
+        );
+    }
+
+    #[test]
     fn a_handoff_asks_about_unseen_entries_then_summarizes_dispatches_and_switches() {
         let mut app = App::default();
         assert_eq!(
@@ -5570,10 +5615,10 @@ mod tests {
             [Effect::HandoffEntries]
         );
         let entries = vec![
-            entry("user", &["claude"], "fix the parser"),
-            entry("claude", &["user"], "fixed it"),
-            entry("user", &["codex"], "is it right?"),
-            entry("codex", &["user"], "one bug left"),
+            entry(&app, "user", &["claude"], "fix the parser"),
+            entry(&app, "claude", &["user"], "fixed it"),
+            entry(&app, "user", &["codex"], "is it right?"),
+            entry(&app, "codex", &["user"], "one bug left"),
         ];
         assert!(app.update(Event::HandoffEntries(Ok(entries))).is_empty());
         assert_eq!(
@@ -5625,8 +5670,8 @@ mod tests {
         let mut app = App::default();
         type_line(&mut app, "/handoff codex");
         let entries = vec![
-            entry("user", &["claude"], "hi"),
-            entry("claude", &["user"], "hello"),
+            entry(&app, "user", &["claude"], "hi"),
+            entry(&app, "claude", &["user"], "hello"),
         ];
         let effects = app.update(Event::HandoffEntries(Ok(entries)));
         assert!(
@@ -5653,8 +5698,8 @@ mod tests {
         type_line(&mut app, "/handoff codex");
         type_line(&mut app, "@claude something else");
         let entries = vec![
-            entry("user", &["claude"], "hi"),
-            entry("claude", &["user"], "hello"),
+            entry(&app, "user", &["claude"], "hi"),
+            entry(&app, "claude", &["user"], "hello"),
         ];
         let effects = app.update(Event::HandoffEntries(Ok(entries)));
         assert!(
@@ -5676,8 +5721,8 @@ mod tests {
         reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
         type_line(&mut app, "/handoff llama raw 1");
         let entries = vec![
-            entry("user", &["claude"], "old"),
-            entry("claude", &["user"], "newest"),
+            entry(&app, "user", &["claude"], "old"),
+            entry(&app, "claude", &["user"], "newest"),
         ];
         app.update(Event::HandoffEntries(Ok(entries)));
         assert_eq!(
@@ -6746,6 +6791,25 @@ mod tests {
         type_line(&mut app, "/talk on");
         app.update(agent("claude", PEvent::Done(Outcome::Complete)));
         assert_eq!(ask_tool(&type_line(&mut app, "@claude hi")), Some(true));
+    }
+
+    #[test]
+    fn a_handoff_summary_never_gets_the_ask_tool() {
+        let mut app = App::default();
+        assert_eq!(
+            ask_tool(&type_line(&mut app, "@claude hi")),
+            Some(true),
+            "claude may ask, so the summary turn would, were it not a handoff"
+        );
+        app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+        type_line(&mut app, "/handoff codex");
+        // Everything in the thread was seen by claude: no question, the summary starts now.
+        let entries = vec![
+            entry(&app, "user", &["claude"], "fix it"),
+            entry(&app, "claude", &["user"], "fixed"),
+        ];
+        let effects = app.update(Event::HandoffEntries(Ok(entries)));
+        assert_eq!(ask_tool(&effects), Some(false), "a handoff turn never asks");
     }
 
     #[test]

@@ -11,7 +11,7 @@ Codex's `CLAUDE.md` fallback, so it only adds what Codex needs. Global rules:
   `claude --help`, `codex exec --help`), guarantees the design cannot keep. Never edit
   `*.adr` files; findings go back to Claude.
 
-## State (as of 2026-11-24)
+## State (as of 2026-12-01)
 - Repo `NobodyOne04/roundtable`, private, so no "protect main" ruleset.
 - The owner accepted 0001, 0002, 0004, 0005, 0007, 0008, 0009 and rejected 0003 (SQLite:
   no database wanted) and 0006 (registry: must be hot, in memory). Their replacements,
@@ -21,40 +21,21 @@ Codex's `CLAUDE.md` fallback, so it only adds what Codex needs. Global rules:
   `## Codex review`.
 
 ## Pending for Codex
-- Review the ADR 0007 PR (`feature/adr-0007-ask`), if it was skipped there.
-- Review the ADR 0008 PR (`feature/adr-0008-commands`), skipped (usage limit).
-- Review the layout PR (`feature/adr-0009-layout`), skipped (usage limit).
-- Review the `/resume` PR (`feature/adr-0008-resume`), skipped (usage limit): especially
-  the identity checks when rebuilding sessions and model histories.
-- Verify how Codex approves an MCP tool in `codex exec` (`mcp_servers.<name>.default_tools_approval_mode`
-  values), so Codex can get the `ask` tool too; today it can be asked but not ask.
-- Review the ADR 0005 PR (`feature/adr-0005-free-models`): its last commits (loop-wide key
-  redaction in `Runtime::redact_output`, `StreamRedactor`, SSE event assembly, unknown
-  usage) landed after your two reviews; the third was skipped (usage limit).
-- Review `bug/codex-review-fixes` once more from `07a7ec4` (your eighth review's two fixes,
-  `f522785`): the ninth review was skipped (usage limit).
-- Review the ADR 0017 PR (`feature/adr-0017-writer-edits`), skipped (Codex down, owner asked
-  Claude to go ahead): the per-target `writable` in `App::submit`, `@all?` in `route`.
-- Review the ADR 0016 PR (`feature/adr-0016-worktrees`) from `[ADR-0016.13]` on: you
-  reviewed it thirteen times; the fourteenth was skipped (usage limit). Also try one real
-  Codex turn in its mirror: it was never run live.
-- Review the ADR 0020 PR (`feature/adr-0020-handoff`) if it was skipped there.
-- Review the ADR 0018 PR (`feature/adr-0018-approvals`, merged as `2a7e4bb`), skipped twice
-  (Codex down, then usage limit): the open-stdin runner, `rule_covers` and shell control
-  syntax, answers bound to identity, `@all?`. Claude's own review found three bugs, fixed in
-  `bug/approval-review-fixes`; review that too.
-- Review `bug/compact-review-fixes` (the fixes from Claude's review of the ADR 0021 PR) with it.
-- Review the ADR 0021 PR (`feature/adr-0021-compact`), skipped (usage limit): the checkpoint's
-  identity binding, `Seat::compaction.at` parallel to `history`, `upto` resolution, chunk budgets.
-- Review the ADR 0022 PR (`feature/adr-0022-model-add`), skipped (usage limit): URL checks
-  before any key, whole-file validation before the write, late `/models` answers after Esc.
-- Review `bug/model-add-review-fixes` (the fixes from Claude's review of the ADR 0022 PR) with it.
+Checked 2026-12-01 against `main`: the older items (ADR 0007-0009, 0017, `/resume`, the
+`bug/model-add-review-fixes` pass) are fixed on main and were dropped from this list.
+- Open findings from Codex's 2026-12-01 review, not fixed yet:
+  - `src/openai.rs`: HTTP error text is cut to 300 characters after masking only the
+    current provider's key, so a different known key across the cut leaks a prefix.
+  - `src/worktree.rs`: cleanup runs before an intent-to-add `.gitignore` is restored.
+    Codex's claim; not reproduced.
+  - ADR 0018 grant replay on resume and the ADR 0020 handoff disclosure gap (`ab99e21`):
+    Codex's claims, not verified.
+- Record a real two-turn Codex fixture (first turn plus `exec resume`) for 0.172.0, the
+  installed version: `tests/fixtures/codex-0.171.0-turn1.jsonl` was cut from one turn, and
+  resume was never recorded. Sanitize as CLAUDE.md says, and hand it to Claude to commit.
 - ADR 0019 (`/fork`) waits for a recorded `codex exec fork` fixture where the parent
   advances after the fork (the owner records Codex fixtures).
-- Record a real two-turn Codex fixture (first turn plus `exec resume`) for 0.172.0, the
-  installed version (your review of the fixes asked for it; Claude 2.1.332's is in):
-  `tests/fixtures/codex-0.171.0-turn1.jsonl` was cut from one turn, and resume was never
-  recorded. Sanitize as CLAUDE.md says, and hand it to Claude to commit.
+- ADR 0016 worktrees: one real Codex turn in its mirror has never run live.
 
 Done 2026-11-25 (later): your review of everything merged in PRs #21-#26 (`09c50da..eac3c13`)
 and your critique of ADRs 0016-0023; the fixes are in `bug/codex-review-fixes`.
