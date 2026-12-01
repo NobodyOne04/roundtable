@@ -422,9 +422,9 @@ where
         return Attempt::Done(Outcome::Failed);
     }
     if !status.is_success() {
-        let text = bounded_body(response, MAX_ERROR_BODY).await;
-        let code = error_code(&text);
-        let mut message = provider_message(&text).unwrap_or(text);
+        let body = bounded_body(response, MAX_ERROR_BODY).await;
+        let code = body.as_deref().map(error_code).unwrap_or_default();
+        let mut message = error_text(body);
         // Its own key is masked here; every other known key, and the cut for showing, come
         // in the loop (`Runtime::redact_output`): cutting before that redaction could leave
         // the start of another provider's key that no longer matches it.
@@ -576,17 +576,27 @@ where
 }
 
 /// A body, read up to `cap` bytes: a huge page must not fill memory.
-async fn bounded_body(response: reqwest::Response, cap: usize) -> String {
+/// The body, up to `cap` bytes; `None` when it was longer or the read broke off. A partial
+/// body is never shown: its end could be the start of a key no redaction can match.
+async fn bounded_body(response: reqwest::Response, cap: usize) -> Option<String> {
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
-    while let Some(Ok(chunk)) = stream.next().await {
-        let room = cap - body.len();
-        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
-        if body.len() >= cap {
-            break;
+    loop {
+        match stream.next().await {
+            None => return Some(String::from_utf8_lossy(&body).into_owned()),
+            Some(Err(_)) => return None,
+            Some(Ok(chunk)) if body.len() + chunk.len() > cap => return None,
+            Some(Ok(chunk)) => body.extend_from_slice(&chunk),
         }
     }
-    String::from_utf8_lossy(&body).into_owned()
+}
+
+/// A provider's error body as shown: its own message, or a note when it can't be shown whole.
+fn error_text(body: Option<String>) -> String {
+    match body {
+        Some(text) => provider_message(&text).unwrap_or(text),
+        None => "(the error body was too long or cut off; not shown)".into(),
+    }
 }
 
 /// `/model test`: one minimal, non-streaming request. `Ok` is the round-trip time.
@@ -628,8 +638,7 @@ pub async fn ping(
     if status.is_success() {
         return Ok(started.elapsed());
     }
-    let text = bounded_body(response, MAX_ERROR_BODY).await;
-    let mut message = provider_message(&text).unwrap_or(text);
+    let mut message = error_text(bounded_body(response, MAX_ERROR_BODY).await);
     if let Some(key) = &key {
         message = message.replace(key.as_str(), "[redacted]");
     }
@@ -666,22 +675,31 @@ pub async fn list_models(
     }
     let response = request.send().await.map_err(|e| without_url(&e))?;
     let status = response.status();
-    let mut text = bounded_body(response, MAX_MODEL_LIST).await;
-    if text.len() >= MAX_MODEL_LIST {
+    let Some(text) = bounded_body(response, MAX_MODEL_LIST).await else {
         return Err(format!(
-            "the model list is over {} MiB",
+            "the model list is over {} MiB or was cut off",
             MAX_MODEL_LIST / 1024 / 1024
         ));
-    }
-    if let Some(key) = &key {
-        text = text.replace(key.as_str(), "[redacted]");
-    }
+    };
     if !status.is_success() {
-        let message = provider_message(&text).unwrap_or(text);
-        // Whole: the loop redacts every known key, then cuts it for showing.
+        // Masked after decoding: a key with an escaped character only matches once decoded.
+        // The loop then redacts every other known key and cuts it for showing.
+        let mut message = error_text(Some(text));
+        if let Some(key) = &key {
+            message = message.replace(key.as_str(), "[redacted]");
+        }
         return Err(format!("{status}: {message}"));
     }
-    parse_models(&text)
+    let models = parse_models(&text)?;
+    // A name holding the key is dropped, not offered masked (the loop does the same for
+    // every other known key): picking it would save an id the provider never listed.
+    Ok(match &key {
+        Some(key) => models
+            .into_iter()
+            .filter(|(name, _)| !name.contains(key.as_str()))
+            .collect(),
+        None => models,
+    })
 }
 
 /// The `data` list of a `/models` answer. OpenRouter calls the window `context_length`.

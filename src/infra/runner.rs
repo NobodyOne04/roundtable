@@ -597,7 +597,8 @@ impl Runtime {
                 (!shown.is_empty()).then_some(PEvent::TextDelta(shown))
             }
             PEvent::Message(text) => Some(PEvent::Message(clean(text))),
-            PEvent::Error(text) => Some(PEvent::Error(shown(text, secrets))),
+            // Whole: the app tells a model failure from its wording, then clips what it shows.
+            PEvent::Error(text) => Some(PEvent::Error(clean(text))),
             // Whole after redaction: the expanded line shows it; the collapsed one shows the first line.
             PEvent::Tool(text) => Some(PEvent::Tool(clean(text))),
             // What the card shows is cleaned; the input goes back to Claude as it came.
@@ -960,9 +961,11 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                 wizard,
                 result: result
                     .map(|models| {
+                        // A name holding a known key is dropped, not offered altered: picking
+                        // it would save an id the provider never listed.
                         models
                             .into_iter()
-                            .map(|(name, window)| (redact_text(name, &rt.secrets), window))
+                            .filter(|(name, _)| redact_text(name.clone(), &rt.secrets) == *name)
                             .collect()
                     })
                     .map_err(|why| shown(why, &rt.secrets)),
@@ -1789,8 +1792,7 @@ fn init_logging(root: &Path) -> Result<()> {
 /// approval text are serialized before they get here, which escapes quotes and backslashes.
 /// Text as the chat may show it: every known key redacted first, then each line cut.
 fn shown(text: String, secrets: &[(String, String)]) -> String {
-    use crate::domain::transcript::{SHOWN_LINE_MAX, clip_lines};
-    clip_lines(&redact_text(text, secrets), SHOWN_LINE_MAX)
+    crate::domain::transcript::clip_text(&redact_text(text, secrets))
 }
 
 fn redact_text(text: String, secrets: &[(String, String)]) -> String {

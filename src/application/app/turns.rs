@@ -527,9 +527,11 @@ impl App {
                 self.limits.insert(id.to_string(), limits);
                 vec![Effect::SaveLimits(self.limits.clone())]
             }
-            PEvent::Error(text) => {
+            PEvent::Error(whole) => {
+                // Whole for `is_model_failure` (ADR 0028), clipped for the chat and the record.
+                let text = crate::domain::transcript::clip_text(&whole);
                 if let Some(seat) = self.seat_mut(id) {
-                    seat.last_error = Some(text.clone());
+                    seat.last_error = Some(whole);
                 }
                 self.push(id, text.clone(), LineKind::Error);
                 // Kept in the transcript too: a failed reply should say why.

@@ -141,17 +141,30 @@ fn held_prefix(text: &str, key: &str) -> usize {
 
 /// The longest line of an error or report the chat shows; the rest of the line is cut.
 pub const SHOWN_LINE_MAX: usize = 1000;
+/// The most lines of one error or report the chat shows.
+pub const SHOWN_LINES_MAX: usize = 40;
 
-/// `text` with every line cut to `max` characters, marked with `…`. Only for text already
-/// redacted: cutting first could leave the start of a key that no longer matches it.
-pub fn clip_lines(text: &str, max: usize) -> String {
-    text.split('\n')
-        .map(|line| match line.char_indices().nth(max) {
+/// `text` as the chat shows it: at most `SHOWN_LINES_MAX` lines of at most `SHOWN_LINE_MAX`
+/// characters, cuts marked with `…`. Only for text already redacted: cutting first could
+/// leave the start of a key that no longer matches it.
+pub fn clip_text(text: &str) -> String {
+    clip(text, SHOWN_LINE_MAX, SHOWN_LINES_MAX)
+}
+
+fn clip(text: &str, width: usize, height: usize) -> String {
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .take(height)
+        .map(|line| match line.char_indices().nth(width) {
             Some((at, _)) => format!("{}…", &line[..at]),
             None => line.to_string(),
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    let more = text.split('\n').count().saturating_sub(height);
+    if more > 0 {
+        lines.push(format!("… {more} more lines"));
+    }
+    lines.join("\n")
 }
 
 /// The `settle` that closes a crashed writer turn after `/quiet`.
@@ -212,21 +225,24 @@ mod tests {
     }
 
     #[test]
-    fn lines_are_clipped_after_redaction_never_through_a_key() {
-        assert_eq!(clip_lines("abcdef\nxy", 3), "abc…\nxy");
+    fn shown_text_is_clipped_after_redaction_never_through_a_key() {
+        assert_eq!(clip("abcdef\nxy", 3, 10), "abc…\nxy");
+        assert_eq!(clip("日本語です", 2, 10), "日本…", "characters, not bytes");
+        assert_eq!(clip("short", 10, 10), "short");
         assert_eq!(
-            clip_lines("日本語です", 2),
-            "日本…",
-            "characters, not bytes"
+            clip("a\nb\nc\nd", 10, 2),
+            "a\nb\n… 2 more lines",
+            "bounded in height"
         );
-        assert_eq!(clip_lines("short", 10), "short");
+        let flood = "x\n".repeat(1_000_000);
+        assert!(clip_text(&flood).lines().count() <= SHOWN_LINES_MAX + 1);
         let key = (
             "sk-other-provider-0123456789".to_string(),
             "env:B".to_string(),
         );
         let mut text = serde_json::Value::String(format!("{} {}", "x".repeat(990), key.0));
         redact(&mut text, std::slice::from_ref(&key));
-        let shown = clip_lines(text.as_str().unwrap(), SHOWN_LINE_MAX);
+        let shown = clip_text(text.as_str().unwrap());
         assert!(!shown.contains("sk-other"), "no piece of the key: {shown}");
     }
 

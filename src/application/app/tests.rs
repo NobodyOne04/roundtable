@@ -3075,3 +3075,26 @@ fn a_paste_goes_into_the_input_and_is_not_sent() {
     assert!(effects.is_empty());
     assert_eq!(app.input, "first\nsecond\nthird");
 }
+
+#[test]
+fn a_model_failure_worded_past_the_shown_cut_is_still_recognised() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "@codex go");
+    // One long line: the decisive words come after what the chat shows of it.
+    let long = format!("{} model not found: gpt-x", "x".repeat(1_500));
+    app.update(agent("codex", PEvent::Error(long)));
+    let shown = app
+        .lines
+        .iter()
+        .rev()
+        .find(|l| l.kind == LineKind::Error)
+        .unwrap();
+    assert!(
+        !shown.text.contains("model not found"),
+        "the chat shows it clipped"
+    );
+    app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+    let effects = type_line(&mut app, "@codex again");
+    assert!(started(&effects).is_empty(), "classified on the whole text");
+}

@@ -553,3 +553,18 @@ async fn an_event_split_over_several_data_lines_is_one_event() {
     assert_eq!(events[0], PEvent::TextDelta("joined".into()));
     assert_eq!(events.last(), Some(&PEvent::Done(Outcome::Complete)));
 }
+
+#[tokio::test]
+async fn an_error_body_too_long_to_read_whole_is_not_shown() {
+    // Over the read cap: its end could be the start of a key no redaction can match.
+    let (url, server) = fake(vec![status(401, &"x".repeat(70 * 1024))]).await;
+    let mut c = chat(vec![], 1000);
+    c.base_url = url;
+    let events = run_chat(c).await;
+    assert!(
+        matches!(&events[0], PEvent::Error(e) if e.contains("401") && e.contains("not shown") && !e.contains("xxxx")),
+        "{:?}",
+        &events[0]
+    );
+    let _ = server.await;
+}
