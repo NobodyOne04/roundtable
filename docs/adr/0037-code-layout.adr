@@ -1,6 +1,6 @@
 # 0037. Code layout: domain, application, adapters, infra
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 
 The code grew feature by feature into a few large files: `src/app.rs` is about 8,000 lines
