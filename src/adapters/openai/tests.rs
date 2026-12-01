@@ -121,8 +121,12 @@ async fn fake(responses: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<(V
                         .map(|v| v.parse().unwrap())
                         .unwrap_or(0);
                     if request.len() >= split + 4 + length {
-                        let body = serde_json::from_slice(&request[split + 4..split + 4 + length])
-                            .unwrap();
+                        let raw = &request[split + 4..split + 4 + length];
+                        let body = if raw.is_empty() {
+                            Value::Null // a GET, such as /models
+                        } else {
+                            serde_json::from_slice(raw).unwrap()
+                        };
                         break (body, header("authorization").unwrap_or_default());
                     }
                 }
@@ -552,4 +556,112 @@ async fn an_event_split_over_several_data_lines_is_one_event() {
     let events = run_chat(c).await;
     assert_eq!(events[0], PEvent::TextDelta("joined".into()));
     assert_eq!(events.last(), Some(&PEvent::Done(Outcome::Complete)));
+}
+
+#[tokio::test]
+async fn an_error_body_too_long_to_read_whole_is_not_shown() {
+    // Over the read cap: its end could be the start of a key no redaction can match.
+    let (url, server) = fake(vec![status(401, &"x".repeat(70 * 1024))]).await;
+    let mut c = chat(vec![], 1000);
+    c.base_url = url;
+    let events = run_chat(c).await;
+    assert!(
+        matches!(&events[0], PEvent::Error(e) if e.contains("401") && e.contains("not shown") && !e.contains("xxxx")),
+        "{:?}",
+        events[0]
+    );
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn a_context_limit_in_an_oversized_body_still_retries_with_less_history() {
+    // Over the read cap (it echoes the input): not shown, but still classified.
+    let refusal = status(
+        400,
+        &format!("maximum context length exceeded {}", "x".repeat(70 * 1024)),
+    );
+    let (url, server) = fake(vec![
+        refusal,
+        sse(&[r#"{"choices":[{"delta":{"content":"ok"}}]}"#, "[DONE]"]),
+    ])
+    .await;
+    let history = (0..10)
+        .map(|i| (format!("question {i}"), format!("answer {i}")))
+        .collect::<Vec<_>>();
+    let mut c = chat(vec![], 1000);
+    c.history = Arc::new(history);
+    c.base_url = url;
+    let events = run_chat(c).await;
+    assert_eq!(
+        events.last(),
+        Some(&PEvent::Done(Outcome::Complete)),
+        "retried with less history: {events:?}"
+    );
+    let got = tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("the server saw both requests")
+        .unwrap();
+    assert_eq!(got.len(), 2);
+}
+
+#[tokio::test]
+async fn a_one_off_request_publishes_its_key_before_asking() {
+    // SAFETY: a variable only this test reads.
+    unsafe { std::env::set_var("ROUNDTABLE_LIST_KEY", "sk-list-0001") };
+    let (url, server) = fake(vec![status(401, "bad key")]).await;
+    let (tx, mut rx) = mpsc::channel(8);
+    let result = list_models(&url, Some("env:ROUNDTABLE_LIST_KEY".into()), &tx).await;
+    let got = server.await.unwrap();
+    assert_eq!(got.len(), 1, "the request reached the endpoint");
+    assert_eq!(
+        got[0].1, "bearer sk-list-0001",
+        "the fake lower-cases headers"
+    );
+    assert!(matches!(&result, Err(e) if e.contains("401")), "{result:?}");
+    // Sent before the request (the call awaits it first), so it is first on the channel.
+    assert!(
+        matches!(rx.try_recv(), Ok(Event::KeyResolved { reference, .. }) if reference == "env:ROUNDTABLE_LIST_KEY"),
+        "the loop knows the key before any reply"
+    );
+}
+
+#[test]
+fn a_json_error_without_a_message_and_no_escapes_is_shown_as_sent() {
+    let body = |text: &str| Body {
+        text: text.into(),
+        whole: true,
+    };
+    assert_eq!(
+        error_text(&body(r#"{"detail":"key rejected"}"#)),
+        r#"{"detail":"key rejected"}"#
+    );
+    assert!(error_text(&body(r#"{"detail":"key ab\/cd rejected"}"#)).contains("not shown"));
+}
+
+#[test]
+fn errors_with_escaped_or_nested_text_are_not_shown() {
+    let key = r#"ab/c"d\e-SECRET"#;
+    let inner = serde_json::json!({ "error": format!("bad key {key}") }).to_string();
+    let escaped = inner.replace('/', "\\/").replace('S', "\\u0053");
+    for outer in [
+        serde_json::json!({ "error": { "message": format!("upstream: {escaped}") } }),
+        serde_json::json!({ "detail": escaped }),
+    ] {
+        let shown = error_text(&Body {
+            text: outer.to_string(),
+            whole: true,
+        });
+        assert!(
+            !shown.contains("ECRET") && shown.contains("not shown"),
+            "{shown}"
+        );
+    }
+    let plain = serde_json::json!({ "error": { "message": "model gpt-x not found" } });
+    assert_eq!(
+        error_text(&Body {
+            text: plain.to_string(),
+            whole: true
+        }),
+        "model gpt-x not found"
+    );
 }

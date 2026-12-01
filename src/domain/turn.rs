@@ -58,18 +58,100 @@ impl Outcome {
 /// unavailable to the account, or rejected. Any other failure is transient. A heuristic until
 /// recorded CLI error fixtures pin the wording of each version.
 pub fn is_model_failure(text: &str) -> bool {
-    let text = text.to_lowercase();
-    text.contains("model")
-        && [
-            "not found",
-            "does not exist",
-            "not exist",
-            "not available",
-            "unknown model",
-            "not supported",
-            "invalid model",
-            "no access",
-        ]
+    names_a_failure(text)
+}
+
+const FAILURE_PHRASES: [&str; 8] = [
+    "not found",
+    "does not exist",
+    "not exist",
+    "not available",
+    "unknown model",
+    "not supported",
+    "invalid model",
+    "no access",
+];
+
+/// Byte offsets of `needle` in `text`, ASCII case-insensitive (offsets stay valid in `text`).
+fn find_all(text: &str, needle: &str) -> Vec<usize> {
+    text.as_bytes()
+        .windows(needle.len())
+        .enumerate()
+        .filter(|(_, w)| w.eq_ignore_ascii_case(needle.as_bytes()))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+fn contains(text: &str, needle: &str) -> bool {
+    text.as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// Whether `text` names the model and one of the failure phrases (linear).
+fn names_a_failure(text: &str) -> bool {
+    contains(text, "model") && FAILURE_PHRASES.iter().any(|p| contains(text, p))
+}
+
+/// Where the phrase that marks a model failure starts in `text`: of the phrases present, the
+/// one closest to a mention of "model", so an unrelated `not found` earlier is not taken.
+fn failure_phrase(text: &str) -> Option<usize> {
+    let models = find_all(text, "model"); // ascending
+    if models.is_empty() {
+        return None;
+    }
+    let distance = |at: usize| {
+        let i = models.partition_point(|&m| m < at);
+        [i.checked_sub(1), Some(i)]
+            .into_iter()
+            .flatten()
+            .filter_map(|i| models.get(i))
+            .map(|&m| m.abs_diff(at))
+            .min()
+            .unwrap_or(usize::MAX)
+    };
+    FAILURE_PHRASES
         .iter()
-        .any(|p| text.contains(p))
+        .flat_map(|p| find_all(text, p))
+        .min_by_key(|&at| distance(at))
+}
+
+/// The words that say why the model was rejected, at most `max` characters around the phrase
+/// `is_model_failure` matched: a long CLI error is shown clipped, and this part must stay.
+pub fn model_failure_reason(text: &str, max: usize) -> Option<String> {
+    let line = text.lines().find(|l| is_model_failure(l)).unwrap_or(text);
+    let at = failure_phrase(line)?;
+    let around = line[..at].chars().count().saturating_sub(max / 2);
+    let reason: String = line.chars().skip(around).take(max).collect();
+    Some(reason.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reason_a_model_was_rejected_is_found_in_a_long_error() {
+        let long = format!(
+            "{} Model not found: gpt-x {}",
+            "x".repeat(2_000),
+            "y".repeat(2_000)
+        );
+        let reason = model_failure_reason(&long, 60).unwrap();
+        assert!(reason.contains("Model not found: gpt-x"), "{reason}");
+        assert!(reason.chars().count() <= 60);
+        let lines = "starting\nerror: model gpt-x does not exist\nbye";
+        assert_eq!(
+            model_failure_reason(lines, 300).as_deref(),
+            Some("error: model gpt-x does not exist")
+        );
+        assert_eq!(model_failure_reason("request timed out", 300), None);
+        // Characters that lower-case into more bytes do not shift the excerpt.
+        let wide = format!("{} model not found: gpt-x", "İ".repeat(500));
+        assert!(
+            model_failure_reason(&wide, 40)
+                .unwrap()
+                .contains("model not found")
+        );
+    }
 }

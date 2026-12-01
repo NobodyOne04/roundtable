@@ -3075,3 +3075,50 @@ fn a_paste_goes_into_the_input_and_is_not_sent() {
     assert!(effects.is_empty());
     assert_eq!(app.input, "first\nsecond\nthird");
 }
+
+#[test]
+fn a_model_failure_worded_past_the_shown_cut_is_still_recognised() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "@codex go");
+    // One long line: the decisive words come after what the chat shows of it.
+    let long = format!("{} model not found: gpt-x", "x".repeat(1_500));
+    app.update(agent("codex", PEvent::Error(long)));
+    let shown = app
+        .lines
+        .iter()
+        .rev()
+        .find(|l| l.kind == LineKind::Error)
+        .unwrap();
+    assert!(
+        shown.text.chars().count() < 1_500,
+        "the chat shows it clipped"
+    );
+    assert!(
+        shown.text.contains("model not found"),
+        "the reason stays in view"
+    );
+    app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+    let effects = type_line(&mut app, "@codex again");
+    assert!(started(&effects).is_empty(), "classified on the whole text");
+}
+
+#[test]
+fn an_http_models_failure_never_makes_it_unavailable_whatever_its_wording() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    type_line(&mut app, "@llama go");
+    // A 503 that mentions the model: transient for an HTTP provider, which has a status.
+    app.update(agent(
+        "llama",
+        PEvent::Error("http://x 503: model backend not available".into()),
+    ));
+    app.update(agent("llama", PEvent::Done(Outcome::Failed)));
+    let effects = type_line(&mut app, "@llama again");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::StartChat { id, .. } if id == "llama")),
+        "{effects:?}"
+    );
+}

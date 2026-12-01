@@ -80,17 +80,103 @@ pub fn day_of(ms: u64) -> String {
 pub fn redact(value: &mut serde_json::Value, secrets: &[(String, String)]) {
     match value {
         serde_json::Value::String(text) => {
-            for (secret, reference) in secrets {
-                // Keys shorter than 8 are refused when resolved, so any non-empty one counts.
-                if !secret.is_empty() && text.contains(secret.as_str()) {
-                    *text = text.replace(secret.as_str(), &format!("[redacted:{reference}]"));
-                }
-            }
+            let clean = redact_str(text, secrets);
+            *text = clean;
         }
         serde_json::Value::Array(items) => items.iter_mut().for_each(|v| redact(v, secrets)),
         serde_json::Value::Object(map) => map.values_mut().for_each(|v| redact(v, secrets)),
         _ => {}
     }
+}
+
+/// How a key may be written in text that reached us: as is, JSON-escaped, and with `/`
+/// escaped as `\/` (a provider may nest an upstream JSON error inside its message).
+pub fn spellings(key: &str) -> Vec<String> {
+    let mut all = vec![key.to_string()];
+    if let Some(inner) = serde_json::to_string(key)
+        .ok()
+        .and_then(|json| json.get(1..json.len() - 1).map(str::to_string))
+    {
+        all.push(inner);
+    }
+    for i in 0..all.len() {
+        all.push(all[i].replace('/', "\\/"));
+    }
+    all.retain(|s| !s.is_empty());
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// Every whole match of every known key, in any of its `spellings`: (start, end, reference).
+fn match_spans<'a>(text: &str, secrets: &'a [(String, String)]) -> Vec<(usize, usize, &'a str)> {
+    // Keys shorter than 8 are refused when resolved, so any non-empty one counts.
+    let mut spans = vec![];
+    for (key, reference) in secrets.iter().filter(|(key, _)| !key.is_empty()) {
+        for spelling in spellings(key) {
+            // Every start, overlapping ones too (`match_indices` skips them).
+            let mut from = 0;
+            while let Some(found) = text
+                .get(from..)
+                .and_then(|rest| rest.find(spelling.as_str()))
+            {
+                let at = from + found;
+                spans.push((at, at + spelling.len(), reference.as_str()));
+                from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    }
+    spans
+}
+
+/// Overlapping matches merged into one span each, with the references they cover.
+fn merge(mut spans: Vec<(usize, usize, &str)>) -> Vec<(usize, usize, Vec<&str>)> {
+    // By start, longest first: a match inside another is absorbed by it.
+    spans.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    let mut merged: Vec<(usize, usize, Vec<&str>)> = vec![];
+    for (start, end, reference) in spans {
+        match merged.last_mut() {
+            Some(last) if end <= last.1 => {}
+            Some(last) if start <= last.1 => {
+                last.1 = end;
+                if !last.2.contains(&reference) {
+                    last.2.push(reference);
+                }
+            }
+            _ => merged.push((start, end, vec![reference])),
+        }
+    }
+    merged
+}
+
+/// `text` with every known key, in any of its `spellings`, replaced by
+/// `[redacted:<reference>]`. Matches are found in the original text and overlapping ones are
+/// merged first, so no order of replacement can leave a piece of a key behind.
+pub fn redact_str(text: &str, secrets: &[(String, String)]) -> String {
+    let spans = match_spans(text, secrets);
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    let merged = merge(spans);
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end, references) in merged {
+        out.push_str(&text[at..start]);
+        let label = references.join(",");
+        // A reference that itself holds a known key (a keyring account named after it) is not
+        // shown either.
+        if secrets
+            .iter()
+            .any(|(key, _)| !key.is_empty() && label.contains(key.as_str()))
+        {
+            out.push_str("[redacted]");
+        } else {
+            out.push_str(&format!("[redacted:{label}]"));
+        }
+        at = end;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// Hides known keys in streamed text before it is shown or stored. Only the longest tail
@@ -105,25 +191,33 @@ impl StreamRedactor {
     /// Text safe to show now, given the known `(key, reference)` pairs.
     pub fn push(&mut self, text: &str, secrets: &[(String, String)]) -> String {
         self.pending.push_str(text);
-        for (key, reference) in secrets {
-            if !key.is_empty() && self.pending.contains(key.as_str()) {
-                self.pending = self
-                    .pending
-                    .replace(key.as_str(), &format!("[redacted:{reference}]"));
-            }
-        }
+        // What to hold is decided on the raw text, before any replacement: a key that is the
+        // start of a longer one is held whole until the longer one is ruled out.
         let hold = secrets
             .iter()
+            .filter(|(key, _)| !key.is_empty())
             .map(|(key, _)| held_prefix(&self.pending, key))
             .max()
             .unwrap_or(0);
-        let cut = self.pending.len() - hold;
-        self.pending.drain(..cut).collect()
+        let mut cut = self.pending.len() - hold;
+        // Never inside a whole key: a key that ends like it (or another key) starts would be
+        // split, its head released unmatched and its tail released later.
+        // Merged spans don't overlap, so one look at the span around the cut is enough.
+        if let Some(&(start, ..)) = merge(match_spans(&self.pending, secrets))
+            .iter()
+            .find(|&&(s, e, _)| s < cut && cut < e)
+        {
+            cut = start;
+        }
+        let ready: String = self.pending.drain(..cut).collect();
+        redact_str(&ready, secrets)
     }
 
-    /// Whatever is held back, at the end of a turn (finished or not).
-    pub fn flush(&mut self) -> String {
-        std::mem::take(&mut self.pending)
+    /// Whatever is held back, at the end of a turn (finished or not), with every whole key in
+    /// it redacted; a piece of a key stays a piece, and the loop drops it unless the turn
+    /// completed.
+    pub fn flush(&mut self, secrets: &[(String, String)]) -> String {
+        redact_str(&std::mem::take(&mut self.pending), secrets)
     }
 }
 
@@ -137,6 +231,47 @@ fn held_prefix(text: &str, key: &str) -> usize {
                 && text.ends_with(&key[..n])
         })
         .unwrap_or(0)
+}
+
+/// The longest line of an error or report the chat shows; the rest of the line is cut.
+pub const SHOWN_LINE_MAX: usize = 1000;
+/// The most lines of one error the chat shows.
+pub const SHOWN_LINES_MAX: usize = 40;
+
+/// `text` as the chat shows it: at most `SHOWN_LINES_MAX` lines of at most `SHOWN_LINE_MAX`
+/// characters, cuts marked with `…`. Only for text already redacted: cutting first could
+/// leave the start of a key that no longer matches it.
+pub fn clip_text(text: &str) -> String {
+    clip(text, SHOWN_LINE_MAX, SHOWN_LINES_MAX)
+}
+
+fn clip(text: &str, width: usize, height: usize) -> String {
+    let cut = |line: &str| {
+        let count = line.chars().count();
+        if count <= width {
+            return line.to_string();
+        }
+        // The start and the end: a CLI's last words are often the reason.
+        let tail = width * 3 / 10;
+        let head: String = line.chars().take(width - tail).collect();
+        let end: String = line.chars().skip(count - tail).collect();
+        format!("{head}…{end}")
+    };
+    let all: Vec<&str> = text.split('\n').collect();
+    // The first lines and the last ones: a CLI often ends with the cause.
+    let (first, last) = if all.len() > height {
+        let tail = height / 4;
+        (&all[..height - tail], &all[all.len() - tail..])
+    } else {
+        (&all[..], &all[all.len()..])
+    };
+    let skipped = all.len() - first.len() - last.len();
+    let mut lines: Vec<String> = first.iter().map(|l| cut(l)).collect();
+    if skipped > 0 {
+        lines.push(format!("… {skipped} more lines"));
+    }
+    lines.extend(last.iter().map(|l| cut(l)));
+    lines.join("\n")
 }
 
 /// The `settle` that closes a crashed writer turn after `/quiet`.
@@ -175,11 +310,33 @@ mod tests {
             shown.push_str(&r.push(chunk, &secrets));
             assert!(!shown.contains("SEC"), "a piece leaked: {shown}");
         }
-        shown.push_str(&r.flush());
+        shown.push_str(&r.flush(&secrets));
         assert_eq!(shown, "key is [redacted:env:K] ok");
         let mut r = StreamRedactor::default();
         assert_eq!(r.push("ends with SECR", &secrets), "ends with ");
-        assert_eq!(r.flush(), "SECR", "a cut-off turn still keeps its text");
+        assert_eq!(
+            r.flush(&secrets),
+            "SECR",
+            "a cut-off turn still keeps its text"
+        );
+        // A key that starts a longer one, split right after it: held, then the longer matches.
+        let both = vec![
+            ("sk-abc".to_string(), "env:S".to_string()),
+            ("sk-abc-longer-01".to_string(), "env:L".to_string()),
+        ];
+        let mut r = StreamRedactor::default();
+        let mut shown = r.push("echo sk-abc", &both);
+        shown.push_str(&r.push("-longer-01 done", &both));
+        shown.push_str(&r.flush(&both));
+        assert_eq!(shown, "echo [redacted:env:L] done");
+        // A key that ends with its own first character, pushed at the end of a chunk.
+        let same = vec![("abc-XYZ-a".to_string(), "env:A".to_string())];
+        for split in [vec!["x abc-XYZ-a", " done"], vec!["x abc-XYZ-a"]] {
+            let mut r = StreamRedactor::default();
+            let mut shown: String = split.iter().map(|c| r.push(c, &same)).collect();
+            shown.push_str(&r.flush(&same));
+            assert!(!shown.contains("XYZ"), "{shown}");
+        }
     }
 
     #[test]
@@ -194,6 +351,61 @@ mod tests {
         assert_eq!(payload["text"], "error: invalid key [redacted:env:K]");
         assert_eq!(payload["nested"][0]["echo"], "[redacted:env:K]");
         assert_eq!(payload["short"], "abc");
+    }
+
+    #[test]
+    fn shown_text_is_clipped_after_redaction_never_through_a_key() {
+        assert_eq!(clip("abcdef\nxy", 3, 10), "abc…\nxy");
+        assert_eq!(clip("日本語です", 2, 10), "日本…", "characters, not bytes");
+        assert_eq!(clip("short", 10, 10), "short");
+        assert_eq!(
+            clip("0123456789abcdefghij", 10, 10),
+            "0123456…hij",
+            "keeps the end"
+        );
+        assert_eq!(
+            clip("a\nb\nc\nd", 10, 2),
+            "a\nb\n… 2 more lines",
+            "bounded in height"
+        );
+        let flood = "x\n".repeat(1_000_000);
+        assert!(clip_text(&flood).lines().count() <= SHOWN_LINES_MAX + 1);
+        let key = (
+            "sk-other-provider-0123456789".to_string(),
+            "env:B".to_string(),
+        );
+        let mut text = serde_json::Value::String(format!("{} {}", "x".repeat(990), key.0));
+        redact(&mut text, std::slice::from_ref(&key));
+        let shown = clip_text(text.as_str().unwrap());
+        assert!(!shown.contains("sk-other"), "no piece of the key: {shown}");
+    }
+
+    #[test]
+    fn overlapping_and_escaped_keys_leave_no_piece_behind() {
+        let short = ("sk-abc".to_string(), "env:S".to_string());
+        let long = ("abc-longer-0123".to_string(), "env:L".to_string());
+        // The short key's end overlaps the start of the long one.
+        let text = "echo sk-abc-longer-0123 done";
+        let shown = redact_str(text, &[long.clone(), short.clone()]);
+        assert_eq!(shown, "echo [redacted:env:S,env:L] done");
+        // A key with `/` echoed inside a nested JSON message as `\/`.
+        let slash = ("ab/cd-SECRET".to_string(), "env:K".to_string());
+        let nested = r#"upstream: {"error":"bad key ab\/cd-SECRET"}"#;
+        assert!(!redact_str(nested, &[slash]).contains("SECRET"));
+        // Two echoes of one key that overlap each other.
+        let k = ("aXaXa".to_string(), "env:K".to_string());
+        assert_eq!(
+            redact_str("x aXaXaXa y", std::slice::from_ref(&k)),
+            "x [redacted:env:K] y"
+        );
+        let self_named = (
+            "sk-name-0001".to_string(),
+            "keyring:sk-name-0001".to_string(),
+        );
+        assert_eq!(
+            redact_str("key sk-name-0001", &[self_named]),
+            "key [redacted]"
+        );
     }
 
     #[test]

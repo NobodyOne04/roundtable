@@ -422,17 +422,20 @@ where
         return Attempt::Done(Outcome::Failed);
     }
     if !status.is_success() {
-        let text = bounded_body(response, MAX_ERROR_BODY).await;
-        let code = error_code(&text);
-        let mut message = provider_message(&text).unwrap_or(text);
-        // Redact before truncating: cutting first could leave a piece of a key that no
-        // longer matches it, and would leak.
-        if let Some(key) = key {
-            message = message.replace(key, "[redacted]");
+        let body = bounded_body(response, MAX_ERROR_BODY).await;
+        // Classified on what was read, even a cut-off body: a context-limit message comes first.
+        let code = error_code(&body.text);
+        let mut classified = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
+        // An echoed key is not a reason: a key spelling `context_length` must not trigger a
+        // retry. A marker, so the text either side can't join into such a phrase either.
+        if let Some(key) = key.filter(|k| !k.is_empty()) {
+            classified = classified.replace(key, "[key]");
         }
-        // Classified whole, before the cut for display: the phrase may lie past it.
-        let too_long = status.as_u16() == 400 && context_limit(&code, &message.to_lowercase());
-        let message: String = message.chars().take(300).collect();
+        let too_long = status.as_u16() == 400 && context_limit(&code, &classified.to_lowercase());
+        // Its own key is masked here; every other known key, and the cut for showing, come
+        // in the loop (`Runtime::redact_output`): cutting before that redaction could leave
+        // the start of another provider's key that no longer matches it.
+        let message = error_text(&body);
         let why = format!("{} {status}: {message}", chat.base_url);
         if status.is_server_error() {
             return Attempt::ServerError(why);
@@ -577,17 +580,72 @@ where
 }
 
 /// A body, read up to `cap` bytes: a huge page must not fill memory.
-async fn bounded_body(response: reqwest::Response, cap: usize) -> String {
+/// A response body read up to a cap. `whole` is false when it was longer or the read broke
+/// off: such a body may be classified, never shown, since its end could be the start of a key
+/// no redaction can match.
+struct Body {
+    text: String,
+    whole: bool,
+}
+
+async fn bounded_body(response: reqwest::Response, cap: usize) -> Body {
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
-    while let Some(Ok(chunk)) = stream.next().await {
-        let room = cap - body.len();
-        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
-        if body.len() >= cap {
-            break;
+    let whole = loop {
+        match stream.next().await {
+            None => break true,
+            Some(Err(_)) => break false,
+            Some(Ok(chunk)) => {
+                let room = cap - body.len();
+                body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                // At the cap: stop reading (a stalled stream would hold the turn), and treat it
+                // as cut off.
+                if chunk.len() >= room {
+                    break false;
+                }
+            }
         }
+    };
+    Body {
+        text: String::from_utf8_lossy(&body).into_owned(),
+        whole,
     }
-    String::from_utf8_lossy(&body).into_owned()
+}
+
+/// A provider's error body as shown: the provider's message, or a note when the body can't be
+/// shown whole. No key is masked here: every key reached the loop (`KeyResolved`) before the
+/// request, and the loop redacts them all, longest first, before anything is shown.
+fn error_text(body: &Body) -> String {
+    if !body.whole {
+        return "(the error body was too long or cut off; not shown)".into();
+    }
+    let message = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
+    // A backslash means escapes (or JSON nested in the message): a key could be spelled in a
+    // way no redaction matches, so the details are not shown. Otherwise a key can only appear
+    // as itself, which the loop always redacts.
+    if message.contains('\\') {
+        return "(the error's details hold escaped text; not shown)".into();
+    }
+    message
+}
+
+/// A key for a one-off request (`/model test`, `/model add`), resolved off the loop (the
+/// keychain may block) and sent to the loop as `KeyResolved` before any request, like a chat
+/// turn's: an echo of it in any later reply is then redacted.
+async fn resolve_published(reference: String, tx: &mpsc::Sender<Event>) -> Result<String, String> {
+    let (send, recv) = tokio::sync::oneshot::channel();
+    let lookup = reference.clone();
+    std::thread::spawn(move || {
+        let _ = send.send(resolve_key(&lookup));
+    });
+    let key = recv.await.map_err(|_| "key lookup failed".to_string())??;
+    let _ = tx
+        .send(Event::KeyResolved {
+            reference,
+            value: Secret(key.clone()),
+        })
+        .await;
+    Ok(key)
 }
 
 /// `/model test`: one minimal, non-streaming request. `Ok` is the round-trip time.
@@ -595,17 +653,11 @@ pub async fn ping(
     base_url: &str,
     model: &str,
     key_ref: Option<String>,
+    tx: &mpsc::Sender<Event>,
 ) -> Result<Duration, String> {
     let key = match key_ref {
         None => None,
-        Some(reference) => {
-            // Off the loop, like a turn: the keychain may block.
-            let (send, recv) = tokio::sync::oneshot::channel();
-            std::thread::spawn(move || {
-                let _ = send.send(resolve_key(&reference));
-            });
-            Some(recv.await.map_err(|_| "key lookup failed".to_string())??)
-        }
+        Some(reference) => Some(resolve_published(reference, tx).await?),
     };
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_S))
@@ -629,15 +681,9 @@ pub async fn ping(
     if status.is_success() {
         return Ok(started.elapsed());
     }
-    let text = bounded_body(response, MAX_ERROR_BODY).await;
-    let mut message = provider_message(&text).unwrap_or(text);
-    if let Some(key) = &key {
-        message = message.replace(key.as_str(), "[redacted]");
-    }
-    Err(format!(
-        "{status}: {}",
-        message.chars().take(300).collect::<String>()
-    ))
+    let message = error_text(&bounded_body(response, MAX_ERROR_BODY).await);
+    // Whole: the loop redacts every known key, then cuts it for showing.
+    Err(format!("{status}: {message}"))
 }
 
 /// `/model add` (ADR 0022): the endpoint's `GET /models`, as (name, context window when
@@ -645,17 +691,11 @@ pub async fn ping(
 pub async fn list_models(
     base_url: &str,
     key_ref: Option<String>,
+    tx: &mpsc::Sender<Event>,
 ) -> Result<Vec<(String, Option<u64>)>, String> {
     let key = match key_ref {
         None => None,
-        Some(reference) => {
-            // Off the loop, like a turn: the keychain may block.
-            let (send, recv) = tokio::sync::oneshot::channel();
-            std::thread::spawn(move || {
-                let _ = send.send(resolve_key(&reference));
-            });
-            Some(recv.await.map_err(|_| "key lookup failed".to_string())??)
-        }
+        Some(reference) => Some(resolve_published(reference, tx).await?),
     };
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_S))
@@ -669,24 +709,25 @@ pub async fn list_models(
     }
     let response = request.send().await.map_err(|e| without_url(&e))?;
     let status = response.status();
-    let mut text = bounded_body(response, MAX_MODEL_LIST).await;
-    if text.len() >= MAX_MODEL_LIST {
+    // An error reads no more than any error body; only a list may be large.
+    let cap = if status.is_success() {
+        MAX_MODEL_LIST
+    } else {
+        MAX_ERROR_BODY
+    };
+    let body = bounded_body(response, cap).await;
+    if !status.is_success() {
+        // The loop then redacts every other known key and cuts it for showing.
+        return Err(format!("{status}: {}", error_text(&body)));
+    }
+    if !body.whole {
         return Err(format!(
-            "the model list is over {} MiB",
+            "the model list is over {} MiB or was cut off",
             MAX_MODEL_LIST / 1024 / 1024
         ));
     }
-    if let Some(key) = &key {
-        text = text.replace(key.as_str(), "[redacted]");
-    }
-    if !status.is_success() {
-        let message = provider_message(&text).unwrap_or(text);
-        return Err(format!(
-            "{status}: {}",
-            message.chars().take(300).collect::<String>()
-        ));
-    }
-    parse_models(&text)
+    // A name holding a known key is dropped by the loop, which knows this key by now.
+    parse_models(&body.text)
 }
 
 /// The `data` list of a `/models` answer. OpenRouter calls the window `context_length`.

@@ -527,9 +527,22 @@ impl App {
                 self.limits.insert(id.to_string(), limits);
                 vec![Effect::SaveLimits(self.limits.clone())]
             }
-            PEvent::Error(text) => {
+            PEvent::Error(whole) => {
+                // Whole for `is_model_failure` (ADR 0028), clipped for the chat and the record,
+                // with the words that say why a model was rejected kept in view.
+                let mut text = crate::domain::transcript::clip_text(&whole);
+                let cli = self
+                    .registry
+                    .get(id)
+                    .is_some_and(|p| matches!(p.adapter, crate::registry::Adapter::Cli(_)));
+                if cli
+                    && let Some(reason) = model_failure_reason(&whole, 300)
+                    && !text.contains(&reason)
+                {
+                    text = format!("{text}\n… {reason}");
+                }
                 if let Some(seat) = self.seat_mut(id) {
-                    seat.last_error = Some(text.clone());
+                    seat.last_error = Some(whole);
                 }
                 self.push(id, text.clone(), LineKind::Error);
                 // Kept in the transcript too: a failed reply should say why.
@@ -566,6 +579,11 @@ impl App {
                     format!("{} → {} (handoff summary)", h.summarizer, h.target),
                 )
             });
+        // ADR 0028 is about a CLI's model; an HTTP provider's failure is told by its status.
+        let cli = self
+            .registry
+            .get(id)
+            .is_some_and(|p| matches!(p.adapter, crate::registry::Adapter::Cli(_)));
         let Some(seat) = self.seat_mut(id) else {
             return vec![];
         };
@@ -573,8 +591,9 @@ impl App {
         // Only a model error makes the instance unavailable; a transient failure does not (ADR 0028).
         if outcome == Outcome::Failed {
             let error = seat.last_error.take();
-            if let Some(why) = error.filter(|e| is_model_failure(e)) {
-                seat.model_failed = Some(why);
+            if let Some(why) = error.filter(|e| cli && is_model_failure(e)) {
+                // Told from the whole text; kept short, as `/status` and `/models` show it.
+                seat.model_failed = model_failure_reason(&why, 300);
             }
         }
         // Its replies are used up only if the prompt reached the CLI: it produced output, or

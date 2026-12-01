@@ -582,6 +582,17 @@ impl Runtime {
 
     /// See `Event::Agent` in the loop. Held-back text is released before `Done`, so a turn
     /// that ends early still shows and records what it said.
+    /// A resolved key joins the redaction list (`Event::KeyResolved`), longest first: a key
+    /// that starts another must not be replaced inside it, or the longer one would no longer
+    /// match and its rest would show.
+    fn add_secret(&mut self, value: String, reference: String) {
+        if !self.secrets.iter().any(|(v, _)| *v == value) {
+            self.secrets.push((value, reference));
+            self.secrets
+                .sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
+        }
+    }
+
     fn redact_output(
         &mut self,
         id: &str,
@@ -597,6 +608,7 @@ impl Runtime {
                 (!shown.is_empty()).then_some(PEvent::TextDelta(shown))
             }
             PEvent::Message(text) => Some(PEvent::Message(clean(text))),
+            // Whole: the app tells a model failure from its wording, then clips what it shows.
             PEvent::Error(text) => Some(PEvent::Error(clean(text))),
             // Whole after redaction: the expanded line shows it; the collapsed one shows the first line.
             PEvent::Tool(text) => Some(PEvent::Tool(clean(text))),
@@ -613,7 +625,7 @@ impl Runtime {
                 // Drained on every path: the redactor is reused by this participant's next turn.
                 // Only a complete reply shows its held tail; any other end drops it, since it
                 // may be the start of a key.
-                let flushed = redactor.flush();
+                let flushed = redactor.flush(secrets);
                 let rest = if outcome == Outcome::Complete {
                     flushed
                 } else {
@@ -913,9 +925,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                 }
             }
             Event::KeyResolved { reference, value } => {
-                if !rt.secrets.iter().any(|(v, _)| *v == value.0) {
-                    rt.secrets.push((value.0, reference));
-                }
+                rt.add_secret(value.0, reference);
                 continue;
             }
             // Every participant's output, any model or CLI, is cleaned of every known key
@@ -944,7 +954,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                     transcript::redact(&mut value, &rt.secrets);
                     value.as_str().unwrap_or_default().to_string()
                 };
-                let result = result.map(clean).map_err(clean);
+                let result = result.map(clean).map_err(|why| shown(why, &rt.secrets));
                 Event::Compacted {
                     id,
                     key,
@@ -953,6 +963,26 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                     usage,
                 }
             }
+            // Reports and model lists carry provider text too (`/model test`, `/model add`):
+            // redacted with every known key, then cut, like any error.
+            // Roundtable's own reports (`/usage all` tables): redacted, never cut.
+            Event::Report(text) => Event::Report(redact_text(text, &rt.secrets)),
+            // A test's answer is provider text: redacted, then cut like an error.
+            Event::Tested(text) => Event::Tested(shown(text, &rt.secrets)),
+            Event::ModelList { wizard, result } => Event::ModelList {
+                wizard,
+                result: result
+                    .map(|models| {
+                        // A name holding a known key is dropped, not offered altered: picking
+                        // it would save an id the provider never listed.
+                        let keys = key_spellings(&rt.secrets);
+                        models
+                            .into_iter()
+                            .filter(|(name, _)| !keys.iter().any(|k| name.contains(k.as_str())))
+                            .collect()
+                    })
+                    .map_err(|why| shown(why, &rt.secrets)),
+            },
             other => other,
         };
         if let Event::Agent(id, PEvent::Done(_)) = &event {
@@ -1223,7 +1253,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                 } => {
                     let tx = tx.clone();
                     tokio::spawn(async move {
-                        let result = openai::list_models(&base_url, key_ref).await;
+                        let result = openai::list_models(&base_url, key_ref, &tx).await;
                         let _ = tx.send(Event::ModelList { wizard, result }).await;
                     });
                 }
@@ -1429,12 +1459,12 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                                 base_url,
                                 model,
                                 key_ref,
-                            } => match openai::ping(&base_url, &model, key_ref).await {
+                            } => match openai::ping(&base_url, &model, key_ref, &tx).await {
                                 Ok(took) => format!("{id}: answered in {} ms", took.as_millis()),
                                 Err(why) => format!("{id}: {why}"),
                             },
                         };
-                        let _ = tx.send(Event::Report(text)).await;
+                        let _ = tx.send(Event::Tested(text)).await;
                     });
                 }
                 Effect::ConfirmQuiet(marker) => {
@@ -1773,19 +1803,22 @@ fn init_logging(root: &Path) -> Result<()> {
 
 /// Hides every known key in `text`, raw and as it appears inside JSON: tool input and
 /// approval text are serialized before they get here, which escapes quotes and backslashes.
-fn redact_text(text: String, secrets: &[(String, String)]) -> String {
-    let mut value = serde_json::Value::String(text);
-    transcript::redact(&mut value, secrets);
-    let escaped: Vec<(String, String)> = secrets
+/// Every known key as it may be written (see `transcript::spellings`).
+fn key_spellings(secrets: &[(String, String)]) -> Vec<String> {
+    secrets
         .iter()
-        .filter_map(|(key, reference)| {
-            let json = serde_json::to_string(key).ok()?;
-            let inner = json.get(1..json.len() - 1)?.to_string();
-            (inner != *key).then_some((inner, reference.clone()))
-        })
-        .collect();
-    transcript::redact(&mut value, &escaped);
-    value.as_str().unwrap_or_default().to_string()
+        .filter(|(key, _)| !key.is_empty())
+        .flat_map(|(key, _)| crate::domain::transcript::spellings(key))
+        .collect()
+}
+
+/// Text as the chat may show it: every known key redacted first, then each line cut.
+fn shown(text: String, secrets: &[(String, String)]) -> String {
+    crate::domain::transcript::clip_text(&redact_text(text, secrets))
+}
+
+fn redact_text(text: String, secrets: &[(String, String)]) -> String {
+    crate::domain::transcript::redact_str(&text, secrets)
 }
 
 /// The terminal's key event as the app reads it (ADR 0037: the app names no terminal crate).

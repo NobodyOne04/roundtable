@@ -11,7 +11,7 @@ use crate::domain::cli;
 use crate::domain::grants::ApprovalRequest;
 use crate::domain::grants::rule_covers;
 use crate::domain::transcript::{self, NewEvent, Party};
-use crate::domain::turn::{Outcome, PEvent, is_model_failure};
+use crate::domain::turn::{Outcome, PEvent, is_model_failure, model_failure_reason};
 use crate::registry::{Adapter, Participant, Registry};
 
 /// Preflight result per participant id: the CLI version, or why it can't take turns.
@@ -70,8 +70,10 @@ pub enum Event {
     Registry(Result<(Registry, Checks), String>),
     /// Something the loop failed to do, shown in the chat.
     Notice(String),
-    /// An answer to a command the loop had to work out (`/usage`, `/model test`).
+    /// An answer to a command the loop had to work out (`/usage`).
     Report(String),
+    /// `/model test`'s answer: provider text, so the loop redacts and clips it.
+    Tested(String),
     /// `/handoff` (ADR 0020): the open thread as `/log` entries, or why there are none.
     HandoffEntries(Result<Vec<crate::log::Entry>, String>),
     /// `/model add`'s `GET /models` answered (ADR 0022); `wizard` names the wizard it was for.
@@ -1008,7 +1010,9 @@ impl App {
             Event::CheckpointSaved(key) => self.checkpoint_saved(key),
             Event::AskSaved(key) => self.ask_saved(key),
             Event::AskFailed(key) => self.ask_failed(key),
-            Event::Report(text) | Event::WorktreesDone { report: text, .. } => {
+            Event::Report(text)
+            | Event::Tested(text)
+            | Event::WorktreesDone { report: text, .. } => {
                 self.push("roundtable", text, LineKind::Info);
                 vec![]
             }
