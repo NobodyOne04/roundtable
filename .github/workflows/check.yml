@@ -50,6 +50,9 @@ jobs:
         run: cargo fmt --check
       - if: needs.changes.outputs.code == 'true'
         run: cargo clippy --all-targets --locked -- -D warnings
+      # ADR 0037: inner layers never name outer ones; domain and application do no I/O.
+      - if: needs.changes.outputs.code == 'true'
+        run: scripts/check-layers.sh
       - if: needs.changes.outputs.code == 'true'
         run: cargo nextest run --locked
       - if: needs.changes.outputs.code != 'true'

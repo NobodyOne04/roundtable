@@ -5,11 +5,11 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 ## Commands
 - `cargo build`, `cargo run` (needs a real terminal; Ctrl-C twice quits; `--outside-repo` lets Codex run outside git)
 - `cargo nextest run` in CI; `cargo test` locally works the same
-- `cargo clippy --all-targets --locked -- -D warnings`, `cargo fmt --check` (CI job `check` runs all three)
+- `cargo clippy --all-targets --locked -- -D warnings`, `cargo fmt --check`, `scripts/check-layers.sh` (ADR 0037 layer rule; CI job `check` runs all four)
 - Snapshot tests use insta: after an intended UI change, `INSTA_UPDATE=always cargo test`, then review the `.snap` diff.
 
 ## Layout
-- Layers (ADR 0037): `src/domain/` (pure, no I/O), `src/application/` (App, Event, Effect), `src/adapters/` (CLIs, HTTP, MCP), `src/infra/` (files, locks, git, processes). Inner layers never name outer ones; old paths (`crate::app`, ...) are re-exported from `lib.rs` during the migration.
+- Layers (ADR 0037): `src/domain/` (pure, no I/O), `src/application/` (App, Event, Effect), `src/adapters/` (CLIs, HTTP, MCP), `src/infra/` (files, locks, git, processes). Inner layers never name outer ones and `domain`/`application` do no I/O, checked by `scripts/check-layers.sh`; types shared across layers live in `domain`. Old paths (`crate::app`, ...) stay re-exported from `lib.rs`.
 - `src/adapters/ui.rs`: drawing: panes, chat lines, Markdown, status line (ADR 0009), and the local UTC offset for shown times; screen snapshots in `src/adapters/ui/snapshots/`.
 - `src/main.rs`: entry point only: arguments, terminal setup/teardown (raw mode, bracketed paste, panic hook), then `runner::prepare` and `runner::run`.
 - `src/infra/runner.rs`: the event loop, its source tasks (terminal input, tick, the `ask` socket, the registry watcher), `Runtime` and the effect runner (ADR 0002).
@@ -27,7 +27,7 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 - `src/infra/transcript.rs`: transcript files, single-instance lock, atomic writes (ADR 0010).
 - `src/application/app.rs`: `App` state, `Event`, `Effect` and `App::update`, the only place state changes (ADR 0002).
 - `src/application/app/*.rs`: the rest of `impl App`, one file per feature (`keys`, `views`, `slash`, `models`, `turns`, `asks`, `approvals`, `compaction`, `handoff`); methods used across files are `pub(super)`. A new feature method goes in its feature's file.
-- `.github/workflows/check.yml`: CI (fmt, clippy, nextest), required check `check` on `main`.
+- `.github/workflows/check.yml`: CI (fmt, clippy, layer check, nextest), required check `check` on `main`.
 - `rust-toolchain.toml`: pinned toolchain.
 - `docs/adr/`: architecture decisions (`NNNN-title.adr`), index and statuses in `docs/adr/README.md`.
 - `README.md`: user-facing overview, config preview, roadmap.
