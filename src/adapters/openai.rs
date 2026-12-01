@@ -425,7 +425,11 @@ where
         let body = bounded_body(response, MAX_ERROR_BODY).await;
         // Classified on what was read, even a cut-off body: a context-limit message comes first.
         let code = error_code(&body.text);
-        let classified = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
+        let mut classified = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
+        // An echoed key is not a reason: a key spelling `context_length` must not trigger a retry.
+        if let Some(key) = key.filter(|k| !k.is_empty()) {
+            classified = classified.replace(key, "");
+        }
         let too_long = status.as_u16() == 400 && context_limit(&code, &classified.to_lowercase());
         // Its own key is masked here; every other known key, and the cut for showing, come
         // in the loop (`Runtime::redact_output`): cutting before that redaction could leave
@@ -614,12 +618,45 @@ fn error_text(body: &Body) -> String {
     if !body.whole {
         return "(the error body was too long or cut off; not shown)".into();
     }
-    provider_message(&body.text).unwrap_or_else(|| {
-        // Re-spelled canonically when it is JSON: a key written with other escapes (`\/`)
-        // would match no redaction as sent.
-        serde_json::from_str::<Value>(&body.text)
-            .map_or_else(|_| body.text.clone(), |v| v.to_string())
-    })
+    let message = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
+    canonical_json(&message, 3)
+}
+
+/// `text` with any JSON in it (all of it, or its `{..}` part) decoded and written back in
+/// serde's canonical spelling, nested JSON strings too (`depth` levels): a key written with
+/// other escapes (`\/`, `\u0041`, nested quoting) then has the one spelling redaction knows.
+fn canonical_json(text: &str, depth: u8) -> String {
+    fn respell(value: Value, depth: u8) -> Value {
+        match value {
+            Value::String(s) if depth > 0 => Value::String(canonical_json(&s, depth - 1)),
+            Value::Array(items) => {
+                Value::Array(items.into_iter().map(|v| respell(v, depth)).collect())
+            }
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(k, v)| (k, respell(v, depth)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(text)
+        && (value.is_object() || value.is_array())
+    {
+        return respell(value, depth).to_string();
+    }
+    let (Some(start), Some(end)) = (text.find(['{', '[']), text.rfind(['}', ']'])) else {
+        return text.to_string();
+    };
+    match serde_json::from_str::<Value>(text.get(start..=end).unwrap_or_default()) {
+        Ok(value) if start < end => format!(
+            "{}{}{}",
+            &text[..start],
+            respell(value, depth),
+            &text[end + 1..]
+        ),
+        _ => text.to_string(),
+    }
 }
 
 /// A key for a one-off request (`/model test`, `/model add`), resolved off the loop (the

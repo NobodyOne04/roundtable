@@ -616,3 +616,23 @@ fn a_json_error_without_a_message_is_shown_canonically_spelled() {
     assert!(shown.contains("ab/cd"), "{shown}");
     assert!(!shown.contains("\\/"), "{shown}");
 }
+
+#[test]
+fn nested_json_errors_are_respelled_so_any_escaping_of_a_key_is_redacted() {
+    let key = "ab/cd-SECRET";
+    let inner = serde_json::json!({ "error": format!("bad key {key}") }).to_string();
+    // The upstream error, nested as a string, with `/` and a letter escaped differently.
+    let escaped = inner.replace('/', "\\/").replace('S', "\\u0053");
+    let outer = serde_json::json!({ "error": { "message": format!("upstream: {escaped}") } });
+    let body = Body {
+        text: outer.to_string(),
+        whole: true,
+    };
+    let shown =
+        crate::domain::transcript::redact_str(&error_text(&body), &[(key.into(), "env:K".into())]);
+    assert!(
+        !shown.contains("SECRET") && !shown.contains("ECRET"),
+        "{shown}"
+    );
+    assert!(shown.contains("[redacted:env:K]"), "{shown}");
+}

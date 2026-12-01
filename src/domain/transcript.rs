@@ -209,6 +209,17 @@ pub fn clip_text(text: &str) -> String {
 }
 
 fn clip(text: &str, width: usize, height: usize) -> String {
+    let cut = |line: &str| {
+        let count = line.chars().count();
+        if count <= width {
+            return line.to_string();
+        }
+        // The start and the end: a CLI's last words are often the reason.
+        let tail = width * 3 / 10;
+        let head: String = line.chars().take(width - tail).collect();
+        let end: String = line.chars().skip(count - tail).collect();
+        format!("{head}…{end}")
+    };
     let all: Vec<&str> = text.split('\n').collect();
     // The first lines and the last ones: a CLI often ends with the cause.
     let (first, last) = if all.len() > height {
@@ -218,24 +229,11 @@ fn clip(text: &str, width: usize, height: usize) -> String {
         (&all[..], &all[all.len()..])
     };
     let skipped = all.len() - first.len() - last.len();
-    let mut lines: Vec<String> = first
-        .iter()
-        .map(|line| {
-            let count = line.chars().count();
-            if count <= width {
-                return line.to_string();
-            }
-            // The start and the end: a CLI's last words are often the reason.
-            let tail = width * 3 / 10;
-            let head: String = line.chars().take(width - tail).collect();
-            let end: String = line.chars().skip(count - tail).collect();
-            format!("{head}…{end}")
-        })
-        .collect();
+    let mut lines: Vec<String> = first.iter().map(|l| cut(l)).collect();
     if skipped > 0 {
         lines.push(format!("… {skipped} more lines"));
     }
-    lines.extend(last.iter().map(|l| (*l).to_string()));
+    lines.extend(last.iter().map(|l| cut(l)));
     lines.join("\n")
 }
 
