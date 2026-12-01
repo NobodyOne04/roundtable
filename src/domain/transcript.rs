@@ -185,6 +185,9 @@ pub fn redact_str(text: &str, secrets: &[(String, String)]) -> String {
 #[derive(Debug, Default)]
 pub struct StreamRedactor {
     pending: String,
+    /// The provider cut the reply for length (`PEvent::LengthCut`): a held piece of a key at
+    /// its end is not released.
+    cut: bool,
 }
 
 impl StreamRedactor {
@@ -216,13 +219,20 @@ impl StreamRedactor {
     /// Whatever is held back, at the end of a turn (finished or not), with every whole key in
     /// it redacted; a piece of a key stays a piece, and the loop drops it unless the turn
     /// completed.
+    /// The provider cut the reply for length.
+    pub fn length_cut(&mut self) {
+        self.cut = true;
+    }
+
     pub fn flush(&mut self, secrets: &[(String, String)]) -> String {
         let held = std::mem::take(&mut self.pending);
-        // A reply cut by the provider (its length limit) can end in the start of a key. A held
-        // piece that long is not ordinary text ending like a key by chance: not released.
-        let start_of_a_key = secrets
-            .iter()
-            .any(|(key, _)| held.len() >= HELD_KEY_PIECE && key.starts_with(held.as_str()));
+        let cut = std::mem::take(&mut self.cut);
+        // A reply the provider cut (its length limit) can end in the start of a key: a held
+        // piece that long is not released. A reply that ended normally keeps its words.
+        let start_of_a_key = cut
+            && secrets
+                .iter()
+                .any(|(key, _)| held.len() >= HELD_KEY_PIECE && key.starts_with(held.as_str()));
         if start_of_a_key {
             return "[redacted]".into();
         }
@@ -366,7 +376,13 @@ mod tests {
         let long = vec![("sk-live-0123456789".to_string(), "env:K".to_string())];
         let mut r = StreamRedactor::default();
         assert_eq!(r.push("the end sk-live-01", &long), "the end ");
+        r.length_cut();
         assert_eq!(r.flush(&long), "[redacted]");
+        // The same ending in a reply that stopped normally: ordinary words, kept.
+        let word = vec![("password-0123456789".to_string(), "env:P".to_string())];
+        let mut r = StreamRedactor::default();
+        assert_eq!(r.push("type your password", &word), "type your ");
+        assert_eq!(r.flush(&word), "password");
         // A key that starts a longer one, split right after it: held, then the longer matches.
         let both = vec![
             ("sk-abc".to_string(), "env:S".to_string()),

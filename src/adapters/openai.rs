@@ -199,7 +199,12 @@ pub async fn run(id: String, chat: Chat, tx: mpsc::Sender<Event>, cancel: Cancel
             attempt = request(&client, &chat, key.as_deref(), messages, &emit, &mut reason) => attempt,
         };
         match attempt {
-            Attempt::Done(outcome) => break outcome,
+            Attempt::Done(outcome) => {
+                if reason.as_deref() == Some("length") {
+                    emit(PEvent::LengthCut).await;
+                }
+                break outcome;
+            }
             Attempt::TooLong(_) if !trimmed && turns > 0 => {
                 // Drop the oldest quarter (at least one) of the turns actually sent.
                 let sent_from = history.len() - turns;
@@ -587,7 +592,6 @@ where
     Attempt::Done(Outcome::Complete)
 }
 
-/// A body, read up to `cap` bytes: a huge page must not fill memory.
 /// A response body read up to a cap. `whole` is false when it was longer or the read broke
 /// off: such a body may be classified, never shown, since its end could be the start of a key
 /// no redaction can match.

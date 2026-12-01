@@ -625,6 +625,11 @@ impl Runtime {
                 request.rule = request.rule.filter(|rule| clean(rule.clone()) == *rule);
                 Some(PEvent::Approval(request))
             }
+            // Not shown: it tells the redactor to keep a held piece of a key at the end.
+            PEvent::LengthCut => {
+                redactor.length_cut();
+                None
+            }
             PEvent::Done(outcome) => {
                 // A failed reply's held-back tail may be the start of a key: dropped, not shown.
                 // Drained on every path: the redactor is reused by this participant's next turn.
