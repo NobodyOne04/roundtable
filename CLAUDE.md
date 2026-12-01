@@ -31,6 +31,7 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 - `AGENTS.md`: Codex context (its role here, state, pending tasks); keep "Pending for Codex" current.
 
 ## Conventions
+- No `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!` in product code (ADR 0038, denied by `[lints.clippy]`). Return `Result`, add context, handle the `None` case. Tests may.
 - A new slash command goes in `commands::COMMANDS` and in `App::command`; `/help` and completion read the table.
 - Keys (ADR 0015): the mode is the focus: `Focus::Input` is Insert, `Chat`/`Threads` are Normal (`App::normal_key`). A new Normal key goes there and in the input box hint in `ui.rs`; keys for both modes go before the mode split in `App::key`.
 - Colours (ADR 0009, 0026): the 16 ANSI colours only, never RGB; archminimal comes from the terminal theme. Muted text is the dim attribute, not ANSI 8.

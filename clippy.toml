@@ -1,0 +1,4 @@
+# ADR 0038: tests may unwrap and panic; product code may not.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

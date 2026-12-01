@@ -726,9 +726,13 @@ pub async fn run_command(
             }
         });
     }
-    let stderr = child.stderr.take().expect("stderr is piped");
+    let (Some(stderr), Some(stdout)) = (child.stderr.take(), child.stdout.take()) else {
+        emit(PEvent::Error(format!("cannot read {} output", kind.cmd()))).await;
+        emit(PEvent::Done(Outcome::Failed)).await;
+        return;
+    };
     let stderr_task = tokio::spawn(stderr_tail(stderr));
-    let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
+    let mut lines = BufReader::new(stdout).lines();
 
     let mut session: Option<String> = None;
     // Only the CLI's own end-of-turn event (Claude's `result`, Codex's `turn.completed`) says

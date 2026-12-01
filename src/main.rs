@@ -141,11 +141,7 @@ async fn start() -> Result<()> {
     let (registry, checks, load_error) = match runtime.load_registry() {
         Ok((registry, checks)) => (registry, checks, None),
         // Not applied at all (ADR 0011): start empty and say why; fixing the file applies it.
-        Err(why) => (
-            Registry::parse("").expect("empty"),
-            Checks::new(),
-            Some(why),
-        ),
+        Err(why) => (Registry::empty(), Checks::new(), Some(why)),
     };
     let mut app = App::new(registry, checks.clone());
     // Removed models' identities, from every thread (ADR 0032); unreadable means none.

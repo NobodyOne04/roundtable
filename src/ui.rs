@@ -223,11 +223,12 @@ fn draw_chat(frame: &mut Frame, app: &App, area: Rect) -> usize {
     entry_start.push(lines.len());
     // `row_start[k]`: the row line `k` begins at; the last item is the total.
     let mut row_start = Vec::with_capacity(lines.len() + 1);
-    row_start.push(0usize);
+    let mut total = 0usize;
+    row_start.push(total);
     for (_, rows) in &lines {
-        row_start.push(row_start.last().unwrap() + rows);
+        total += rows;
+        row_start.push(total);
     }
-    let total = *row_start.last().unwrap();
     // Keep the newest lines in view unless scrolled back (PgUp).
     let bottom = total.saturating_sub(inner_height);
     let mut top = bottom.saturating_sub(app.scroll);

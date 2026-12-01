@@ -42,6 +42,7 @@ Implementation order: see the note under the table.
 | [0036](0036-instance-presentation.adr) | How instances are shown in the chat | Accepted |
 | [0035](0035-shared-space-and-point-to-point-messages.adr) | Shared conversation space and point-to-point messages (temporary; replaces the model-to-model part of 0007) | Accepted |
 | [0037](0037-code-layout.adr) | Code layout: domain, application, adapters, infra | Accepted |
+| [0038](0038-no-panics-in-product-code.adr) | Product code never panics: errors are handled and carry context | Proposed |
 
 Implementation order follows dependencies, not numbers: 0001, 0002, 0010, 0004, 0011,
 0005, 0007, 0008, 0009; 0012 lands with the writer fixes (0010 and 0011 replace earlier numbers that others depend on).

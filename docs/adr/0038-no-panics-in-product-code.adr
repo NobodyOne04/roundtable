@@ -1,0 +1,108 @@
+# 0038. Product code never panics: errors are handled and carry context
+
+- Status: Proposed
+- Date: 2026-12-01
+
+A panic in roundtable ends the whole app: every running turn is cut off, the terminal is
+left in raw mode until the process unwinds, and the user sees a Rust backtrace instead of
+a message they can act on. The usual calls that panic (`unwrap`, `expect`, `panic!`,
+`unreachable!`, `todo!`) hide the reason too: the message says "called `Option::unwrap()`
+on a `None` value", not which turn, participant or file it was.
+
+A review of the codebase on 2026-12-01 found about 28 such calls outside tests. Most were
+"this cannot be missing" lookups (a participant's seat, a pipe that was requested): true
+today, but one refactor away from a crash, and the cause would be unreadable from the
+panic alone.
+
+This ADR makes the rule explicit and enforces it with a linter.
+
+## Rules
+
+1. **No panicking calls in product code.** `unwrap()`, `expect()`, `panic!()`,
+   `unreachable!()`, `todo!()` and `unimplemented!()` are not used outside tests. The
+   linter denies them (see Technical details).
+2. **Fallible code returns `Result`.** Library functions return `Result`, with the error
+   type chosen as in the next rule, and propagate with `?`. Nothing is dropped with
+   `let _ =` when the error matters; the caller handles it or it is logged.
+3. **Error types.** Internal modules return `anyhow::Result` with `.context(...)` at each
+   boundary that adds what the caller cannot know (the participant id, the file path, the
+   operation). Where a caller must match on a case, a small `thiserror` enum is used.
+   Parsers and validators keep their `String` errors only where the message is shown to
+   the user unchanged (registry validation, see [0011](0011-hot-model-registry.adr)).
+4. **An invariant the compiler cannot see is still handled.** When code expects a value
+   that should exist (a seat for a participant, a pipe the process was started with), it
+   uses `let Some(x) = ... else { ... }` and does the least harmful thing: skip the item,
+   end the turn as `Failed` with a visible message, or return an empty result. It never
+   panics. The message names the id or operation involved.
+5. **Locks are recovered, not unwrapped.** A poisoned mutex is read with
+   `unwrap_or_else(PoisonError::into_inner)`: the data is still there, and the turn that
+   hit the earlier panic reports its own failure.
+6. **Errors reach the user with their context.** A failure that ends a turn or a command
+   is shown in the chat (the `Error` line kind, ADR 0009) or in the transcript
+   ([0010](0010-filesystem-event-log.adr)), never only on stderr. The text names what was
+   being done, e.g. `cannot read claude output`, `compaction: summary cut off`.
+7. **Tests may use `unwrap` and `expect`.** Clear failures are the point of a test.
+8. **Escape hatch.** A call that cannot be avoided (none is known today) may be allowed
+   with `#[allow(clippy::expect_used)]` on the smallest item, with a comment stating why
+   it cannot fail and what would make it fail. Each such allow is listed in the PR that adds
+   it, and the owner reviews it.
+
+## Technical details
+
+Lints are set in `Cargo.toml`, so `cargo clippy` (and the `check` CI job, which runs it
+with `-D warnings`) fails on any violation:
+
+```toml
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+```
+
+`clippy.toml` allows them inside tests only:
+
+```toml
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+```
+
+The lint was checked by adding a deliberate `unwrap()` to `src/lib.rs`: clippy rejected it.
+
+Not included yet: `clippy::indexing_slicing` (`v[i]` panics on a bad index). It is noisy in
+the rendering and parsing code, so it needs its own pass; it is a candidate for a follow-up
+ADR once the rest is in place.
+
+Code changed with this ADR (the first PR under it):
+- `App::seat_mut` callers: `expect("seat")` became `let Some(seat) = ... else { continue / return }`.
+- `Registry::parse("")` in two places became `Registry::empty()`, a plain constructor.
+- `App::default()` falls back to an empty registry if the built-in file were ever rejected
+  (the registry test `the_default_file_is_valid` guards the file itself).
+- Mutex locks in `openai.rs` go through a `locked` helper that recovers from poisoning.
+- The pipe `take()`s in `agent.rs` report a failed turn instead of panicking.
+- The row-start computation in `ui.rs` no longer unwraps a vector it just filled.
+
+## Consequences
+- A bug in a feature shows as a message in the chat or the transcript, with the participant
+  and operation named, instead of a crash that loses the running turns.
+- Reviewers can rely on the linter: a new `unwrap` in product code fails CI, so reviews
+  need not hunt for it.
+- Cost: some code is a little longer (`let ... else` blocks), and a few "impossible" cases
+  now end a turn with a message instead of being silently assumed away. Those messages will
+  show up in real use, which is the point.
+
+## Technologies and alternatives
+- Involved: Rust `Result`, `anyhow` (already a dependency), `thiserror` (already a
+  dependency), clippy lints in `[lints.clippy]`, `clippy.toml`.
+- Alternatives:
+  - **Review by eye only.** Cheap, but the rule then depends on every reviewer, and this
+    review found 28 instances already.
+  - **`#![deny(...)]` attributes in `lib.rs` and `main.rs`.** Equivalent, but spread over
+    crate roots and easy to miss in a new file. The `Cargo.toml` table is one place, and
+    `clippy.toml` handles the test exception.
+  - **`panic = "abort"` plus a panic hook that saves the transcript.** Limits the damage
+    but does not give the user a reason. A hook may still be added later as a second line
+    of defence.
