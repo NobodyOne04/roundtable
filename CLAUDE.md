@@ -9,21 +9,22 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 - Snapshot tests use insta: after an intended UI change, `INSTA_UPDATE=always cargo test`, then review the `.snap` diff.
 
 ## Layout
+- Layers (ADR 0037): `src/domain/` (pure, no I/O), `src/application/` (App, Event, Effect), `src/adapters/` (CLIs, HTTP, MCP), `src/infra/` (files, locks, git, processes). Inner layers never name outer ones; old paths (`crate::app`, ...) are re-exported from `lib.rs` during the migration.
 - `src/ui.rs`: drawing: panes, chat lines, Markdown, status line (ADR 0009). The binary only; logic stays in the library.
 - `src/main.rs`: entry point, terminal setup/teardown, the event loop and its source tasks (terminal input, tick, the `ask` socket); screen snapshots in `src/snapshots/`.
 - `src/lib.rs`: the library (all logic); `main.rs` only runs the terminal.
-- `src/agent.rs`: Claude Code and Codex adapters (command + JSON parser) and the process runner: process group, cancel, reap (ADR 0004).
+- `src/adapters/agent.rs`: Claude Code and Codex adapters (command + JSON parser) and the process runner: process group, cancel, reap (ADR 0004).
 - `tests/fixtures/`: recorded CLI output per version (`claude-<ver>-turnN.jsonl`, `codex-<ver>-turnN.jsonl`), stripped of paths and account fields.
-- `src/registry.rs`: `models.toml` parsing and validation (all or nothing), default file, identities (FNV-1a), comment-keeping edits (ADR 0011).
-- `src/commands.rs`: the slash-command table (`/help` and completion come from it) (ADR 0008).
-- `src/mcp.rs`: `roundtable mcp`, the stdio MCP server giving Claude the `ask` tool, and its socket client (ADR 0007).
-- `src/limits.rs`: plan limits (ADR 0014): Claude's `rate_limit_event`, Codex's session file (`token_count` lines), the `/usage` block and status warnings; `App::limits`, saved to `<data>/limits.json`.
-- `src/log.rs`: `/log`'s Markdown render of a thread from its transcript (ADR 0024), as `entries` that `/handoff` (ADR 0020, `App::handoff*`) fits and checks one by one; the loop writes the temp file and hands the terminal to `editor` (`leave_screen`/`enter_screen`).
-- `src/openai.rs`: OpenAI-compatible chat: streaming SSE, history fitting, retries, key resolution (ADR 0005).
-- `src/worktree.rs`: the read-only agents' mirrors (ADR 0016): create, sync (the writer's index via `write-tree`/`read-tree --reset -u`, then changed and untracked files copied, listed in `<id>.copied`), list, remove; git runs with hooks and fsmonitor off, in its own process group.
-- `src/writer_lock.rs`: checkout resolution (git root, git dir) and the writer lock and crash marker (ADR 0012).
-- `src/transcript.rs`: transcript files, single-instance lock, atomic writes (ADR 0010).
-- `src/app.rs`: `App` state, `Event`, `Effect` and `App::update`, the only place state changes (ADR 0002).
+- `src/domain/registry.rs`: `models.toml` parsing and validation (all or nothing), default file, identities (FNV-1a), comment-keeping edits (ADR 0011).
+- `src/application/commands.rs`: the slash-command table (`/help` and completion come from it) (ADR 0008).
+- `src/adapters/mcp.rs`: `roundtable mcp`, the stdio MCP server giving Claude the `ask` tool, and its socket client (ADR 0007).
+- `src/infra/limits.rs`: plan limits (ADR 0014): Claude's `rate_limit_event`, Codex's session file (`token_count` lines), the `/usage` block and status warnings; `App::limits`, saved to `<data>/limits.json`.
+- `src/domain/log.rs`: `/log`'s Markdown render of a thread from its transcript (ADR 0024), as `entries` that `/handoff` (ADR 0020, `App::handoff*`) fits and checks one by one; the loop writes the temp file and hands the terminal to `editor` (`leave_screen`/`enter_screen`).
+- `src/adapters/openai.rs`: OpenAI-compatible chat: streaming SSE, history fitting, retries, key resolution (ADR 0005).
+- `src/infra/worktree.rs`: the read-only agents' mirrors (ADR 0016): create, sync (the writer's index via `write-tree`/`read-tree --reset -u`, then changed and untracked files copied, listed in `<id>.copied`), list, remove; git runs with hooks and fsmonitor off, in its own process group.
+- `src/infra/writer_lock.rs`: checkout resolution (git root, git dir) and the writer lock and crash marker (ADR 0012).
+- `src/infra/transcript.rs`: transcript files, single-instance lock, atomic writes (ADR 0010).
+- `src/application/app.rs`: `App` state, `Event`, `Effect` and `App::update`, the only place state changes (ADR 0002).
 - `.github/workflows/check.yml`: CI (fmt, clippy, nextest), required check `check` on `main`.
 - `rust-toolchain.toml`: pinned toolchain.
 - `docs/adr/`: architecture decisions (`NNNN-title.adr`), index and statuses in `docs/adr/README.md`.

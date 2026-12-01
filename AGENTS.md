@@ -24,9 +24,9 @@ Codex's `CLAUDE.md` fallback, so it only adds what Codex needs. Global rules:
 Checked 2026-12-01 against `main`: the older items (ADR 0007-0009, 0017, `/resume`, the
 `bug/model-add-review-fixes` pass) are fixed on main and were dropped from this list.
 - Open findings from Codex's 2026-12-01 review, not fixed yet:
-  - `src/openai.rs`: HTTP error text is cut to 300 characters after masking only the
+  - `src/adapters/openai.rs`: HTTP error text is cut to 300 characters after masking only the
     current provider's key, so a different known key across the cut leaks a prefix.
-  - `src/worktree.rs`: cleanup runs before an intent-to-add `.gitignore` is restored.
+  - `src/infra/worktree.rs`: cleanup runs before an intent-to-add `.gitignore` is restored.
     Codex's claim; not reproduced.
   - ADR 0018 grant replay on resume and the ADR 0020 handoff disclosure gap (`ab99e21`):
     Codex's claims, not verified.
@@ -45,7 +45,7 @@ per-PR reviews that were skipped during the usage limit; its fixes are in PR #15
 deferred finding: events carry no `turn`/`parent` yet (ADR 0010), to be built with ADR 0007.
 
 ## Notes
-- The writer lock moved into the checkout (ADR 0012, `src/writer_lock.rs`); the transcript
+- The writer lock moved into the checkout (ADR 0012, `src/infra/writer_lock.rs`); the transcript
   scan is gone. Known, accepted limit: a rename *during* a writable turn (needs `openat`).
 - ADR 0004: the owner chose a git worktree per agent for the single-writer limit
   (2026-11-24); its own ADR comes later. Don't re-report project hooks or detached tools

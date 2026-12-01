@@ -438,7 +438,7 @@ mod tests {
     fn recorded_cli_output() {
         // Real lines, sanitized (CLAUDE.md): claude 2.1.332 stream, codex 0.172.0 session.
         let claude: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/claude-2.1.332-rate-limit.jsonl"
+            "../../tests/fixtures/claude-2.1.332-rate-limit.jsonl"
         ))
         .unwrap();
         let l = from_claude(&claude, NOW).unwrap();
@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(l.weekly.unwrap().resets_at, 1_796_137_200);
         assert_eq!(blocked_until(&l, NOW), None);
         let l = from_codex_session(include_str!(
-            "../tests/fixtures/codex-0.172.0-session-tail.jsonl"
+            "../../tests/fixtures/codex-0.172.0-session-tail.jsonl"
         ))
         .unwrap();
         assert_eq!(
