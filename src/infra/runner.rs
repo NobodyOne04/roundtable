@@ -597,7 +597,7 @@ impl Runtime {
                 (!shown.is_empty()).then_some(PEvent::TextDelta(shown))
             }
             PEvent::Message(text) => Some(PEvent::Message(clean(text))),
-            PEvent::Error(text) => Some(PEvent::Error(clean(text))),
+            PEvent::Error(text) => Some(PEvent::Error(shown(text, secrets))),
             // Whole after redaction: the expanded line shows it; the collapsed one shows the first line.
             PEvent::Tool(text) => Some(PEvent::Tool(clean(text))),
             // What the card shows is cleaned; the input goes back to Claude as it came.
@@ -944,7 +944,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                     transcript::redact(&mut value, &rt.secrets);
                     value.as_str().unwrap_or_default().to_string()
                 };
-                let result = result.map(clean).map_err(clean);
+                let result = result.map(clean).map_err(|why| shown(why, &rt.secrets));
                 Event::Compacted {
                     id,
                     key,
@@ -953,6 +953,20 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                     usage,
                 }
             }
+            // Reports and model lists carry provider text too (`/model test`, `/model add`):
+            // redacted with every known key, then cut, like any error.
+            Event::Report(text) => Event::Report(shown(text, &rt.secrets)),
+            Event::ModelList { wizard, result } => Event::ModelList {
+                wizard,
+                result: result
+                    .map(|models| {
+                        models
+                            .into_iter()
+                            .map(|(name, window)| (redact_text(name, &rt.secrets), window))
+                            .collect()
+                    })
+                    .map_err(|why| shown(why, &rt.secrets)),
+            },
             other => other,
         };
         if let Event::Agent(id, PEvent::Done(_)) = &event {
@@ -1773,6 +1787,12 @@ fn init_logging(root: &Path) -> Result<()> {
 
 /// Hides every known key in `text`, raw and as it appears inside JSON: tool input and
 /// approval text are serialized before they get here, which escapes quotes and backslashes.
+/// Text as the chat may show it: every known key redacted first, then each line cut.
+fn shown(text: String, secrets: &[(String, String)]) -> String {
+    use crate::domain::transcript::{SHOWN_LINE_MAX, clip_lines};
+    clip_lines(&redact_text(text, secrets), SHOWN_LINE_MAX)
+}
+
 fn redact_text(text: String, secrets: &[(String, String)]) -> String {
     let mut value = serde_json::Value::String(text);
     transcript::redact(&mut value, secrets);

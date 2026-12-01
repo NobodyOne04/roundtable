@@ -425,14 +425,13 @@ where
         let text = bounded_body(response, MAX_ERROR_BODY).await;
         let code = error_code(&text);
         let mut message = provider_message(&text).unwrap_or(text);
-        // Redact before truncating: cutting first could leave a piece of a key that no
-        // longer matches it, and would leak.
+        // Its own key is masked here; every other known key, and the cut for showing, come
+        // in the loop (`Runtime::redact_output`): cutting before that redaction could leave
+        // the start of another provider's key that no longer matches it.
         if let Some(key) = key {
             message = message.replace(key, "[redacted]");
         }
-        // Classified whole, before the cut for display: the phrase may lie past it.
         let too_long = status.as_u16() == 400 && context_limit(&code, &message.to_lowercase());
-        let message: String = message.chars().take(300).collect();
         let why = format!("{} {status}: {message}", chat.base_url);
         if status.is_server_error() {
             return Attempt::ServerError(why);
@@ -634,10 +633,8 @@ pub async fn ping(
     if let Some(key) = &key {
         message = message.replace(key.as_str(), "[redacted]");
     }
-    Err(format!(
-        "{status}: {}",
-        message.chars().take(300).collect::<String>()
-    ))
+    // Whole: the loop redacts every known key, then cuts it for showing.
+    Err(format!("{status}: {message}"))
 }
 
 /// `/model add` (ADR 0022): the endpoint's `GET /models`, as (name, context window when
@@ -681,10 +678,8 @@ pub async fn list_models(
     }
     if !status.is_success() {
         let message = provider_message(&text).unwrap_or(text);
-        return Err(format!(
-            "{status}: {}",
-            message.chars().take(300).collect::<String>()
-        ));
+        // Whole: the loop redacts every known key, then cuts it for showing.
+        return Err(format!("{status}: {message}"));
     }
     parse_models(&text)
 }

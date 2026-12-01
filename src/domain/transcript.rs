@@ -139,6 +139,21 @@ fn held_prefix(text: &str, key: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// The longest line of an error or report the chat shows; the rest of the line is cut.
+pub const SHOWN_LINE_MAX: usize = 1000;
+
+/// `text` with every line cut to `max` characters, marked with `…`. Only for text already
+/// redacted: cutting first could leave the start of a key that no longer matches it.
+pub fn clip_lines(text: &str, max: usize) -> String {
+    text.split('\n')
+        .map(|line| match line.char_indices().nth(max) {
+            Some((at, _)) => format!("{}…", &line[..at]),
+            None => line.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The `settle` that closes a crashed writer turn after `/quiet`.
 pub fn settle_event() -> NewEvent {
     NewEvent {
@@ -194,6 +209,25 @@ mod tests {
         assert_eq!(payload["text"], "error: invalid key [redacted:env:K]");
         assert_eq!(payload["nested"][0]["echo"], "[redacted:env:K]");
         assert_eq!(payload["short"], "abc");
+    }
+
+    #[test]
+    fn lines_are_clipped_after_redaction_never_through_a_key() {
+        assert_eq!(clip_lines("abcdef\nxy", 3), "abc…\nxy");
+        assert_eq!(
+            clip_lines("日本語です", 2),
+            "日本…",
+            "characters, not bytes"
+        );
+        assert_eq!(clip_lines("short", 10), "short");
+        let key = (
+            "sk-other-provider-0123456789".to_string(),
+            "env:B".to_string(),
+        );
+        let mut text = serde_json::Value::String(format!("{} {}", "x".repeat(990), key.0));
+        redact(&mut text, std::slice::from_ref(&key));
+        let shown = clip_lines(text.as_str().unwrap(), SHOWN_LINE_MAX);
+        assert!(!shown.contains("sk-other"), "no piece of the key: {shown}");
     }
 
     #[test]

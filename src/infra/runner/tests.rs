@@ -234,3 +234,14 @@ fn resume_picks_by_number_or_unambiguous_id_prefix() {
         "ambiguous picks nothing"
     );
 }
+
+#[test]
+fn another_providers_key_across_the_old_cut_is_redacted_whole() {
+    let key = "sk-other-provider-0123456789";
+    let secrets = vec![(key.to_string(), "env:B".to_string())];
+    // The adapter now passes the provider text whole; the key sits where the old cut was.
+    let text = format!("http://x 401: {} {key} tail", "x".repeat(285));
+    let shown = shown(text, &secrets);
+    assert!(!shown.contains("sk-other"), "no piece of the key: {shown}");
+    assert!(shown.contains("[redacted:env:B]"), "{shown}");
+}
