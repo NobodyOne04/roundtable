@@ -541,22 +541,15 @@ impl App {
                 {
                     text = format!("{text}\n… {reason}");
                 }
-                // Every error of the turn is kept for `finish_turn`: a later one (a stderr note)
-                // must not hide an earlier model rejection. Bounded to its last 64 KiB.
-                if let Some(seat) = self.seat_mut(id) {
-                    let mut all = seat.last_error.take().unwrap_or_default();
-                    if !all.is_empty() {
-                        all.push('\n');
-                    }
-                    all.push_str(&whole);
-                    if all.len() > 64 * 1024 {
-                        let mut from = all.len() - 64 * 1024;
-                        while !all.is_char_boundary(from) {
-                            from += 1;
-                        }
-                        all.drain(..from);
-                    }
-                    seat.last_error = Some(all);
+                // Each error is classified on its own, whole (ADR 0028): two unrelated messages
+                // together must not look like a rejection, and a later note must not hide one.
+                // The first qualifying reason is what `finish_turn` keeps.
+                if cli
+                    && let Some(reason) = model_failure_reason(&whole, 300)
+                    && let Some(seat) = self.seat_mut(id)
+                    && seat.last_error.is_none()
+                {
+                    seat.last_error = Some(reason);
                 }
                 self.push(id, text.clone(), LineKind::Error);
                 // Kept in the transcript too: a failed reply should say why.
@@ -605,9 +598,9 @@ impl App {
         // Only a model error makes the instance unavailable; a transient failure does not (ADR 0028).
         if outcome == Outcome::Failed {
             let error = seat.last_error.take();
-            if let Some(why) = error.filter(|e| cli && is_model_failure(e)) {
-                // Told from the whole text; kept short, as `/status` and `/models` show it.
-                seat.model_failed = model_failure_reason(&why, 300);
+            // Only a CLI's rejection reason is ever kept there, already short.
+            if let Some(why) = error.filter(|_| cli) {
+                seat.model_failed = Some(why);
             }
         }
         // Its replies are used up only if the prompt reached the CLI: it produced output, or

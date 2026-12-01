@@ -257,7 +257,7 @@ fn running(pid: libc::pid_t) -> bool {
 }
 
 #[tokio::test]
-async fn a_stderr_tail_never_starts_inside_a_line() {
+async fn a_stderr_line_cut_at_its_front_is_marked() {
     // More than the kept 4 KiB: the first kept line was cut at its front.
     let script = r#"head -c 5000 /dev/zero | tr '\0' 'k'; printf '\nreal cause\n' >&2; exit 1"#;
     let script = script.replace("tr '\\0' 'k';", "tr '\\0' 'k' >&2;");
@@ -269,7 +269,11 @@ async fn a_stderr_tail_never_starts_inside_a_line() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(error, "real cause", "the cut line is dropped");
+    assert!(
+        error.starts_with('…'),
+        "a cut front is marked for the loop to strip"
+    );
+    assert!(error.ends_with("real cause"), "{error}");
 }
 
 #[tokio::test]
@@ -286,13 +290,13 @@ async fn a_stderr_line_cut_exactly_at_its_start_is_kept() {
 }
 
 #[tokio::test]
-async fn one_over_long_stderr_line_still_says_something() {
+async fn one_over_long_stderr_line_is_kept_and_marked() {
     let script = r#"{ head -c 5000 /dev/zero | tr '\0' 'z'; echo; } >&2; exit 1"#;
     let events = run_fake(script, CancellationToken::new()).await;
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, PEvent::Error(t) if t.contains("too long to show"))),
+            .any(|e| matches!(e, PEvent::Error(t) if t.starts_with('…') && t.ends_with('z'))),
         "{events:?}"
     );
 }

@@ -11,7 +11,7 @@ use crate::domain::cli;
 use crate::domain::grants::ApprovalRequest;
 use crate::domain::grants::rule_covers;
 use crate::domain::transcript::{self, NewEvent, Party};
-use crate::domain::turn::{Outcome, PEvent, is_model_failure, model_failure_reason};
+use crate::domain::turn::{Outcome, PEvent, model_failure_reason};
 use crate::registry::{Adapter, Participant, Registry};
 
 /// Preflight result per participant id: the CLI version, or why it can't take turns.
@@ -583,7 +583,7 @@ struct Seat {
     heard: bool,
     /// Its turn was interrupted: asks it still sends are refused.
     cancelled: bool,
-    /// The last error text the running turn reported (ADR 0028).
+    /// The first model-rejection reason among the running turn's CLI errors (ADR 0028).
     last_error: Option<String>,
     /// The model itself failed (unknown, unavailable, rejected): the instance is unavailable
     /// until its entry changes (ADR 0028).

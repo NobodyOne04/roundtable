@@ -230,6 +230,32 @@ impl StreamRedactor {
     }
 }
 
+/// Leads text whose front was cut (a CLI's long stderr line): it may begin with the end of a
+/// key, which `strip_key_end` removes before anything is shown.
+pub const CUT_FRONT: char = '…';
+
+/// `text` (cut at its front) without its longest start that could be the end of a known key
+/// in any spelling: the counterpart of holding back a possible start of one.
+pub fn strip_key_end<'a>(text: &'a str, secrets: &[(String, String)]) -> &'a str {
+    let longest = secrets
+        .iter()
+        .filter(|(key, _)| !key.is_empty())
+        .flat_map(|(key, _)| spellings(key))
+        .map(|spelling| {
+            (1..=spelling.len().min(text.len()))
+                .rev()
+                .find(|&n| {
+                    text.is_char_boundary(n)
+                        && spelling.is_char_boundary(spelling.len() - n)
+                        && spelling.ends_with(&text[..n])
+                })
+                .unwrap_or(0)
+        })
+        .max()
+        .unwrap_or(0);
+    &text[longest..]
+}
+
 /// A held piece of a key at least this long is never released (`StreamRedactor::flush`).
 const HELD_KEY_PIECE: usize = 8;
 
@@ -423,6 +449,16 @@ mod tests {
             redact_str("key sk-name-0001", &[self_named]),
             "key [redacted]"
         );
+    }
+
+    #[test]
+    fn a_cut_front_loses_whatever_could_end_a_key() {
+        let keys = vec![("sk-live-0123456789".to_string(), "env:K".to_string())];
+        assert_eq!(
+            strip_key_end("456789 model not found", &keys),
+            " model not found"
+        );
+        assert_eq!(strip_key_end("unrelated text", &keys), "unrelated text");
     }
 
     #[test]

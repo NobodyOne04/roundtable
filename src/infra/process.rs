@@ -229,6 +229,9 @@ async fn run_command(
 }
 
 /// The last few lines of stderr, read continuously but kept bounded: a noisy CLI must not
+/// Marks text whose front was cut (`domain::transcript::CUT_FRONT`).
+use crate::domain::transcript::CUT_FRONT;
+
 /// grow memory without limit when only the tail is ever shown.
 async fn stderr_tail(mut stderr: tokio::process::ChildStderr) -> String {
     const KEEP: usize = 4096;
@@ -248,17 +251,14 @@ async fn stderr_tail(mut stderr: tokio::process::ChildStderr) -> String {
         }
     }
     // A first line cut at its front could begin with the end of a key, which no redaction
-    // matches: dropped. A line that only lost nothing is kept.
-    if split {
-        match tail.iter().position(|&b| b == b'\n') {
-            Some(at) => drop(tail.drain(..=at)),
-            None => tail.clear(),
-        }
-        if tail.iter().all(u8::is_ascii_whitespace) {
-            return "(the last stderr line was too long to show)".into();
-        }
-    }
+    // matches as such. It is kept, marked with a leading `…`: the loop, which knows every key,
+    // strips whatever there could be the end of one (`transcript::strip_key_end`).
     let text = String::from_utf8_lossy(&tail);
+    let text = if split {
+        format!("{CUT_FRONT}{text}")
+    } else {
+        text.into_owned()
+    };
     let lines: Vec<&str> = text.lines().rev().take(3).collect();
     lines.into_iter().rev().collect::<Vec<_>>().join("\n")
 }
