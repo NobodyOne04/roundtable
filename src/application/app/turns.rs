@@ -531,7 +531,12 @@ impl App {
                 // Whole for `is_model_failure` (ADR 0028), clipped for the chat and the record,
                 // with the words that say why a model was rejected kept in view.
                 let mut text = crate::domain::transcript::clip_text(&whole);
-                if let Some(reason) = model_failure_reason(&whole, 300)
+                let cli = self
+                    .registry
+                    .get(id)
+                    .is_some_and(|p| matches!(p.adapter, crate::registry::Adapter::Cli(_)));
+                if cli
+                    && let Some(reason) = model_failure_reason(&whole, 300)
                     && !text.contains(&reason)
                 {
                     text = format!("{text}\n… {reason}");

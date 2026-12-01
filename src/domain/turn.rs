@@ -58,7 +58,7 @@ impl Outcome {
 /// unavailable to the account, or rejected. Any other failure is transient. A heuristic until
 /// recorded CLI error fixtures pin the wording of each version.
 pub fn is_model_failure(text: &str) -> bool {
-    failure_phrase(text).is_some()
+    names_a_failure(text)
 }
 
 const FAILURE_PHRASES: [&str; 8] = [
@@ -82,23 +82,38 @@ fn find_all(text: &str, needle: &str) -> Vec<usize> {
         .collect()
 }
 
+fn contains(text: &str, needle: &str) -> bool {
+    text.as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// Whether `text` names the model and one of the failure phrases (linear).
+fn names_a_failure(text: &str) -> bool {
+    contains(text, "model") && FAILURE_PHRASES.iter().any(|p| contains(text, p))
+}
+
 /// Where the phrase that marks a model failure starts in `text`: of the phrases present, the
 /// one closest to a mention of "model", so an unrelated `not found` earlier is not taken.
 fn failure_phrase(text: &str) -> Option<usize> {
-    let models = find_all(text, "model");
+    let models = find_all(text, "model"); // ascending
     if models.is_empty() {
         return None;
     }
+    let distance = |at: usize| {
+        let i = models.partition_point(|&m| m < at);
+        [i.checked_sub(1), Some(i)]
+            .into_iter()
+            .flatten()
+            .filter_map(|i| models.get(i))
+            .map(|&m| m.abs_diff(at))
+            .min()
+            .unwrap_or(usize::MAX)
+    };
     FAILURE_PHRASES
         .iter()
         .flat_map(|p| find_all(text, p))
-        .min_by_key(|&at| {
-            models
-                .iter()
-                .map(|&m| m.abs_diff(at))
-                .min()
-                .unwrap_or(usize::MAX)
-        })
+        .min_by_key(|&at| distance(at))
 }
 
 /// The words that say why the model was rejected, at most `max` characters around the phrase

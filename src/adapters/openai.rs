@@ -620,52 +620,13 @@ fn error_text(body: &Body) -> String {
         return "(the error body was too long or cut off; not shown)".into();
     }
     let message = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
-    plain(&message, 3)
-}
-
-/// `text` with any JSON in it (all of it, or its `{..}` part) shown as decoded text,
-/// `field: value` pairs, nested JSON strings decoded too (`depth` levels). Nothing stays
-/// escaped, so a key can only appear as itself, the spelling redaction always matches.
-fn plain(text: &str, depth: u8) -> String {
-    fn leaves(value: &Value, depth: u8, out: &mut Vec<String>, at: &str) {
-        let label = |v: String| {
-            if at.is_empty() {
-                v
-            } else {
-                format!("{at}: {v}")
-            }
-        };
-        match value {
-            Value::String(s) => out.push(label(if depth > 0 {
-                plain(s, depth - 1)
-            } else {
-                s.clone()
-            })),
-            Value::Array(items) => items.iter().for_each(|v| leaves(v, depth, out, at)),
-            Value::Object(map) => map.iter().for_each(|(k, v)| leaves(v, depth, out, k)),
-            Value::Null => {}
-            other => out.push(label(other.to_string())),
-        }
+    // A backslash means escapes (or JSON nested in the message): a key could be spelled in a
+    // way no redaction matches, so the details are not shown. Otherwise a key can only appear
+    // as itself, which the loop always redacts.
+    if message.contains('\\') {
+        return "(the error's details hold escaped text; not shown)".into();
     }
-    let decoded = |value: &Value| {
-        let mut out = vec![];
-        leaves(value, depth, &mut out, "");
-        out.join("; ")
-    };
-    if let Ok(value) = serde_json::from_str::<Value>(text)
-        && (value.is_object() || value.is_array())
-    {
-        return decoded(&value);
-    }
-    let (Some(start), Some(end)) = (text.find(['{', '[']), text.rfind(['}', ']'])) else {
-        return text.to_string();
-    };
-    match serde_json::from_str::<Value>(text.get(start..=end).unwrap_or_default()) {
-        Ok(value) if start < end => {
-            format!("{}{}{}", &text[..start], decoded(&value), &text[end + 1..])
-        }
-        _ => text.to_string(),
-    }
+    message
 }
 
 /// A key for a one-off request (`/model test`, `/model add`), resolved off the loop (the

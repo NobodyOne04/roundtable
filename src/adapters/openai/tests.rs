@@ -626,35 +626,42 @@ async fn a_one_off_request_publishes_its_key_before_asking() {
 }
 
 #[test]
-fn a_json_error_without_a_message_is_shown_canonically_spelled() {
-    let body = Body {
-        text: r#"{"detail":"key ab\/cd rejected"}"#.into(),
+fn a_json_error_without_a_message_and_no_escapes_is_shown_as_sent() {
+    let body = |text: &str| Body {
+        text: text.into(),
         whole: true,
     };
-    let shown = error_text(&body);
-    assert!(shown.contains("ab/cd"), "{shown}");
-    assert!(!shown.contains("\\/"), "{shown}");
+    assert_eq!(
+        error_text(&body(r#"{"detail":"key rejected"}"#)),
+        r#"{"detail":"key rejected"}"#
+    );
+    assert!(error_text(&body(r#"{"detail":"key ab\/cd rejected"}"#)).contains("not shown"));
 }
 
 #[test]
-fn nested_json_errors_are_shown_decoded_so_any_escaping_of_a_key_is_redacted() {
+fn errors_with_escaped_or_nested_text_are_not_shown() {
     let key = r#"ab/c"d\e-SECRET"#;
     let inner = serde_json::json!({ "error": format!("bad key {key}") }).to_string();
-    // The upstream error nested as a string, with `/` and a letter escaped differently.
     let escaped = inner.replace('/', "\\/").replace('S', "\\u0053");
     for outer in [
         serde_json::json!({ "error": { "message": format!("upstream: {escaped}") } }),
         serde_json::json!({ "detail": escaped }),
     ] {
-        let body = Body {
+        let shown = error_text(&Body {
             text: outer.to_string(),
             whole: true,
-        };
-        let shown = crate::domain::transcript::redact_str(
-            &error_text(&body),
-            &[(key.into(), "env:K".into())],
+        });
+        assert!(
+            !shown.contains("ECRET") && shown.contains("not shown"),
+            "{shown}"
         );
-        assert!(!shown.contains("ECRET"), "{shown}");
-        assert!(shown.contains("[redacted:env:K]"), "{shown}");
     }
+    let plain = serde_json::json!({ "error": { "message": "model gpt-x not found" } });
+    assert_eq!(
+        error_text(&Body {
+            text: plain.to_string(),
+            whole: true
+        }),
+        "model gpt-x not found"
+    );
 }

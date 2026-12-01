@@ -625,7 +625,7 @@ impl Runtime {
                 // Drained on every path: the redactor is reused by this participant's next turn.
                 // Only a complete reply shows its held tail; any other end drops it, since it
                 // may be the start of a key.
-                let flushed = redactor.flush();
+                let flushed = redactor.flush(secrets);
                 let rest = if outcome == Outcome::Complete {
                     flushed
                 } else {

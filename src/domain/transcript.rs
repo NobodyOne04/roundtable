@@ -162,25 +162,24 @@ impl StreamRedactor {
     /// Text safe to show now, given the known `(key, reference)` pairs.
     pub fn push(&mut self, text: &str, secrets: &[(String, String)]) -> String {
         self.pending.push_str(text);
-        for (key, reference) in secrets {
-            if !key.is_empty() && self.pending.contains(key.as_str()) {
-                self.pending = self
-                    .pending
-                    .replace(key.as_str(), &format!("[redacted:{reference}]"));
-            }
-        }
+        // What to hold is decided on the raw text, before any replacement: a key that is the
+        // start of a longer one is held whole until the longer one is ruled out.
         let hold = secrets
             .iter()
+            .filter(|(key, _)| !key.is_empty())
             .map(|(key, _)| held_prefix(&self.pending, key))
             .max()
             .unwrap_or(0);
         let cut = self.pending.len() - hold;
-        self.pending.drain(..cut).collect()
+        let ready: String = self.pending.drain(..cut).collect();
+        redact_str(&ready, secrets)
     }
 
-    /// Whatever is held back, at the end of a turn (finished or not).
-    pub fn flush(&mut self) -> String {
-        std::mem::take(&mut self.pending)
+    /// Whatever is held back, at the end of a turn (finished or not), with every whole key in
+    /// it redacted; a piece of a key stays a piece, and the loop drops it unless the turn
+    /// completed.
+    pub fn flush(&mut self, secrets: &[(String, String)]) -> String {
+        redact_str(&std::mem::take(&mut self.pending), secrets)
     }
 }
 
@@ -273,11 +272,25 @@ mod tests {
             shown.push_str(&r.push(chunk, &secrets));
             assert!(!shown.contains("SEC"), "a piece leaked: {shown}");
         }
-        shown.push_str(&r.flush());
+        shown.push_str(&r.flush(&secrets));
         assert_eq!(shown, "key is [redacted:env:K] ok");
         let mut r = StreamRedactor::default();
         assert_eq!(r.push("ends with SECR", &secrets), "ends with ");
-        assert_eq!(r.flush(), "SECR", "a cut-off turn still keeps its text");
+        assert_eq!(
+            r.flush(&secrets),
+            "SECR",
+            "a cut-off turn still keeps its text"
+        );
+        // A key that starts a longer one, split right after it: held, then the longer matches.
+        let both = vec![
+            ("sk-abc".to_string(), "env:S".to_string()),
+            ("sk-abc-longer-01".to_string(), "env:L".to_string()),
+        ];
+        let mut r = StreamRedactor::default();
+        let mut shown = r.push("echo sk-abc", &both);
+        shown.push_str(&r.push("-longer-01 done", &both));
+        shown.push_str(&r.flush(&both));
+        assert_eq!(shown, "echo [redacted:env:L] done");
     }
 
     #[test]
