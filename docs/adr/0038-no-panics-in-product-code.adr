@@ -1,6 +1,6 @@
 # 0038. Product code never panics: errors are handled and carry context
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-01
 
 A panic in roundtable ends the whole app: every running turn is cut off, the terminal is
