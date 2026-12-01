@@ -107,7 +107,7 @@ async fn runner_reports_failure_with_stderr() {
     let events = run_fake("echo boom >&2; exit 3", CancellationToken::new()).await;
     assert_eq!(
         events,
-        [PEvent::Error("boom".into()), PEvent::Done(Outcome::Failed)]
+        [PEvent::Stderr("boom".into()), PEvent::Done(Outcome::Failed)]
     );
 }
 
@@ -134,7 +134,7 @@ async fn an_explicit_failure_is_shown_with_its_stderr() {
         events,
         [
             PEvent::Error("usage limit".into()),
-            PEvent::Error("noise".into()),
+            PEvent::Stderr("noise".into()),
             PEvent::Done(Outcome::Failed)
         ]
     );
@@ -211,7 +211,7 @@ async fn only_the_tail_of_noisy_stderr_is_kept() {
     assert_eq!(
         events,
         [
-            PEvent::Error("noise 19998\nnoise 19999\nlast".into()),
+            PEvent::Stderr("noise 19998\nnoise 19999\nlast".into()),
             PEvent::Done(Outcome::Failed)
         ]
     );
@@ -265,7 +265,7 @@ async fn a_stderr_line_cut_at_its_front_is_marked() {
     let error = events
         .iter()
         .find_map(|e| match e {
-            PEvent::Error(text) => Some(text.clone()),
+            PEvent::Stderr(text) => Some(text.clone()),
             _ => None,
         })
         .unwrap();
@@ -284,7 +284,7 @@ async fn a_stderr_line_cut_exactly_at_its_start_is_kept() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, PEvent::Error(t) if t.contains("model gpt-x not found"))),
+            .any(|e| matches!(e, PEvent::Stderr(t) if t.contains("model gpt-x not found"))),
         "{events:?}"
     );
 }
@@ -296,7 +296,7 @@ async fn one_over_long_stderr_line_is_kept_and_marked() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, PEvent::Error(t) if t.starts_with(crate::domain::transcript::CUT_FRONT) && t.ends_with('z'))),
+            .any(|e| matches!(e, PEvent::Stderr(t) if t.starts_with(crate::domain::transcript::CUT_FRONT) && t.ends_with('z'))),
         "{events:?}"
     );
 }

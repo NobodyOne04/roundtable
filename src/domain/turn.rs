@@ -24,6 +24,10 @@ pub enum PEvent {
         estimated: bool,
     },
     Error(String),
+    /// The tail of a failed CLI's stderr, sent once after the process is gone. Shown like an
+    /// error, but it decides whether the model was rejected only when the turn reported no
+    /// error of its own (ADR 0028).
+    Stderr(String),
     /// The CLI's plan limits (ADR 0014): Claude reports them in its stream, Codex in its
     /// session file, read when the turn ends.
     Limits(Limits),
@@ -119,8 +123,23 @@ fn failure_phrase(text: &str) -> Option<usize> {
 /// The words that say why the model was rejected, at most `max` characters around the phrase
 /// `is_model_failure` matched: a long CLI error is shown clipped, and this part must stay.
 pub fn model_failure_reason(text: &str, max: usize) -> Option<String> {
-    // One line must say it: a model on one line and `not found` on another are unrelated.
-    let line = text.lines().find(|l| is_model_failure(l))?;
+    // One line must say it, or two adjacent ones (a wrapped message); lines further apart, or
+    // separate messages, are unrelated.
+    let lines: Vec<&str> = text.lines().collect();
+    let joined;
+    let line = match lines.iter().find(|l| is_model_failure(l)) {
+        Some(line) => *line,
+        None => {
+            // A wrapped line continues the sentence (starts in lower case); a new message
+            // (`DNS record not found`) does not.
+            joined = lines
+                .windows(2)
+                .filter(|pair| pair[1].trim_start().starts_with(|c: char| c.is_lowercase()))
+                .map(|pair| format!("{} {}", pair[0], pair[1]))
+                .find(|pair| is_model_failure(pair))?;
+            joined.as_str()
+        }
+    };
     let at = failure_phrase(line)?;
     let around = line[..at].chars().count().saturating_sub(max / 2);
     let reason: String = line.chars().skip(around).take(max).collect();
@@ -151,6 +170,11 @@ mod tests {
             model_failure_reason("Retrying model request\nDNS record not found", 300),
             None,
             "two unrelated lines"
+        );
+        assert!(
+            model_failure_reason("The model gpt-x\nis not supported for this account", 300)
+                .is_some(),
+            "a wrapped message"
         );
         // Characters that lower-case into more bytes do not shift the excerpt.
         let wide = format!("{} model not found: gpt-x", "İ".repeat(500));

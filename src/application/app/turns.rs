@@ -262,6 +262,8 @@ impl App {
         seat.heard = false;
         seat.cancelled = false;
         seat.last_error = None;
+        seat.saw_error = false;
+        seat.stderr_reason = None;
         seat.reply = Some(index);
         seat.usage = None;
         seat.prompt = Some(prompt.clone());
@@ -527,44 +529,60 @@ impl App {
                 self.limits.insert(id.to_string(), limits);
                 vec![Effect::SaveLimits(self.limits.clone())]
             }
-            PEvent::Error(whole) => {
-                // Whole for `is_model_failure` (ADR 0028), clipped for the chat and the record,
-                // with the words that say why a model was rejected kept in view.
-                let mut text = crate::domain::transcript::clip_text(&whole);
-                let cli = self
-                    .registry
-                    .get(id)
-                    .is_some_and(|p| matches!(p.adapter, crate::registry::Adapter::Cli(_)));
-                if cli
-                    && let Some(reason) = model_failure_reason(&whole, 300)
-                    && !text.contains(&reason)
-                {
-                    text = format!("{text}\n… {reason}");
-                }
-                // Each error is classified on its own, whole (ADR 0028): two unrelated messages
-                // together must not look like a rejection, and a later note must not hide one.
-                // The first qualifying reason is what `finish_turn` keeps.
-                if cli
-                    && let Some(reason) = model_failure_reason(&whole, 300)
-                    && let Some(seat) = self.seat_mut(id)
-                    && seat.last_error.is_none()
-                {
-                    seat.last_error = Some(reason);
-                }
-                self.push(id, text.clone(), LineKind::Error);
-                // Kept in the transcript too: a failed reply should say why.
-                vec![
-                    record(
-                        party,
-                        vec![],
-                        transcript::Kind::Error,
-                        json!({ "text": text }),
-                    )
-                    .linked(link),
-                ]
-            }
+            PEvent::Error(whole) => self.turn_error(id, whole, false, party, link),
+            PEvent::Stderr(whole) => self.turn_error(id, whole, true, party, link),
             PEvent::Done(outcome) => self.finish(id, outcome),
         }
+    }
+
+    /// An error the turn reported, or the stderr tail of its failed CLI (`stderr`). Shown and
+    /// recorded clipped, with the words that say why a model was rejected kept in view.
+    fn turn_error(
+        &mut self,
+        id: &str,
+        whole: String,
+        stderr: bool,
+        party: Party,
+        link: Link,
+    ) -> Vec<Effect> {
+        let cli = self
+            .registry
+            .get(id)
+            .is_some_and(|p| matches!(p.adapter, crate::registry::Adapter::Cli(_)));
+        // Each error is classified on its own, whole (ADR 0028).
+        let reason = if cli {
+            model_failure_reason(&whole, 300)
+        } else {
+            None
+        };
+        let mut text = crate::domain::transcript::clip_text(&whole);
+        if let Some(reason) = reason.as_ref().filter(|r| !text.contains(r.as_str())) {
+            text = format!("{text}\n… {reason}");
+        }
+        if let Some(seat) = self.seat_mut(id) {
+            if stderr {
+                // The fallback: it decides only when the turn reported no error of its own.
+                if seat.stderr_reason.is_none() {
+                    seat.stderr_reason = reason;
+                }
+            } else {
+                // The turn's last error decides: a recoverable one followed by a transient
+                // failure is not a rejection.
+                seat.saw_error = true;
+                seat.last_error = reason;
+            }
+        }
+        self.push(id, text.clone(), LineKind::Error);
+        // Kept in the transcript too: a failed reply should say why.
+        vec![
+            record(
+                party,
+                vec![],
+                transcript::Kind::Error,
+                json!({ "text": text }),
+            )
+            .linked(link),
+        ]
     }
 
     pub(super) fn finish(&mut self, id: &str, outcome: Outcome) -> Vec<Effect> {
@@ -600,7 +618,12 @@ impl App {
         seat.busy = false;
         // Only a model error makes the instance unavailable; a transient failure does not (ADR 0028).
         if outcome == Outcome::Failed {
-            let error = seat.last_error.take();
+            // The turn's last own error decides; the stderr tail only when there was none.
+            let error = if seat.saw_error {
+                seat.last_error.take()
+            } else {
+                seat.stderr_reason.take()
+            };
             // Only a CLI's rejection reason is ever kept there, already short.
             if let Some(why) = error.filter(|_| cli) {
                 seat.model_failed = Some(why);

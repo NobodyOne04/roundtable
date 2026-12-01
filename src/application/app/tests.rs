@@ -3134,12 +3134,49 @@ fn a_later_stderr_note_does_not_hide_an_earlier_model_rejection() {
     ));
     app.update(agent(
         "codex",
-        PEvent::Error("(the last stderr line was too long to show)".into()),
+        PEvent::Stderr("(the last stderr line was too long to show)".into()),
     ));
     app.update(agent("codex", PEvent::Done(Outcome::Failed)));
     let effects = type_line(&mut app, "@codex again");
     assert!(
         started(&effects).is_empty(),
         "still recognised as a model failure"
+    );
+}
+
+#[test]
+fn a_transient_last_error_wins_over_an_earlier_recoverable_one() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "@codex go");
+    // Recoverable, worded like a rejection; then the turn's real, transient failure.
+    app.update(agent(
+        "codex",
+        PEvent::Error("model cache file not found".into()),
+    ));
+    app.update(agent("codex", PEvent::Error("request timed out".into())));
+    app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+    let effects = type_line(&mut app, "@codex again");
+    assert_eq!(
+        started(&effects),
+        ["codex"],
+        "a timeout leaves it available"
+    );
+}
+
+#[test]
+fn stderr_decides_only_when_the_turn_reported_no_error() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "@codex go");
+    app.update(agent(
+        "codex",
+        PEvent::Stderr("error: model gpt-x not found".into()),
+    ));
+    app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+    let effects = type_line(&mut app, "@codex again");
+    assert!(
+        started(&effects).is_empty(),
+        "stderr alone tells a rejection"
     );
 }

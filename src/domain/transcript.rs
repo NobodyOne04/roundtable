@@ -254,8 +254,17 @@ pub fn strip_key_end<'a>(text: &'a str, secrets: &[(String, String)]) -> &'a str
         })
         .max()
         .unwrap_or(0);
+    // shortcut: fewer than 4 characters are kept (at most 3 of a key's last characters may show):
+    // stripping them would mangle intact text (`…odel not found` when a key ends in `m`).
+    // Upgrade by keeping more context before the cut if this ever matters.
+    if longest < STRIPPED_MIN {
+        return text;
+    }
     &text[longest..]
 }
+
+/// The shortest start `strip_key_end` removes.
+const STRIPPED_MIN: usize = 4;
 
 /// A held piece of a key at least this long is never released (`StreamRedactor::flush`).
 const HELD_KEY_PIECE: usize = 8;
@@ -460,6 +469,11 @@ mod tests {
             " model not found"
         );
         assert_eq!(strip_key_end("unrelated text", &keys), "unrelated text");
+        assert_eq!(
+            strip_key_end("9 model not found", &keys),
+            "9 model not found",
+            "too short to strip"
+        );
     }
 
     #[test]

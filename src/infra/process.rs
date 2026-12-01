@@ -208,7 +208,7 @@ async fn run_command(
         // Stderr is always shown: an earlier recoverable error must not hide the real reason.
         let tail = stderr_task.await.unwrap_or_default();
         if !tail.is_empty() {
-            emit(PEvent::Error(tail)).await;
+            emit(PEvent::Stderr(tail)).await;
         } else if ended_early && !reported {
             emit(PEvent::Error(format!(
                 "{} ended before finishing its reply",
