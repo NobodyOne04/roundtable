@@ -568,6 +568,11 @@ impl App {
                     format!("{} → {} (handoff summary)", h.summarizer, h.target),
                 )
             });
+        // ADR 0028 is about a CLI's model; an HTTP provider's failure is told by its status.
+        let cli = self
+            .registry
+            .get(id)
+            .is_some_and(|p| matches!(p.adapter, crate::registry::Adapter::Cli(_)));
         let Some(seat) = self.seat_mut(id) else {
             return vec![];
         };
@@ -575,8 +580,9 @@ impl App {
         // Only a model error makes the instance unavailable; a transient failure does not (ADR 0028).
         if outcome == Outcome::Failed {
             let error = seat.last_error.take();
-            if let Some(why) = error.filter(|e| is_model_failure(e)) {
-                seat.model_failed = Some(why);
+            if let Some(why) = error.filter(|e| cli && is_model_failure(e)) {
+                // Told from the whole text; kept clipped, as `/status` and `/models` show it.
+                seat.model_failed = Some(crate::domain::transcript::clip_text(&why));
             }
         }
         // Its replies are used up only if the prompt reached the CLI: it produced output, or

@@ -423,15 +423,14 @@ where
     }
     if !status.is_success() {
         let body = bounded_body(response, MAX_ERROR_BODY).await;
-        let code = body.as_deref().map(error_code).unwrap_or_default();
-        let mut message = error_text(body);
+        // Classified on what was read, even a cut-off body: a context-limit message comes first.
+        let code = error_code(&body.text);
+        let classified = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
+        let too_long = status.as_u16() == 400 && context_limit(&code, &classified.to_lowercase());
         // Its own key is masked here; every other known key, and the cut for showing, come
         // in the loop (`Runtime::redact_output`): cutting before that redaction could leave
         // the start of another provider's key that no longer matches it.
-        if let Some(key) = key {
-            message = message.replace(key, "[redacted]");
-        }
-        let too_long = status.as_u16() == 400 && context_limit(&code, &message.to_lowercase());
+        let message = error_text(&body, key);
         let why = format!("{} {status}: {message}", chat.base_url);
         if status.is_server_error() {
             return Attempt::ServerError(why);
@@ -576,27 +575,61 @@ where
 }
 
 /// A body, read up to `cap` bytes: a huge page must not fill memory.
-/// The body, up to `cap` bytes; `None` when it was longer or the read broke off. A partial
-/// body is never shown: its end could be the start of a key no redaction can match.
-async fn bounded_body(response: reqwest::Response, cap: usize) -> Option<String> {
+/// A response body read up to a cap. `whole` is false when it was longer or the read broke
+/// off: such a body may be classified, never shown, since its end could be the start of a key
+/// no redaction can match.
+struct Body {
+    text: String,
+    whole: bool,
+}
+
+async fn bounded_body(response: reqwest::Response, cap: usize) -> Body {
     let mut body = Vec::new();
     let mut stream = response.bytes_stream();
-    loop {
+    let whole = loop {
         match stream.next().await {
-            None => return Some(String::from_utf8_lossy(&body).into_owned()),
-            Some(Err(_)) => return None,
-            Some(Ok(chunk)) if body.len() + chunk.len() > cap => return None,
-            Some(Ok(chunk)) => body.extend_from_slice(&chunk),
+            None => break true,
+            Some(Err(_)) => break false,
+            Some(Ok(chunk)) => {
+                let room = cap - body.len();
+                body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                if chunk.len() > room {
+                    break false;
+                }
+            }
         }
+    };
+    Body {
+        text: String::from_utf8_lossy(&body).into_owned(),
+        whole,
     }
 }
 
-/// A provider's error body as shown: its own message, or a note when it can't be shown whole.
-fn error_text(body: Option<String>) -> String {
-    match body {
-        Some(text) => provider_message(&text).unwrap_or(text),
-        None => "(the error body was too long or cut off; not shown)".into(),
+/// A provider's error body as shown, its own key masked: the provider's message, or a note
+/// when the body can't be shown whole.
+fn error_text(body: &Body, key: Option<&str>) -> String {
+    if !body.whole {
+        return "(the error body was too long or cut off; not shown)".into();
     }
+    let message = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
+    match key {
+        Some(key) => mask(&message, key),
+        None => message,
+    }
+}
+
+/// `text` without `key`, literal or JSON-escaped (a raw JSON body may escape it). Every other
+/// known key is redacted by the loop.
+fn mask(text: &str, key: &str) -> String {
+    let mut text = text.replace(key, "[redacted]");
+    if let Some(escaped) = serde_json::to_string(key)
+        .ok()
+        .and_then(|json| json.get(1..json.len() - 1).map(str::to_string))
+        .filter(|escaped| escaped != key)
+    {
+        text = text.replace(&escaped, "[redacted]");
+    }
+    text
 }
 
 /// `/model test`: one minimal, non-streaming request. `Ok` is the round-trip time.
@@ -638,10 +671,10 @@ pub async fn ping(
     if status.is_success() {
         return Ok(started.elapsed());
     }
-    let mut message = error_text(bounded_body(response, MAX_ERROR_BODY).await);
-    if let Some(key) = &key {
-        message = message.replace(key.as_str(), "[redacted]");
-    }
+    let message = error_text(
+        &bounded_body(response, MAX_ERROR_BODY).await,
+        key.as_deref(),
+    );
     // Whole: the loop redacts every known key, then cuts it for showing.
     Err(format!("{status}: {message}"))
 }
@@ -675,22 +708,18 @@ pub async fn list_models(
     }
     let response = request.send().await.map_err(|e| without_url(&e))?;
     let status = response.status();
-    let Some(text) = bounded_body(response, MAX_MODEL_LIST).await else {
+    let body = bounded_body(response, MAX_MODEL_LIST).await;
+    if !status.is_success() {
+        // The loop then redacts every other known key and cuts it for showing.
+        return Err(format!("{status}: {}", error_text(&body, key.as_deref())));
+    }
+    if !body.whole {
         return Err(format!(
             "the model list is over {} MiB or was cut off",
             MAX_MODEL_LIST / 1024 / 1024
         ));
-    };
-    if !status.is_success() {
-        // Masked after decoding: a key with an escaped character only matches once decoded.
-        // The loop then redacts every other known key and cuts it for showing.
-        let mut message = error_text(Some(text));
-        if let Some(key) = &key {
-            message = message.replace(key.as_str(), "[redacted]");
-        }
-        return Err(format!("{status}: {message}"));
     }
-    let models = parse_models(&text)?;
+    let models = parse_models(&body.text)?;
     // A name holding the key is dropped, not offered masked (the loop does the same for
     // every other known key): picking it would save an id the provider never listed.
     Ok(match &key {

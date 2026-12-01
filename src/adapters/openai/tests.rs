@@ -564,7 +564,37 @@ async fn an_error_body_too_long_to_read_whole_is_not_shown() {
     assert!(
         matches!(&events[0], PEvent::Error(e) if e.contains("401") && e.contains("not shown") && !e.contains("xxxx")),
         "{:?}",
-        &events[0]
+        events[0]
     );
     let _ = server.await;
+}
+
+#[test]
+fn a_key_is_masked_literal_or_json_escaped() {
+    let key = "ab\\cd/ef-SECRET";
+    let raw = serde_json::json!({ "detail": format!("bad key {key}") }).to_string();
+    assert!(!mask(&raw, key).contains("SECRET"), "{}", mask(&raw, key));
+    assert_eq!(mask("bad key ab\\cd/ef-SECRET", key), "bad key [redacted]");
+}
+
+#[tokio::test]
+async fn a_context_limit_in_an_oversized_body_still_retries_with_less_history() {
+    // Over the read cap (it echoes the input): not shown, but still classified.
+    let refusal = status(
+        400,
+        &format!("maximum context length exceeded {}", "x".repeat(70 * 1024)),
+    );
+    let (url, server) = fake(vec![
+        refusal,
+        sse(&[r#"{"choices":[{"delta":{"content":"ok"}}]}"#, "[DONE]"]),
+    ])
+    .await;
+    let history = (0..10)
+        .map(|i| (format!("question {i}"), format!("answer {i}")))
+        .collect::<Vec<_>>();
+    let mut c = chat(vec![], 1000);
+    c.history = Arc::new(history);
+    c.base_url = url;
+    run_chat(c).await;
+    assert_eq!(server.await.unwrap().len(), 2, "retried with less history");
 }

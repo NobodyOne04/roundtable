@@ -956,7 +956,9 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
             }
             // Reports and model lists carry provider text too (`/model test`, `/model add`):
             // redacted with every known key, then cut, like any error.
-            Event::Report(text) => Event::Report(shown(text, &rt.secrets)),
+            Event::Report(text) => Event::Report(crate::domain::transcript::clip_report(
+                &redact_text(text, &rt.secrets),
+            )),
             Event::ModelList { wizard, result } => Event::ModelList {
                 wizard,
                 result: result
