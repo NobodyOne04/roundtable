@@ -3,9 +3,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde_json::json;
 
+pub use crate::application::input::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crate::domain::ask::AskAnswer;
 use crate::domain::cli;
 use crate::domain::grants::ApprovalRequest;
 use crate::domain::grants::rule_covers;
@@ -131,8 +132,19 @@ pub enum EditLock {
     OutsideGit,
 }
 
-/// Where an `ask`'s answer goes: the waiting `roundtable mcp` connection.
-pub struct Responder(pub tokio::sync::oneshot::Sender<crate::domain::ask::AskAnswer>);
+/// Where an `ask`'s answer goes: the waiting `roundtable mcp` connection. The loop builds it
+/// around that connection; an ask is answered exactly once (ADR 0007), so `answer` consumes it.
+pub struct Responder(Box<dyn FnOnce(AskAnswer) + Send>);
+
+impl Responder {
+    pub fn new(send: impl FnOnce(AskAnswer) + Send + 'static) -> Self {
+        Self(Box::new(send))
+    }
+
+    pub fn answer(self, answer: AskAnswer) {
+        (self.0)(answer);
+    }
+}
 
 impl std::fmt::Debug for Responder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

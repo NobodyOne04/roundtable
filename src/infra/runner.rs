@@ -22,7 +22,8 @@ use tracing_subscriber::EnvFilter;
 use crate::adapters::ui::{self, utc_offset_at};
 use crate::agent::{self, AskBridge, Outcome, PEvent, Turn};
 use crate::app::{
-    App, At, Checks, EditLock, Effect, Event, FileEdit, Link, TestTarget, WIDE, compact_key,
+    self as app, App, At, Checks, EditLock, Effect, Event, FileEdit, Link, TestTarget, WIDE,
+    compact_key,
 };
 use crate::mcp::{self, AskAnswer};
 use crate::openai;
@@ -314,7 +315,7 @@ pub struct Runtime {
     ask_tokens: HashMap<String, String>,
     /// Per caller: its turn's MCP config file, deleted when the turn ends.
     ask_files: HashMap<String, PathBuf>,
-    pending_asks: HashMap<u64, tokio::sync::oneshot::Sender<AskAnswer>>,
+    pending_asks: HashMap<u64, crate::app::Responder>,
     next_ask: u64,
     /// The threads list changed (a thread was created or resumed): resend it to the pane.
     threads_changed: bool,
@@ -872,7 +873,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
             Event::AskIncoming { request, reply } => {
                 // Only a live turn's own token may ask, as itself.
                 if rt.ask_tokens.get(&request.token) != Some(&request.caller) {
-                    let _ = reply.0.send(AskAnswer {
+                    reply.answer(AskAnswer {
                         text: "blocked: not a running roundtable turn".into(),
                         refused: true,
                     });
@@ -890,7 +891,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                 let prompt = redact_text(request.prompt, &rt.secrets);
                 let ask = rt.next_ask;
                 rt.next_ask += 1;
-                rt.pending_asks.insert(ask, reply.0);
+                rt.pending_asks.insert(ask, reply);
                 // A retry of the same call in the same turn is the same ask: the token is one
                 // per turn, the request id is the CLI's JSON-RPC id (ADR 0035, decision 11).
                 let key = format!("{}#{}", request.token, request.request);
@@ -1301,7 +1302,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                 Effect::CancelTurns => rt.cancel_all(),
                 Effect::Answer { ask, text, refused } => {
                     if let Some(reply) = rt.pending_asks.remove(&ask) {
-                        let _ = reply.send(AskAnswer { text, refused });
+                        reply.answer(AskAnswer { text, refused });
                     }
                 }
                 Effect::NewThread => {
@@ -1613,7 +1614,10 @@ fn listen_for_asks(path: &Path, tx: mpsc::Sender<Event>) -> Result<()> {
                         let (send, recv) = tokio::sync::oneshot::channel();
                         let event = Event::AskIncoming {
                             request,
-                            reply: crate::app::Responder(send),
+                            reply: crate::app::Responder::new(move |answer| {
+                                // Gone: the caller hung up; nothing is waiting for it.
+                                let _ = send.send(answer);
+                            }),
                         };
                         if tx.send(event).await.is_err() {
                             return;
@@ -1679,7 +1683,7 @@ async fn read_terminal(tx: mpsc::Sender<Event>) {
     let mut input = EventStream::new();
     let reason = loop {
         let event = match input.next().await {
-            Some(Ok(TermEvent::Key(key))) => Event::Key(key),
+            Some(Ok(TermEvent::Key(key))) => Event::Key(app_key(key)),
             Some(Ok(TermEvent::Paste(text))) => Event::Paste(text),
             Some(Ok(TermEvent::Resize(width, _))) => Event::Resize(width),
             Some(Ok(_)) => continue,
@@ -1782,6 +1786,46 @@ fn redact_text(text: String, secrets: &[(String, String)]) -> String {
         .collect();
     transcript::redact(&mut value, &escaped);
     value.as_str().unwrap_or_default().to_string()
+}
+
+/// The terminal's key event as the app reads it (ADR 0037: the app names no terminal crate).
+fn app_key(key: crossterm::event::KeyEvent) -> app::KeyEvent {
+    use crossterm::event::{KeyCode as C, KeyEventKind as K, KeyModifiers as M};
+    let code = match key.code {
+        C::Char(c) => app::KeyCode::Char(c),
+        C::Enter => app::KeyCode::Enter,
+        C::Esc => app::KeyCode::Esc,
+        C::Tab => app::KeyCode::Tab,
+        C::Backspace => app::KeyCode::Backspace,
+        C::Up => app::KeyCode::Up,
+        C::Down => app::KeyCode::Down,
+        C::PageUp => app::KeyCode::PageUp,
+        C::PageDown => app::KeyCode::PageDown,
+        _ => app::KeyCode::Other,
+    };
+    let mut modifiers = app::KeyModifiers::NONE;
+    for (theirs, ours) in [
+        (M::SHIFT, app::KeyModifiers::SHIFT),
+        (M::CONTROL, app::KeyModifiers::CONTROL),
+        (M::ALT, app::KeyModifiers::ALT),
+    ] {
+        if key.modifiers.contains(theirs) {
+            modifiers |= ours;
+        }
+    }
+    if key.modifiers.intersects(M::SUPER | M::HYPER | M::META) {
+        modifiers |= app::KeyModifiers::OTHER;
+    }
+    let kind = match key.kind {
+        K::Press => app::KeyEventKind::Press,
+        K::Repeat => app::KeyEventKind::Repeat,
+        K::Release => app::KeyEventKind::Release,
+    };
+    app::KeyEvent {
+        code,
+        modifiers,
+        kind,
+    }
 }
 
 #[cfg(test)]
