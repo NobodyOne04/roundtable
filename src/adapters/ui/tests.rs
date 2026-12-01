@@ -1,9 +1,9 @@
 use super::*;
 use crate::agent::PEvent;
 use crate::app::{Effect, Event};
+use crate::app::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 fn plain(lines: &[Line]) -> Vec<String> {
     lines

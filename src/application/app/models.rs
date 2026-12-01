@@ -49,8 +49,8 @@ impl App {
     /// `openai` for a free model; `None` for the ones that are not models.
     pub fn provider_of(&self, id: &str) -> Option<&'static str> {
         self.registry.get(id).map(|p| match p.adapter {
-            Adapter::Cli(agent::Kind::Claude) => "claude",
-            Adapter::Cli(agent::Kind::Codex) => "codex",
+            Adapter::Cli(cli::Kind::Claude) => "claude",
+            Adapter::Cli(cli::Kind::Codex) => "codex",
             Adapter::OpenAi => "openai",
         })
     }

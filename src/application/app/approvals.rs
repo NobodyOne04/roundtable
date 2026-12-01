@@ -9,7 +9,7 @@ impl App {
         &mut self,
         id: &str,
         identity: Option<String>,
-        mut request: agent::ApprovalRequest,
+        mut request: ApprovalRequest,
         link: Link,
     ) -> Vec<Effect> {
         // `[a]` only for a rule roundtable can match, starting with this very request: a
@@ -187,7 +187,7 @@ impl App {
     pub(super) fn approval_event(
         &self,
         id: &str,
-        request: &agent::ApprovalRequest,
+        request: &ApprovalRequest,
         decision: &str,
         who: &str,
         grant: Option<(String, String)>,

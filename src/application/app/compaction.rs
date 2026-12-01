@@ -78,13 +78,13 @@ impl App {
                 key_ref: p.key.clone(),
                 context_window: p
                     .context_window
-                    .unwrap_or(crate::openai::DEFAULT_CONTEXT_WINDOW),
+                    .unwrap_or(crate::domain::registry::DEFAULT_CONTEXT_WINDOW),
                 connect_timeout_s: p
                     .connect_timeout_s
-                    .unwrap_or(crate::openai::DEFAULT_CONNECT_TIMEOUT_S),
+                    .unwrap_or(crate::domain::registry::DEFAULT_CONNECT_TIMEOUT_S),
                 idle_timeout_s: p
                     .idle_timeout_s
-                    .unwrap_or(crate::openai::DEFAULT_IDLE_TIMEOUT_S),
+                    .unwrap_or(crate::domain::registry::DEFAULT_IDLE_TIMEOUT_S),
                 previous,
                 exchanges,
                 upto,
@@ -141,7 +141,7 @@ impl App {
         let (thread, seq) = upto;
         let line = format!(
             "{id} compacted {covered} exchanges up to #{seq} (summary ~{} tokens)",
-            crate::openai::estimate(&summary)
+            crate::domain::compaction::estimate(&summary)
         );
         let mut checkpoint = record(
             router(),
@@ -212,7 +212,7 @@ impl App {
         window: u64,
         max_output: u64,
     ) {
-        let cost = |text: &str| crate::openai::estimate(text) + 4;
+        let cost = |text: &str| crate::domain::compaction::estimate(text) + 4;
         let Some(seat) = self.seat_mut(id) else {
             return;
         };

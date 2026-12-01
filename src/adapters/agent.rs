@@ -2,7 +2,7 @@
 //! streaming modes, never a scraped terminal. Each adapter builds its command and maps its
 //! CLI's events to `PEvent`; one runner owns the process from spawn to reap.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -18,39 +18,7 @@ use crate::app::Event;
 const KILL_GRACE: Duration = Duration::from_secs(2);
 
 pub use crate::domain::cli::Kind;
-
-/// What a running turn reports, mapped from each CLI's own events.
-#[derive(Debug, Clone, PartialEq)]
-pub enum PEvent {
-    /// The CLI's native session/thread id, kept so the next turn resumes it.
-    Session(String),
-    /// The prompt was written to the CLI (ADR 0035): it has the prompt, whatever comes next.
-    Delivered,
-    TextDelta(String),
-    /// A whole message: Codex sends no deltas.
-    Message(String),
-    /// A tool the agent ran, as one line.
-    Tool(String),
-    Usage {
-        input: u64,
-        output: u64,
-        cost_usd: Option<f64>,
-        /// Counted by roundtable because the provider didn't report it (ADR 0005).
-        estimated: bool,
-    },
-    Error(String),
-    /// The CLI's plan limits (ADR 0014): Claude reports them in its stream, Codex in its
-    /// session file, read when the turn ends.
-    Limits(crate::limits::Limits),
-    /// Claude asks before using a tool (ADR 0018, writer turns only): it waits until the
-    /// loop answers `request_id` on its stdin.
-    Approval(ApprovalRequest),
-    /// A `can_use_tool` request roundtable can't read (no tool name, say): denied at once
-    /// with this `request_id`, so Claude never waits on an answer that can't come.
-    Unreadable(String),
-    /// Always the last event of a turn, sent after the process and its group are gone.
-    Done(Outcome),
-}
+pub use crate::domain::turn::{Outcome, PEvent, is_model_failure};
 
 pub use crate::domain::grants::ApprovalRequest;
 
@@ -64,23 +32,6 @@ pub fn approval_response(request_id: &str, allow: bool, input: &Value, message: 
     let line = json!({"type": "control_response", "response": {
         "subtype": "success", "request_id": request_id, "response": response}});
     format!("{line}\n")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Complete,
-    Interrupted,
-    Failed,
-}
-
-impl Outcome {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Outcome::Complete => "complete",
-            Outcome::Interrupted => "interrupted",
-            Outcome::Failed => "failed",
-        }
-    }
 }
 
 /// One turn for one agent.
@@ -132,9 +83,9 @@ impl AskBridge {
             "command": self.exe,
             "args": ["mcp"],
             "env": {
-                crate::mcp::ENV_SOCKET: self.socket,
-                crate::mcp::ENV_CALLER: self.caller,
-                crate::mcp::ENV_TOKEN: self.token,
+                crate::domain::ask::ENV_SOCKET: self.socket,
+                crate::domain::ask::ENV_CALLER: self.caller,
+                crate::domain::ask::ENV_TOKEN: self.token,
             }
         }}})
         .to_string()
@@ -151,7 +102,7 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
     let mut cmd = Command::new(&turn.cmd);
     cmd.current_dir(&turn.cwd);
     if turn.mirror {
-        for var in crate::worktree::REPO_ENV {
+        for var in crate::domain::cli::REPO_ENV {
             cmd.env_remove(var);
         }
     }
@@ -238,17 +189,17 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
                     "-c",
                     &format!(
                         r#"mcp_servers.roundtable.env_vars=["{}","{}","{}"]"#,
-                        crate::mcp::ENV_SOCKET,
-                        crate::mcp::ENV_CALLER,
-                        crate::mcp::ENV_TOKEN
+                        crate::domain::ask::ENV_SOCKET,
+                        crate::domain::ask::ENV_CALLER,
+                        crate::domain::ask::ENV_TOKEN
                     ),
                     // `exec` has no one to approve a tool call: `ask` alone is preapproved (ADR 0007).
                     "-c",
                     r#"mcp_servers.roundtable.tools.ask.approval_mode="approve""#,
                 ]);
-                cmd.env(crate::mcp::ENV_SOCKET, &bridge.socket)
-                    .env(crate::mcp::ENV_CALLER, &bridge.caller)
-                    .env(crate::mcp::ENV_TOKEN, &bridge.token);
+                cmd.env(crate::domain::ask::ENV_SOCKET, &bridge.socket)
+                    .env(crate::domain::ask::ENV_CALLER, &bridge.caller)
+                    .env(crate::domain::ask::ENV_TOKEN, &bridge.token);
             }
             // The sandbox is set through `-c` because `exec resume` has no `-s`.
             if turn.writable {
@@ -330,7 +281,7 @@ fn parse_claude(v: &Value) -> Vec<PEvent> {
                 (None, None) => vec![],
             }
         }
-        (Some("rate_limit_event"), _) => crate::limits::from_claude(v, now_ms())
+        (Some("rate_limit_event"), _) => crate::domain::limits::from_claude(v, now_ms())
             .map(|l| vec![PEvent::Limits(l)])
             .unwrap_or_default(),
         // Claude's `result`: its Usage ends the turn; an error comes first, so the runner
@@ -432,12 +383,12 @@ fn now_ms() -> u64 {
 
 /// Codex's limits for `thread_id` from its own session file (ADR 0014), or `None` when the
 /// file or its shape is not what 0.172 writes: never an error.
-fn codex_limits(thread_id: &str) -> Option<crate::limits::Limits> {
+fn codex_limits(thread_id: &str) -> Option<crate::domain::limits::Limits> {
     let home = std::env::var_os("CODEX_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| dirs::home_dir().map(|h| h.join(".codex")))?;
-    let file = crate::limits::codex_session_file(&home, thread_id)?;
-    let limits = read_tail(&file, crate::limits::from_codex_session);
+    let file = codex_session_file(&home, thread_id)?;
+    let limits = read_tail(&file, crate::domain::limits::from_codex_session);
     if limits.is_none() {
         tracing::debug!(file = %file.display(), "no Codex limits in the session file");
     }
@@ -508,26 +459,6 @@ fn bounded(s: &str) -> String {
         n if n > MAX_RAW_TEXT => format!("[{n} characters omitted]"),
         _ => s.to_string(),
     }
-}
-
-/// Whether a CLI's error text says the model itself is the problem (ADR 0028): unknown,
-/// unavailable to the account, or rejected. Any other failure is transient. A heuristic until
-/// recorded CLI error fixtures pin the wording of each version.
-pub fn is_model_failure(text: &str) -> bool {
-    let text = text.to_lowercase();
-    text.contains("model")
-        && [
-            "not found",
-            "does not exist",
-            "not exist",
-            "not available",
-            "unknown model",
-            "not supported",
-            "invalid model",
-            "no access",
-        ]
-        .iter()
-        .any(|p| text.contains(p))
 }
 
 /// A Claude tool call as text: the tool and its main argument (a path or command) on the first
@@ -878,6 +809,36 @@ fn codex_project_config(cwd: &std::path::Path) -> Option<PathBuf> {
         .map(|dir| dir.join(".codex").join("config.toml"))
         .filter(|path| Some(path) != user_config.as_ref())
         .find(|path| path.exists())
+}
+
+/// The session file of Codex thread `thread_id` under `codex_home`
+/// (`sessions/YYYY/MM/DD/rollout-*-<thread_id>.jsonl`), newest day first.
+pub fn codex_session_file(codex_home: &Path, thread_id: &str) -> Option<std::path::PathBuf> {
+    let suffix = format!("-{thread_id}.jsonl");
+    let sorted = |dir: &Path| -> Vec<std::path::PathBuf> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        v.sort_unstable_by(|a, b| b.cmp(a));
+        v
+    };
+    for year in sorted(&codex_home.join("sessions")) {
+        for month in sorted(&year) {
+            for day in sorted(&month) {
+                if let Some(file) = sorted(&day).into_iter().find(|f| {
+                    f.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(&suffix))
+                }) {
+                    return Some(file);
+                }
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

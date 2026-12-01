@@ -1,5 +1,5 @@
 use super::*;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crate::app::{KeyCode, KeyEvent, KeyModifiers};
 
 /// A loop runtime over a fresh data folder, with no checkout lock.
 fn runtime(root: &std::path::Path) -> Runtime {

@@ -7,6 +7,12 @@ use serde::Deserialize;
 
 use crate::domain::cli;
 
+/// Defaults when `models.toml` doesn't say (ADR 0005).
+pub const DEFAULT_CONTEXT_WINDOW: u64 = 8_192;
+pub const DEFAULT_MAX_OUTPUT: u64 = 4_096;
+pub const DEFAULT_CONNECT_TIMEOUT_S: u64 = 10;
+pub const DEFAULT_IDLE_TIMEOUT_S: u64 = 120;
+
 /// Written on first run. Comments survive later edits (`toml_edit`).
 pub const DEFAULT_FILE: &str = r#"# roundtable model registry (ADR 0011).
 # Edits apply live while roundtable runs. A file with an error is not applied at all:
