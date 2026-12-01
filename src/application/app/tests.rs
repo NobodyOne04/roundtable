@@ -3122,3 +3122,24 @@ fn an_http_models_failure_never_makes_it_unavailable_whatever_its_wording() {
         "{effects:?}"
     );
 }
+
+#[test]
+fn a_later_stderr_note_does_not_hide_an_earlier_model_rejection() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "@codex go");
+    app.update(agent(
+        "codex",
+        PEvent::Error("model not found: gpt-x".into()),
+    ));
+    app.update(agent(
+        "codex",
+        PEvent::Error("(the last stderr line was too long to show)".into()),
+    ));
+    app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+    let effects = type_line(&mut app, "@codex again");
+    assert!(
+        started(&effects).is_empty(),
+        "still recognised as a model failure"
+    );
+}

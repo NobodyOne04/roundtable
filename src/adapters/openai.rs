@@ -821,6 +821,12 @@ fn without_url(err: &reqwest::Error) -> String {
 /// Resolves a key reference from `models.toml` (ADR 0011): `env:<VAR>` or
 /// `keyring:<name>` (service `roundtable`). Done per request, so a changed key is used at
 /// once. The error names the source, never a value. Blocking: call off the UI loop.
+/// Whitespace is never part of a key (an env var often ends with a newline); trimmed, so no
+/// trimming of text later can split a key either.
+fn trimmed_key(key: String) -> String {
+    key.trim().to_string()
+}
+
 pub fn resolve_key(reference: &str) -> Result<String, String> {
     let key = if let Some(var) = reference.strip_prefix("env:") {
         std::env::var(var).map_err(|_| format!("environment variable {var} is not set"))?
@@ -831,9 +837,7 @@ pub fn resolve_key(reference: &str) -> Result<String, String> {
     } else {
         return Err(format!("`{reference}` is not a key reference"));
     };
-    // Whitespace is never part of a key (an env var often ends with a newline); trimmed, so
-    // no trimming of text later can split a key either.
-    let key = key.trim().to_string();
+    let key = trimmed_key(key);
     if key.len() < MIN_KEY_LEN {
         return Err(format!(
             "the key from {reference} is shorter than {MIN_KEY_LEN} characters; refused so it \

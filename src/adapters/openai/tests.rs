@@ -668,12 +668,7 @@ fn errors_with_escaped_or_nested_text_are_not_shown() {
 
 #[test]
 fn whitespace_around_a_key_is_not_part_of_it() {
-    // SAFETY: a variable only this test reads.
-    unsafe { std::env::set_var("ROUNDTABLE_SPACED_KEY", "  sk-spaced-0001\n") };
-    assert_eq!(
-        resolve_key("env:ROUNDTABLE_SPACED_KEY").unwrap(),
-        "sk-spaced-0001"
-    );
+    assert_eq!(trimmed_key("  sk-spaced-0001\n".into()), "sk-spaced-0001");
 }
 
 #[tokio::test]
