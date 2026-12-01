@@ -1529,6 +1529,10 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                     .then(|| event.from.id.clone());
                     // A `/compact` checkpoint takes effect only once it is on disk (ADR 0021).
                     let checkpoint = (event.payload["subkind"] == "compact").then_some(link.key);
+                    // A `/handoff` intent lets its summary or dispatch start only once on disk.
+                    let handoff = (event.kind == transcript::Kind::Status
+                        && event.payload.get("handoff").is_some())
+                    .then_some(link.key);
                     // An accepted ask is acknowledged only once it is on disk (ADR 0035).
                     let ask = (event.kind == transcript::Kind::Handoff
                         && event.payload["type"] == "ASK"
@@ -1542,6 +1546,9 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                             if let Some(key) = ask {
                                 local.push_back(Event::AskSaved(key));
                             }
+                            if let Some(key) = handoff {
+                                local.push_back(Event::HandoffSaved(key));
+                            }
                             if let Some(id) = reply_of
                                 && let Err(err) = rt.end_writer(&id)
                             {
@@ -1554,6 +1561,9 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                             local.push_back(Event::Notice(format!("transcript: {err:#}")));
                             if let Some(key) = ask {
                                 local.push_back(Event::AskFailed(key));
+                            }
+                            if let Some(key) = handoff {
+                                local.push_back(Event::HandoffFailed(key));
                             }
                             if let Some(id) = reply_of {
                                 // The reply isn't on disk: keep the marker (fail closed),

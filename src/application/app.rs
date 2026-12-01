@@ -96,6 +96,10 @@ pub enum Event {
     /// The checkpoint recorded with this `Link` key is on disk (ADR 0021): only now does it
     /// take effect.
     CheckpointSaved(u64),
+    /// A `/handoff` intent (its `Link` key) is on disk: the summary or dispatch may start.
+    HandoffSaved(u64),
+    /// A `/handoff` intent could not be written: nothing is sent.
+    HandoffFailed(u64),
     /// An accepted ask's record is on disk (or was not): only then is it acknowledged.
     AskSaved(u64),
     AskFailed(u64),
@@ -664,6 +668,8 @@ enum Stage {
     Reading,
     /// Asked y/n; the prompt to send on yes.
     Confirm(String),
+    /// The intent is being written; the prompt goes out once it is on disk (ADR 0020).
+    Saving(String),
     /// The summarizer's turn is running.
     Summary,
     /// `<target>`'s turn is running.
@@ -1010,6 +1016,8 @@ impl App {
                 usage,
             } => self.compacted(&id, key, upto, result, usage),
             Event::CheckpointSaved(key) => self.checkpoint_saved(key),
+            Event::HandoffSaved(key) => self.handoff_saved(key),
+            Event::HandoffFailed(key) => self.handoff_failed(key),
             Event::AskSaved(key) => self.ask_saved(key),
             Event::AskFailed(key) => self.ask_failed(key),
             Event::Report(text)

@@ -34,6 +34,18 @@ pub fn render(title: &str, events: &[EventLine], offset_at: impl Fn(i64) -> i64)
 /// The thread's entries in order, as `render` writes them (without its title line).
 pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entry> {
     let local = |ts: u64| ts.saturating_add_signed(offset_at((ts / 1000) as i64) * 1000);
+    // Who a message or an ask actually reached: a delivery sent to that exact destination,
+    // linked to it. Being named as a recipient is not enough: a delivery can be refused
+    // (a disabled model, a blocked ask), and `/handoff` must not count that as seen.
+    let delivered: std::collections::HashSet<(u64, &str, Option<&str>)> = events
+        .iter()
+        .filter(|e| e.kind == Kind::Delivery && e.payload["status"] == "sent")
+        .filter_map(|e| e.turn.map(|turn| (turn, e)))
+        .flat_map(|(turn, e)| {
+            e.to.iter()
+                .map(move |p| (turn, p.id.as_str(), p.identity.as_deref()))
+        })
+        .collect();
     let mut list = vec![];
     for e in events {
         let mut out = String::new();
@@ -105,10 +117,24 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
             // Bookkeeping lines: deliveries, settles, approvals, registry notes.
             _ => continue,
         }
+        // A message from the user, or an ask, reached only the recipients a delivery proves.
+        let reached = match e.kind {
+            Kind::Msg if e.from.id == "user" => true,
+            Kind::Handoff => e.payload["type"] != "REPLY",
+            _ => false,
+        };
+        let to = if reached {
+            e.to.iter()
+                .filter(|p| delivered.contains(&(e.seq, p.id.as_str(), p.identity.as_deref())))
+                .cloned()
+                .collect()
+        } else {
+            e.to.clone()
+        };
         list.push(Entry {
             text: out,
             from: e.from.clone(),
-            to: e.to.clone(),
+            to,
             message,
         });
     }
@@ -227,6 +253,28 @@ mod tests {
             ),
         ];
         insta::assert_snapshot!(render("review", &events, |_| 0));
+    }
+
+    #[test]
+    fn a_recipient_saw_a_message_only_if_its_delivery_was_sent() {
+        let msg = event(1, "user", &["codex"], Kind::Msg, json!({ "text": "draft" }));
+        // Refused (a disabled model): no delivery. The entry names no recipient.
+        let alone = entries(std::slice::from_ref(&msg), |_| 0);
+        assert!(alone[0].to.is_empty(), "{:?}", alone[0].to);
+        // Sent: the delivery, linked to the message, proves it.
+        let mut delivery = event(
+            2,
+            "router",
+            &["codex"],
+            Kind::Delivery,
+            json!({ "status": "sent" }),
+        );
+        delivery.turn = Some(1);
+        let both = entries(&[msg, delivery], |_| 0);
+        assert_eq!(
+            both[0].to.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["codex"]
+        );
     }
 
     #[test]

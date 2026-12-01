@@ -260,7 +260,23 @@ impl App {
             turn: 0,
             parent: 0,
         });
-        let mut effects = vec![intent];
+        // Nothing goes out until the intent is on disk (ADR 0020): `handoff_saved` goes on.
+        if let Some(h) = &mut self.handoff {
+            h.stage = Stage::Saving(prompt);
+        }
+        vec![intent]
+    }
+
+    /// The loop wrote the handoff's intent: the summary starts, or for `raw` the dispatch.
+    pub(super) fn handoff_saved(&mut self, key: u64) -> Vec<Effect> {
+        let Some(h) = self.handoff.clone().filter(|h| h.key == key) else {
+            return vec![];
+        };
+        let Stage::Saving(prompt) = h.stage.clone() else {
+            return vec![];
+        };
+        let line = format!("handoff {} → {}", h.summarizer, h.target);
+        let mut effects = vec![];
         if h.raw.is_some() {
             effects.extend(self.handoff_dispatch(prompt));
             return effects;
@@ -287,6 +303,14 @@ impl App {
         // Read-only, even for the writer: a summary edits nothing.
         effects.extend(self.handoff_turn(&p.id, prompt, h.key));
         effects
+    }
+
+    /// The intent could not be written: the handoff stops before anything is sent.
+    pub(super) fn handoff_failed(&mut self, key: u64) -> Vec<Effect> {
+        if !self.handoff.as_ref().is_some_and(|h| h.key == key) {
+            return vec![];
+        }
+        self.handoff_drop("the handoff could not be recorded; nothing was sent".into())
     }
 
     /// Step 2: the message to the target, after rechecking it is still what was pinned.
