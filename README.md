@@ -279,31 +279,22 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 | 20 | [0019](docs/adr/0019-fork.adr) | `/fork`: branch the thread (waits for a recorded Codex `exec fork` fixture) | |
 | 21 | [0026](docs/adr/0026-archminimal-colours.adr) | Archminimal colours on the ANSI palette, rounded borders | done |
 | 22 | [0035](docs/adr/0035-shared-space-and-point-to-point-messages.adr) | Asks between models: async, queued, owed replies, notes, nesting by depth (temporary; live check pending) | done |
+| 23 | [0029](docs/adr/0029-instance-identity.adr) | Instance identity: a re-added instance never inherits old approvals | done |
+| 24 | [0032](docs/adr/0032-instance-lifecycle.adr) | `/model remove`, refused while the instance is the default, the writer or in `[talk].allow` (mirror cleanup still manual) | done |
+| 25 | [0031](docs/adr/0031-writer-with-several-instances.adr) | One writer per checkout among several instances | done |
+| 26 | [0027](docs/adr/0027-agent-instances.adr) | An instance is one registry entry, with a `name` | done |
+| 27 | [0030](docs/adr/0030-instance-display-names.adr) | Display names, unique | done |
+| 28 | [0028](docs/adr/0028-cli-model-selection.adr) | The model is free text, checked when a turn runs; a rejected model marks the instance unavailable (a heuristic until CLI error fixtures pin the wording) | done |
+| 29 | [0033](docs/adr/0033-usage-per-instance.adr) | `/usage` grouped by model, one plan window per account | done |
+| 30 | [0034](docs/adr/0034-instance-add-and-remove.adr) | Add and remove CLI instances from the chat | done |
+| 31 | [0036](docs/adr/0036-instance-presentation.adr) | Instances shown by name | done |
+| 32 | [0037](docs/adr/0037-code-layout.adr) | Code layout: domain, application, adapters, infra; the layer rule checked in CI | done |
+| 33 | [0038](docs/adr/0038-no-panics-in-product-code.adr) | Product code never panics: clippy denies `unwrap`, `expect`, `panic!` | done |
 
-### Next, by priority (each with its own ADR; proposals await review)
+### Waiting
 
-**Priority 1: safety, before several instances (accepted; built, see each ADR's status)**
-
-- [0029](docs/adr/0029-instance-identity.adr): instance identity. Built: the token and the removal tombstone; writing tokens waits for the add flow.
-- [0032](docs/adr/0032-instance-lifecycle.adr): removing an instance. Built: `/model remove`; mirror cleanup is still manual.
-- [0031](docs/adr/0031-writer-with-several-instances.adr): one writer per checkout. Built through the removal refusals.
-
-**Priority 2: the instance model (accepted; built, see each ADR's status)**
-
-- [0027](docs/adr/0027-agent-instances.adr): an instance is one registry entry, with a `name` field. Built: the field; the add wizard is 0034.
-- [0030](docs/adr/0030-instance-display-names.adr): display names, unique. Built: the rules on parse.
-- [0028](docs/adr/0028-cli-model-selection.adr): the model is free text, checked when a turn runs. Built: model errors mark an instance unavailable; the classifier waits for CLI fixtures.
-
-**Priority 3: the chat**
-
-- [0034](docs/adr/0034-instance-add-and-remove.adr): add and remove instances from the chat.
-- [0036](docs/adr/0036-instance-presentation.adr): how instances are shown.
-
-**Waiting on a decision**
-
-- [0033](docs/adr/0033-usage-per-instance.adr): plan limits per provider or per instance (amends 0014).
-- [0019](docs/adr/0019-fork.adr): `/fork`, waits for a recorded Codex fixture.
-- [0023](docs/adr/0023-acp-adapter.adr): ACP adapter, deferred until there is an agent to seat.
+- [0019](docs/adr/0019-fork.adr): `/fork`, waits for a recorded Codex `exec fork` fixture where the parent advances after the fork.
+- [0023](docs/adr/0023-acp-adapter.adr): an ACP adapter, deferred until there is an agent to seat, with a verified read-only mode and a recorded fixture.
 
 ## License
 
