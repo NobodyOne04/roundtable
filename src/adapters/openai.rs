@@ -427,9 +427,9 @@ where
         let code = error_code(&body.text);
         let mut classified = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
         // An echoed key is not a reason: a key spelling `context_length` must not trigger a
-        // retry. A space, so the text either side can't join into such a phrase either.
+        // retry. A marker, so the text either side can't join into such a phrase either.
         if let Some(key) = key.filter(|k| !k.is_empty()) {
-            classified = classified.replace(key, " ");
+            classified = classified.replace(key, "[key]");
         }
         let too_long = status.as_u16() == 400 && context_limit(&code, &classified.to_lowercase());
         // Its own key is masked here; every other known key, and the cut for showing, come
@@ -709,7 +709,13 @@ pub async fn list_models(
     }
     let response = request.send().await.map_err(|e| without_url(&e))?;
     let status = response.status();
-    let body = bounded_body(response, MAX_MODEL_LIST).await;
+    // An error reads no more than any error body; only a list may be large.
+    let cap = if status.is_success() {
+        MAX_MODEL_LIST
+    } else {
+        MAX_ERROR_BODY
+    };
+    let body = bounded_body(response, cap).await;
     if !status.is_success() {
         // The loop then redacts every other known key and cuts it for showing.
         return Err(format!("{status}: {}", error_text(&body)));

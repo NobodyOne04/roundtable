@@ -108,12 +108,10 @@ pub fn spellings(key: &str) -> Vec<String> {
     all
 }
 
-/// `text` with every known key, in any of its `spellings`, replaced by
-/// `[redacted:<reference>]`. Matches are found in the original text and overlapping ones are
-/// merged first, so no order of replacement can leave a piece of a key behind.
-pub fn redact_str(text: &str, secrets: &[(String, String)]) -> String {
+/// Every whole match of every known key, in any of its `spellings`: (start, end, reference).
+fn match_spans<'a>(text: &str, secrets: &'a [(String, String)]) -> Vec<(usize, usize, &'a str)> {
     // Keys shorter than 8 are refused when resolved, so any non-empty one counts.
-    let mut spans: Vec<(usize, usize, &str)> = vec![];
+    let mut spans = vec![];
     for (key, reference) in secrets.iter().filter(|(key, _)| !key.is_empty()) {
         for spelling in spellings(key) {
             for (at, _) in text.match_indices(spelling.as_str()) {
@@ -121,6 +119,14 @@ pub fn redact_str(text: &str, secrets: &[(String, String)]) -> String {
             }
         }
     }
+    spans
+}
+
+/// `text` with every known key, in any of its `spellings`, replaced by
+/// `[redacted:<reference>]`. Matches are found in the original text and overlapping ones are
+/// merged first, so no order of replacement can leave a piece of a key behind.
+pub fn redact_str(text: &str, secrets: &[(String, String)]) -> String {
+    let mut spans = match_spans(text, secrets);
     if spans.is_empty() {
         return text.to_string();
     }
@@ -170,7 +176,13 @@ impl StreamRedactor {
             .map(|(key, _)| held_prefix(&self.pending, key))
             .max()
             .unwrap_or(0);
-        let cut = self.pending.len() - hold;
+        let mut cut = self.pending.len() - hold;
+        // Never inside a whole key: a key that ends like it (or another key) starts would be
+        // split, its head released unmatched and its tail released later.
+        let spans = match_spans(&self.pending, secrets);
+        while let Some(&(start, _, _)) = spans.iter().find(|&&(s, e, _)| s < cut && cut < e) {
+            cut = start;
+        }
         let ready: String = self.pending.drain(..cut).collect();
         redact_str(&ready, secrets)
     }
@@ -291,6 +303,14 @@ mod tests {
         shown.push_str(&r.push("-longer-01 done", &both));
         shown.push_str(&r.flush(&both));
         assert_eq!(shown, "echo [redacted:env:L] done");
+        // A key that ends with its own first character, pushed at the end of a chunk.
+        let same = vec![("abc-XYZ-a".to_string(), "env:A".to_string())];
+        for split in [vec!["x abc-XYZ-a", " done"], vec!["x abc-XYZ-a"]] {
+            let mut r = StreamRedactor::default();
+            let mut shown: String = split.iter().map(|c| r.push(c, &same)).collect();
+            shown.push_str(&r.flush(&same));
+            assert!(!shown.contains("XYZ"), "{shown}");
+        }
     }
 
     #[test]
