@@ -189,9 +189,10 @@ pub async fn run(id: String, chat: Chat, tx: mpsc::Sender<Event>, cancel: Cancel
             }
         };
         let mut reason = None;
+        // Counted as `fit` counts it: a few tokens per message for the role and separators.
         let sent: u64 = messages
             .iter()
-            .map(|m| estimate(m["content"].as_str().unwrap_or_default()))
+            .map(|m| estimate(m["content"].as_str().unwrap_or_default()) + 4)
             .sum();
         let attempt = tokio::select! {
             _ = cancel.cancelled() => Attempt::Done(Outcome::Interrupted),
