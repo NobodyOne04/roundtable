@@ -24,6 +24,10 @@ IO_STD = {"fs", "process", "net", "os"}
 ROOTS = ("crate", "std") + tuple(sorted(IO_CRATES))
 
 
+RAW = re.compile(r'[bc]?r(#*)"')
+CHAR = re.compile(r"'(\\.|\\u\{[0-9a-fA-F]+\}|[^\\'])'")
+
+
 def blank(text):
     """Comments and string/char literals become spaces; newlines stay, so lines still count."""
     out, i, n = [], 0, len(text)
@@ -41,10 +45,9 @@ def blank(text):
                 elif text.startswith("*/", j): depth -= 1; j += 2
                 else: j += 1
             out.append(keep(text[i:j])); i = j
-        elif re.match(r'[bc]?r(#*)"', text[i:i + 40]) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-            m = re.match(r'[bc]?r(#*)"', text[i:])
+        elif (m := RAW.match(text, i)) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
             end = '"' + m.group(1)
-            j = text.find(end, i + m.end())
+            j = text.find(end, m.end())
             j = n if j < 0 else j + len(end)
             out.append(keep(text[i:j])); i = j
         elif c == '"':
@@ -52,9 +55,8 @@ def blank(text):
             while j < n and text[j] != '"':
                 j += 2 if text[j] == "\\" else 1
             out.append(keep(text[i:j + 1])); i = j + 1
-        elif c == "'" and re.match(r"'(\\.|\\u\{[0-9a-fA-F]+\}|[^\\'])'", text[i:i + 12]):
-            m = re.match(r"'(\\.|\\u\{[0-9a-fA-F]+\}|[^\\'])'", text[i:])
-            out.append(keep(text[i:i + m.end()])); i += m.end()
+        elif c == "'" and (m := CHAR.match(text, i)):
+            out.append(keep(text[i:m.end()])); i = m.end()
         else:
             out.append(c); i += 1
     return "".join(out)
@@ -62,7 +64,8 @@ def blank(text):
 
 def drop_test_modules(text):
     """Inline `#[cfg(test)] mod x { .. }` bodies become spaces (lines kept)."""
-    for m in reversed(list(re.finditer(r"#\[cfg\(test\)\]\s*mod\s+\w+\s*\{", text))):
+    test_mod = r"#\[cfg\(test\)\](?:\s*#\[[^\]]*\])*\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{"
+    for m in reversed(list(re.finditer(test_mod, text))):
         depth, j = 1, m.end()
         while j < len(text) and depth:
             depth += {"{": 1, "}": -1}.get(text[j], 0); j += 1
@@ -103,10 +106,15 @@ def paths_in(code):
     """(line, path) for every `use` path and every path written inline."""
     found = []
     line_of = lambda pos: code.count("\n", 0, pos) + 1
-    for m in re.finditer(r"\buse\s+([^;]+);", code):
-        for p in expand(m.group(1)):
+    item = r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?use[ \t]+([^;$]+);"
+    for m in re.finditer(item, code):
+        try:
+            paths = expand(m.group(1))
+        except ValueError:
+            continue  # not an import after all (a macro body); inline paths are still read
+        for p in paths:
             found.append((line_of(m.start()), p))
-    for m in re.finditer(r"(?<![\w:])(?:::)?(" + "|".join(ROOTS) + r")((?:::\w+)+)", code):
+    for m in re.finditer(r"(?<!\w)(?<!::)(?:::)?(" + "|".join(ROOTS) + r")((?:::\w+)+)", code):
         found.append((line_of(m.start()), m.group(1) + m.group(2)))
     return found
 
@@ -185,6 +193,11 @@ def self_test():
         ("domain", None, "const C: &CStr = cr#\"a\"b\"#;\nuse std::fs;", 1),
         ("domain", None, "const B: &[u8] = br#\"a\"b\"#;\nuse std::fs;", 1),
         ("domain", None, "fn f() { crate::domain::cli::Kind::Claude; }", 0),
+        ("domain", None, "macro_rules! m { (use $path:path) => { use $path; }; }\nuse std::path::Path;", 0),
+        ("domain", None, "#[cfg(test)]\n#[allow(dead_code)]\nmod tests {\n    use std::{fs, path::Path};\n}", 0),
+        ("domain", None, "const R: &str = r" + "#" * 45 + "\"a\"b\"" + "#" * 45 + ";\nuse std::fs;", 1),
+        ("domain", None, "define!(File:std::fs::File);", 1),
+        ("domain", None, "fn f() { a::std::fs::x(); }", 0),
     ]
     bad = 0
     for layer, module, code, want in cases:
