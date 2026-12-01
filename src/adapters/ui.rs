@@ -12,11 +12,11 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use roundtable::agent::Outcome;
-use roundtable::app::{App, ChatLine, Focus, LineKind};
+use crate::agent::Outcome;
+use crate::app::{App, ChatLine, Focus, LineKind};
 
 /// Side panes only where the chat keeps at least 60 columns (ADR 0009).
-use roundtable::app::WIDE;
+use crate::app::WIDE;
 const THREADS_WIDTH: u16 = 26;
 const CONTEXT_WIDTH: u16 = 30;
 /// The input box's most rows of text; a longer input shows its last rows.
@@ -131,7 +131,7 @@ pub fn draw(frame: &mut Frame, app: &App) -> usize {
         ),
         // Plan windows at 80% or more (ADR 0014); the clock is read here, not in `App`.
         Span::styled(
-            roundtable::limits::warnings(
+            crate::limits::warnings(
                 &app.shown_limits(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -360,10 +360,10 @@ fn draw_context(frame: &mut Frame, app: &App, area: Rect) {
         // A full plan window blocks the CLI until it resets (ADR 0014).
         let limited = limits
             .get(&r.id)
-            .and_then(|l| roundtable::limits::blocked_until(l, now))
+            .and_then(|l| crate::limits::blocked_until(l, now))
             .map(|until| {
-                let local = |s: i64| roundtable::limits::local_ms(s, crate::utc_offset_at);
-                roundtable::limits::when(local(until), local(now as i64 / 1000))
+                let local = |s: i64| crate::limits::local_ms(s, utc_offset_at);
+                crate::limits::when(local(until), local(now as i64 / 1000))
             });
         // The name (ADR 0036), then the id it routes by and the model it runs.
         rows.push(Line::from(vec![
@@ -618,61 +618,17 @@ pub fn markdown(text: &str) -> Vec<Line<'static>> {
     lines
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn plain(lines: &[Line]) -> Vec<String> {
-        lines
-            .iter()
-            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
-            .collect()
-    }
-
-    #[test]
-    fn input_wraps_by_display_width() {
-        assert_eq!(input_lines("", 10), ["> "]);
-        assert_eq!(input_lines("hi", 10), ["> hi"]);
-        // Exactly full: the cursor goes on a fresh row.
-        assert_eq!(input_lines("12345678", 10), ["> 12345678", ""]);
-        assert_eq!(input_lines("123456789", 10), ["> 12345678", "9"]);
-        assert_eq!(input_lines("ab\ncd", 10), ["> ab", "cd"]);
-        assert_eq!(input_lines("ab\n", 10), ["> ab", ""]);
-        // Wide characters take two columns and never split across rows.
-        assert_eq!(input_lines("日本語です", 7), ["> 日本", "語です"]);
-        // A joined emoji is one grapheme: it moves to the next row whole.
-        assert_eq!(input_lines("abc👩‍💻", 6), ["> abc", "👩‍💻"]);
-        // A width of zero still makes progress.
-        assert_eq!(input_lines("ab", 0).len(), 5);
-    }
-
-    #[test]
-    fn markdown_keeps_the_text_and_marks_its_structure() {
-        let lines = markdown(
-            "# Title\n\nSome **bold** and `code`.\n\n- one\n- two\n\n3. three\n4. four\n\n```rust\nlet x = 1;\n```",
-        );
-        assert_eq!(
-            plain(&lines),
-            [
-                "Title",
-                "Some bold and code.",
-                "• one",
-                "• two",
-                "3. three",
-                "4. four",
-                "  rust",
-                "  let x = 1;"
-            ]
-        );
-        let bold = &lines[1].spans[1];
-        assert_eq!(bold.content, "bold");
-        assert!(bold.style.add_modifier.contains(Modifier::BOLD));
-    }
-
-    #[test]
-    fn helpers() {
-        assert_eq!(bar(0.5, 4), "██░░");
-        assert_eq!(short(41_200), "41k");
-        assert_eq!(clip("a long title here", 6), "a lon…");
+/// The local time zone's offset from UTC at Unix second `at`, in seconds: its own, so a
+/// time after a daylight-saving change is shown right.
+pub fn utc_offset_at(at: i64) -> i64 {
+    // SAFETY: `localtime_r` only writes into the `tm` we pass; a null result leaves it zeroed.
+    unsafe {
+        let at = at as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&at, &mut tm);
+        tm.tm_gmtoff
     }
 }
+
+#[cfg(test)]
+mod tests;

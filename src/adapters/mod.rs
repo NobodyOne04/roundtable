@@ -3,3 +3,4 @@
 pub mod agent;
 pub mod mcp;
 pub mod openai;
+pub mod ui;

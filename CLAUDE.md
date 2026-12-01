@@ -10,8 +10,9 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 
 ## Layout
 - Layers (ADR 0037): `src/domain/` (pure, no I/O), `src/application/` (App, Event, Effect), `src/adapters/` (CLIs, HTTP, MCP), `src/infra/` (files, locks, git, processes). Inner layers never name outer ones; old paths (`crate::app`, ...) are re-exported from `lib.rs` during the migration.
-- `src/ui.rs`: drawing: panes, chat lines, Markdown, status line (ADR 0009). The binary only; logic stays in the library.
-- `src/main.rs`: entry point, terminal setup/teardown, the event loop and its source tasks (terminal input, tick, the `ask` socket); screen snapshots in `src/snapshots/`.
+- `src/adapters/ui.rs`: drawing: panes, chat lines, Markdown, status line (ADR 0009), and the local UTC offset for shown times; screen snapshots in `src/adapters/ui/snapshots/`.
+- `src/main.rs`: entry point only: arguments, terminal setup/teardown (raw mode, bracketed paste, panic hook), then `runner::prepare` and `runner::run`.
+- `src/infra/runner.rs`: the event loop, its source tasks (terminal input, tick, the `ask` socket, the registry watcher), `Runtime` and the effect runner (ADR 0002).
 - `src/lib.rs`: the library (all logic); `main.rs` only runs the terminal.
 - `src/adapters/agent.rs`: Claude Code and Codex adapters (command + JSON parser) and the process runner: process group, cancel, reap (ADR 0004).
 - `tests/fixtures/`: recorded CLI output per version (`claude-<ver>-turnN.jsonl`, `codex-<ver>-turnN.jsonl`), stripped of paths and account fields.

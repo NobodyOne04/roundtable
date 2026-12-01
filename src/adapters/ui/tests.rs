@@ -1,70 +1,62 @@
 use super::*;
+use crate::agent::PEvent;
+use crate::app::{Effect, Event};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-/// A loop runtime over a fresh data folder, with no checkout lock.
-fn runtime(root: &std::path::Path) -> Runtime {
-    Runtime {
-        store: Store::open(root).unwrap(),
-        thread: None,
-        keys: HashMap::new(),
-        viewing: None,
-        approvals: HashMap::new(),
-        sessions: BTreeMap::new(),
-        turn_cwd: HashMap::new(),
-        checkout_error: None,
-        cleaning: HashSet::new(),
-        syncs: Arc::new(()),
-        launch_sub: Some(PathBuf::new()),
-        turns: HashMap::new(),
-        cwd: root.into(),
-        checkout: root.into(),
-        lock: None,
-        writers: HashMap::new(),
-        data_root: root.into(),
-        secrets: vec![],
-        ask_socket: root.join("ask.sock"),
-        ask_tokens: HashMap::new(),
-        ask_files: HashMap::new(),
-        pending_asks: HashMap::new(),
-        next_ask: 1,
-        redactors: HashMap::new(),
-        threads_changed: false,
-        outside_repo: true,
-        models_path: root.join("models.toml"),
-        models_hash: None,
-        checked: HashMap::new(),
-    }
+fn plain(lines: &[Line]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+        .collect()
 }
 
 #[test]
-fn log_reads_a_thread_resumed_from_another_checkout() {
-    let dir = tempfile::tempdir().unwrap();
-    let other = tempfile::tempdir().unwrap();
-    let mut rt = runtime(dir.path());
-    let mut thread = rt.store.create_thread("elsewhere", other.path()).unwrap();
-    let mut app = App::default();
-    for code in [KeyCode::Char('h'), KeyCode::Char('i'), KeyCode::Enter] {
-        for effect in app.update(Event::Key(KeyEvent::new(code, KeyModifiers::NONE))) {
-            if let Effect::Record { event, durable, .. } = effect {
-                thread.append(event, durable).unwrap();
-            }
-        }
-    }
-    drop(thread);
-    assert!(matches!(
-        rt.resume(Some("1")),
-        Event::Resumed {
-            elsewhere: Some(_),
-            ..
-        }
-    ));
-    assert!(rt.thread.is_none(), "never opened for writing");
-    let path = rt.write_log().unwrap().expect("the shown thread is logged");
-    let text = fs::read_to_string(&path).unwrap();
-    fs::remove_file(&path).unwrap();
-    assert!(text.starts_with("# elsewhere · "), "{text}");
+fn input_wraps_by_display_width() {
+    assert_eq!(input_lines("", 10), ["> "]);
+    assert_eq!(input_lines("hi", 10), ["> hi"]);
+    // Exactly full: the cursor goes on a fresh row.
+    assert_eq!(input_lines("12345678", 10), ["> 12345678", ""]);
+    assert_eq!(input_lines("123456789", 10), ["> 12345678", "9"]);
+    assert_eq!(input_lines("ab\ncd", 10), ["> ab", "cd"]);
+    assert_eq!(input_lines("ab\n", 10), ["> ab", ""]);
+    // Wide characters take two columns and never split across rows.
+    assert_eq!(input_lines("日本語です", 7), ["> 日本", "語です"]);
+    // A joined emoji is one grapheme: it moves to the next row whole.
+    assert_eq!(input_lines("abc👩‍💻", 6), ["> abc", "👩‍💻"]);
+    // A width of zero still makes progress.
+    assert_eq!(input_lines("ab", 0).len(), 5);
+}
+
+#[test]
+fn markdown_keeps_the_text_and_marks_its_structure() {
+    let lines = markdown(
+        "# Title\n\nSome **bold** and `code`.\n\n- one\n- two\n\n3. three\n4. four\n\n```rust\nlet x = 1;\n```",
+    );
+    assert_eq!(
+        plain(&lines),
+        [
+            "Title",
+            "Some bold and code.",
+            "• one",
+            "• two",
+            "3. three",
+            "4. four",
+            "  rust",
+            "  let x = 1;"
+        ]
+    );
+    let bold = &lines[1].spans[1];
+    assert_eq!(bold.content, "bold");
+    assert!(bold.style.add_modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn helpers() {
+    assert_eq!(bar(0.5, 4), "██░░");
+    assert_eq!(short(41_200), "41k");
+    assert_eq!(clip("a long title here", 6), "a lon…");
 }
 
 #[test]
@@ -78,7 +70,7 @@ fn paging_moves_the_view_even_with_a_line_selected() {
     let draw = |app: &mut App| {
         let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
         let mut shown = 0;
-        terminal.draw(|frame| shown = ui::draw(frame, app)).unwrap();
+        terminal.draw(|frame| shown = draw(frame, app)).unwrap();
         app.update(Event::Viewport(shown));
         terminal.backend().buffer().content[..60]
             .iter()
@@ -132,19 +124,6 @@ fn paging_moves_the_view_even_with_a_line_selected() {
 }
 
 #[test]
-fn log_folders_differ_for_paths_that_differ_only_in_non_utf8_bytes() {
-    use std::os::unix::ffi::OsStrExt;
-    let a = Path::new(std::ffi::OsStr::from_bytes(b"/data/\xff"));
-    let b = Path::new(std::ffi::OsStr::from_bytes(b"/data/\xfe"));
-    assert_eq!(
-        a.display().to_string(),
-        b.display().to_string(),
-        "lossy alike"
-    );
-    assert_ne!(log_dir(a), log_dir(b));
-}
-
-#[test]
 fn a_chat_longer_than_u16_rows_still_shows_its_newest_line() {
     let mut app = App::default();
     for n in 0..70_000 {
@@ -165,14 +144,10 @@ fn a_chat_longer_than_u16_rows_still_shows_its_newest_line() {
     app.update(key(KeyCode::Char('g')));
     app.update(key(KeyCode::Char('g')));
     let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
-    terminal
-        .draw(|frame| shown = ui::draw(frame, &app))
-        .unwrap();
+    terminal.draw(|frame| shown = draw(frame, &app)).unwrap();
     app.update(Event::Viewport(shown));
     app.update(key(KeyCode::PageDown));
-    terminal
-        .draw(|frame| shown = ui::draw(frame, &app))
-        .unwrap();
+    terminal.draw(|frame| shown = draw(frame, &app)).unwrap();
     let top_row: String = terminal.backend().buffer().content[60..120]
         .iter()
         .map(|c| c.symbol())
@@ -220,7 +195,7 @@ fn g_in_a_huge_thread_list_shows_the_picked_thread() {
     let mut app = App::default();
     app.update(Event::Threads(
         (0..70_000)
-            .map(|n| roundtable::app::ThreadRow {
+            .map(|n| crate::app::ThreadRow {
                 id: format!("{n}"),
                 title: format!("thread {n}"),
                 day: "2026-11-25".into(),
@@ -238,131 +213,11 @@ fn g_in_a_huge_thread_list_shows_the_picked_thread() {
     assert!(text.contains("thread 69999"));
 }
 
-#[test]
-fn an_interrupt_meant_for_the_editor_does_not_kill_roundtable() {
-    let file = Path::new("/dev/null");
-    let sh = |script: &str| vec!["sh".to_string(), "-c".into(), script.into()];
-    // The "editor" interrupts roundtable (its parent): ignored while the guard is held.
-    let guard = InterruptGuard::hold();
-    assert_eq!(run_editor(&sh("kill -INT $PPID; exit 0"), file), Ok(()));
-    // The editor itself still gets the default action.
-    let err = run_editor(&sh("kill -INT $$; sleep 5"), file).unwrap_err();
-    assert!(err.contains("exited with"), "{err}");
-    drop(guard);
-}
-
-#[test]
-fn keys_are_hidden_inside_serialized_tool_input_too() {
-    let key = "ab\"cd\\efgh-SECRET";
-    let input = serde_json::json!({ "command": key }).to_string();
-    let shown = redact_text(input, &[(key.into(), "keyring:k".into())]);
-    assert!(!shown.contains("SECRET"), "{shown}");
-    assert!(shown.contains("[redacted:keyring:k]"), "{shown}");
-}
-
-#[test]
-fn log_writes_the_thread_to_an_owner_only_temp_file() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    let mut rt = runtime(dir.path());
-    assert!(rt.write_log().unwrap().is_none(), "no thread yet");
-    let mut app = App::default();
-    for code in [KeyCode::Char('h'), KeyCode::Char('i'), KeyCode::Enter] {
-        for effect in app.update(Event::Key(KeyEvent::new(code, KeyModifiers::NONE))) {
-            if let Effect::Record {
-                event,
-                durable,
-                link,
-            } = effect
-            {
-                rt.record(event, durable, link).unwrap();
-            }
-        }
-    }
-    let path = rt.write_log().unwrap().expect("a file");
-    let text = fs::read_to_string(&path).unwrap();
-    let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-    fs::remove_file(&path).unwrap();
-    assert!(text.starts_with("# hi · "), "{text}");
-    assert!(text.contains("\n\nhi\n"), "{text}");
-    assert_eq!(mode, 0o600);
-    assert!(path.starts_with(log_dir(dir.path())));
-    // Something the owner saved beside it is never treated as a snapshot.
-    let notes = log_dir(dir.path()).join("notes.md");
-    fs::write(&notes, "mine").unwrap();
-    assert!(log_files(dir.path()).all(|f| f != notes));
-    fs::remove_file(&notes).unwrap();
-    // Another spelling of the same data folder (a symlink) names the same log folder.
-    let link = tempfile::tempdir().unwrap();
-    let alias = link.path().join("alias");
-    std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
-    assert_eq!(log_dir(&alias), log_dir(dir.path()));
-    assert!(log_files(dir.path()).all(|f| f != path));
-    assert!(
-        log_files(Path::new("/elsewhere")).all(|f| !f.starts_with(log_dir(dir.path()))),
-        "another data folder's files are never listed"
-    );
-}
-
-#[test]
-fn records_carry_turn_and_parent_as_written_seqs() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut rt = runtime(dir.path());
-    let mut app = App::default();
-    let write = |effects: Vec<Effect>, rt: &mut Runtime| {
-        for effect in effects {
-            if let Effect::Record {
-                event,
-                durable,
-                link,
-            } = effect
-            {
-                rt.record(event, durable, link).unwrap();
-            }
-        }
-    };
-    // A status line first, so seqs and App keys can't line up by accident.
-    rt.record(transcript::settle_event(), true, Link::default())
-        .unwrap();
-    let mut typed = vec![];
-    for code in [KeyCode::Char('h'), KeyCode::Char('i'), KeyCode::Enter] {
-        typed.extend(app.update(Event::Key(KeyEvent::new(code, KeyModifiers::NONE))));
-    }
-    write(typed, &mut rt);
-    write(
-        app.update(Event::Agent(
-            "claude".into(),
-            roundtable::agent::PEvent::Done(roundtable::agent::Outcome::Complete),
-        )),
-        &mut rt,
-    );
-    let events = rt.thread.as_ref().unwrap().events().unwrap();
-    let by_kind = |kind| events.iter().find(|e| e.kind == kind).unwrap();
-    let msg = events
-        .iter()
-        .find(|e| e.kind == transcript::Kind::Msg && e.from.id == "user")
-        .unwrap();
-    let delivery = by_kind(transcript::Kind::Delivery);
-    let reply = events
-        .iter()
-        .find(|e| e.kind == transcript::Kind::Msg && e.from.id == "claude")
-        .unwrap();
-    assert_eq!((msg.turn, msg.parent), (None, None));
-    assert_eq!(
-        (delivery.turn, delivery.parent),
-        (Some(msg.seq), Some(msg.seq))
-    );
-    assert_eq!(
-        (reply.turn, reply.parent),
-        (Some(msg.seq), Some(delivery.seq))
-    );
-}
-
 fn render(app: &App, width: u16, height: u16) -> TestBackend {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| {
-            ui::draw(frame, app);
+            draw(frame, app);
         })
         .unwrap();
     terminal.backend().clone()
@@ -390,53 +245,16 @@ fn draws_the_completion_popup_and_a_scrolled_view() {
 }
 
 #[test]
-fn the_ask_socket_path_always_fits() {
-    assert_eq!(
-        ask_socket_path(Path::new("/d")).unwrap(),
-        Path::new("/d/ask.sock")
-    );
-    let long = Path::new("/").join("x".repeat(150));
-    let path = ask_socket_path(&long).unwrap();
-    assert!(path.as_os_str().len() < 100, "{}", path.display());
-    assert!(path.ends_with("ask.sock"));
-}
-
-#[test]
-fn resume_picks_by_number_or_unambiguous_id_prefix() {
-    let meta = |id: &str| roundtable::transcript::Meta {
-        id: id.into(),
-        title: id.into(),
-        created_at: 0,
-        checkout: "/".into(),
-        parent_id: None,
-        fork_event: None,
-    };
-    let threads = [meta("01AAA"), meta("01AAB"), meta("01BCC")];
-    assert_eq!(pick_thread(&threads, "2").unwrap().id, "01AAB");
-    assert!(pick_thread(&threads, "9").is_none());
-    assert!(pick_thread(&threads, "0").is_none());
-    assert_eq!(
-        pick_thread(&threads, "01b").unwrap().id,
-        "01BCC",
-        "case-insensitive"
-    );
-    assert!(
-        pick_thread(&threads, "01AA").is_none(),
-        "ambiguous picks nothing"
-    );
-}
-
-#[test]
 fn draws_three_panes_when_wide_and_one_when_narrow() {
     let mut app = App::default();
     app.update(Event::Threads(vec![
-        roundtable::app::ThreadRow {
+        crate::app::ThreadRow {
             id: "01A".into(),
             title: "fix the login bug".into(),
             day: "2026-11-25".into(),
             elsewhere: false,
         },
-        roundtable::app::ThreadRow {
+        crate::app::ThreadRow {
             id: "01B".into(),
             title: "review in another repo".into(),
             day: "2026-11-24".into(),
@@ -476,7 +294,7 @@ fn draws_three_panes_when_wide_and_one_when_narrow() {
     let handoff = app
         .lines
         .iter()
-        .position(|l| l.kind == roundtable::app::LineKind::Handoff)
+        .position(|l| l.kind == crate::app::LineKind::Handoff)
         .unwrap();
     while app.selected_line != Some(handoff) {
         app.update(Event::Key(KeyEvent::new(
@@ -534,7 +352,7 @@ fn render_with_cursor(app: &App, width: u16, height: u16) -> (TestBackend, (u16,
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal
         .draw(|frame| {
-            ui::draw(frame, app);
+            draw(frame, app);
         })
         .unwrap();
     let cursor = terminal.get_cursor_position().unwrap();
@@ -568,12 +386,4 @@ fn a_tall_prompt_shows_its_last_rows() {
     let (screen, cursor) = render_with_cursor(&app, 60, 16);
     insta::assert_snapshot!("tall_input", screen);
     assert_eq!(cursor, (8, 13));
-}
-
-#[test]
-fn a_paste_goes_into_the_input_and_is_not_sent() {
-    let mut app = App::default();
-    let effects = app.update(Event::Paste("first\r\nsecond\rthird".into()));
-    assert!(effects.is_empty());
-    assert_eq!(app.input, "first\nsecond\nthird");
 }

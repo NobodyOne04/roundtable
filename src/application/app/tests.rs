@@ -3067,3 +3067,11 @@ fn status_line_and_context_rows() {
         "disabled"
     );
 }
+
+#[test]
+fn a_paste_goes_into_the_input_and_is_not_sent() {
+    let mut app = App::default();
+    let effects = app.update(Event::Paste("first\r\nsecond\rthird".into()));
+    assert!(effects.is_empty());
+    assert_eq!(app.input, "first\nsecond\nthird");
+}
