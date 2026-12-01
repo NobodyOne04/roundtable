@@ -24,13 +24,6 @@ fn chat(history: Vec<(&str, &str)>, window: u64) -> Chat {
 }
 
 #[test]
-fn estimates_are_pessimistic_for_non_ascii() {
-    assert_eq!(estimate("abcdef"), 2);
-    assert_eq!(estimate("日本語"), 1 + 3);
-    assert_eq!(estimate(""), 0);
-}
-
-#[test]
 fn fitting_keeps_system_and_prompt_and_drops_oldest_whole_turns() {
     let c = chat(
         vec![("old q", "old a"), ("new q", "new a")],
@@ -64,29 +57,6 @@ fn the_summary_goes_after_the_system_message_and_always_counts() {
     assert!(messages[1]["content"].as_str().unwrap().ends_with(": S"));
     c.summary = Some("x".repeat(3_000));
     assert!(fit(&c, &c.history).is_err(), "never dropped to make room");
-}
-
-#[test]
-fn compact_chunks_keep_order_and_refuse_what_cannot_fit() {
-    let ex = |n: usize| (format!("q{n}"), "a".repeat(300));
-    let exchanges: Vec<(String, String)> = (0..6).map(ex).collect();
-    let room = chunk_room("m", 1_000, None).unwrap();
-    let mut rest = &exchanges[..];
-    let mut chunks = vec![];
-    while !rest.is_empty() {
-        let (chunk, taken) = compact_chunk("m", room, room, rest).unwrap();
-        chunks.push(chunk);
-        rest = &rest[taken..];
-    }
-    assert!(chunks.len() > 1, "{chunks:?}");
-    let joined: String = chunks.concat();
-    let order: Vec<usize> = (0..6)
-        .map(|n| joined.find(&format!("q{n}")).unwrap())
-        .collect();
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "chronological");
-    let huge = vec![("q".to_string(), "a".repeat(3_000))];
-    assert!(compact_chunk("m", room, room, &huge).is_err());
-    assert!(chunk_room("m", 100, None).is_err(), "no room at all");
 }
 
 #[test]

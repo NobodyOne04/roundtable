@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::agent;
+use crate::domain::cli;
 
 /// Written on first run. Comments survive later edits (`toml_edit`).
 pub const DEFAULT_FILE: &str = r#"# roundtable model registry (ADR 0011).
@@ -163,7 +163,7 @@ struct RawFile {
 /// Which code drives a participant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Adapter {
-    Cli(agent::Kind),
+    Cli(cli::Kind),
     /// OpenAI-compatible HTTP (ADR 0005).
     OpenAi,
 }
@@ -371,11 +371,11 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or_default();
-            let kind = agent::Kind::from_id(name)
+            let kind = cli::Kind::from_id(name)
                 .ok_or_else(|| at("`cmd` must be the claude or codex CLI"))?;
             if let Some(mode) = &e.permission_mode {
                 let ok = match kind {
-                    agent::Kind::Claude => [
+                    cli::Kind::Claude => [
                         "default",
                         "acceptEdits",
                         "plan",
@@ -384,7 +384,7 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
                         "manual",
                     ]
                     .contains(&mode.as_str()),
-                    agent::Kind::Codex => ["read-only", "workspace-write"].contains(&mode.as_str()),
+                    cli::Kind::Codex => ["read-only", "workspace-write"].contains(&mode.as_str()),
                 };
                 if !ok {
                     return Err(at(&format!(
@@ -392,7 +392,7 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
                     )));
                 }
             }
-            if e.auto_review && kind != agent::Kind::Codex {
+            if e.auto_review && kind != cli::Kind::Codex {
                 return Err(at("`auto_review` is for codex only"));
             }
             Adapter::Cli(kind)
@@ -478,7 +478,7 @@ pub fn check_url(url: &str, with_key: bool) -> Result<(), String> {
     if authority(url).contains('@') {
         return Err("`base_url` must not contain user info (user@host)".into());
     }
-    if reqwest::Url::parse(url).is_err() {
+    if url::Url::parse(url).is_err() {
         return Err(format!("`{url}` is not a valid URL"));
     }
     if with_key && url.starts_with("http://") && !is_loopback(url) {
