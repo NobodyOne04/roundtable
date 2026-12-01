@@ -114,22 +114,23 @@ fn match_spans<'a>(text: &str, secrets: &'a [(String, String)]) -> Vec<(usize, u
     let mut spans = vec![];
     for (key, reference) in secrets.iter().filter(|(key, _)| !key.is_empty()) {
         for spelling in spellings(key) {
-            for (at, _) in text.match_indices(spelling.as_str()) {
+            // Every start, overlapping ones too (`match_indices` skips them).
+            let mut from = 0;
+            while let Some(found) = text
+                .get(from..)
+                .and_then(|rest| rest.find(spelling.as_str()))
+            {
+                let at = from + found;
                 spans.push((at, at + spelling.len(), reference.as_str()));
+                from = at + text[at..].chars().next().map_or(1, char::len_utf8);
             }
         }
     }
     spans
 }
 
-/// `text` with every known key, in any of its `spellings`, replaced by
-/// `[redacted:<reference>]`. Matches are found in the original text and overlapping ones are
-/// merged first, so no order of replacement can leave a piece of a key behind.
-pub fn redact_str(text: &str, secrets: &[(String, String)]) -> String {
-    let mut spans = match_spans(text, secrets);
-    if spans.is_empty() {
-        return text.to_string();
-    }
+/// Overlapping matches merged into one span each, with the references they cover.
+fn merge(mut spans: Vec<(usize, usize, &str)>) -> Vec<(usize, usize, Vec<&str>)> {
     // By start, longest first: a match inside another is absorbed by it.
     spans.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
     let mut merged: Vec<(usize, usize, Vec<&str>)> = vec![];
@@ -145,11 +146,33 @@ pub fn redact_str(text: &str, secrets: &[(String, String)]) -> String {
             _ => merged.push((start, end, vec![reference])),
         }
     }
+    merged
+}
+
+/// `text` with every known key, in any of its `spellings`, replaced by
+/// `[redacted:<reference>]`. Matches are found in the original text and overlapping ones are
+/// merged first, so no order of replacement can leave a piece of a key behind.
+pub fn redact_str(text: &str, secrets: &[(String, String)]) -> String {
+    let spans = match_spans(text, secrets);
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    let merged = merge(spans);
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for (start, end, references) in merged {
         out.push_str(&text[at..start]);
-        out.push_str(&format!("[redacted:{}]", references.join(",")));
+        let label = references.join(",");
+        // A reference that itself holds a known key (a keyring account named after it) is not
+        // shown either.
+        if secrets
+            .iter()
+            .any(|(key, _)| !key.is_empty() && label.contains(key.as_str()))
+        {
+            out.push_str("[redacted]");
+        } else {
+            out.push_str(&format!("[redacted:{label}]"));
+        }
         at = end;
     }
     out.push_str(&text[at..]);
@@ -179,8 +202,11 @@ impl StreamRedactor {
         let mut cut = self.pending.len() - hold;
         // Never inside a whole key: a key that ends like it (or another key) starts would be
         // split, its head released unmatched and its tail released later.
-        let spans = match_spans(&self.pending, secrets);
-        while let Some(&(start, _, _)) = spans.iter().find(|&&(s, e, _)| s < cut && cut < e) {
+        // Merged spans don't overlap, so one look at the span around the cut is enough.
+        if let Some(&(start, ..)) = merge(match_spans(&self.pending, secrets))
+            .iter()
+            .find(|&&(s, e, _)| s < cut && cut < e)
+        {
             cut = start;
         }
         let ready: String = self.pending.drain(..cut).collect();
@@ -366,6 +392,20 @@ mod tests {
         let slash = ("ab/cd-SECRET".to_string(), "env:K".to_string());
         let nested = r#"upstream: {"error":"bad key ab\/cd-SECRET"}"#;
         assert!(!redact_str(nested, &[slash]).contains("SECRET"));
+        // Two echoes of one key that overlap each other.
+        let k = ("aXaXa".to_string(), "env:K".to_string());
+        assert_eq!(
+            redact_str("x aXaXaXa y", std::slice::from_ref(&k)),
+            "x [redacted:env:K] y"
+        );
+        let self_named = (
+            "sk-name-0001".to_string(),
+            "keyring:sk-name-0001".to_string(),
+        );
+        assert_eq!(
+            redact_str("key sk-name-0001", &[self_named]),
+            "key [redacted]"
+        );
     }
 
     #[test]
