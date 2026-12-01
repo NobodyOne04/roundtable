@@ -420,3 +420,33 @@ fn a_checkout_without_a_commit_is_refused() {
     let err = sync(&data, &repo, "codex", Path::new(""), &NO).unwrap_err();
     assert!(err.contains("no commit yet"), "{err}");
 }
+
+#[test]
+fn an_intent_to_add_gitignore_protects_the_mirrors_build_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir(tmp.path().join("repo")).unwrap();
+    let repo = tmp.path().join("repo").canonicalize().unwrap();
+    let data = tmp.path().join("data");
+    fs::DirBuilder::new().mode(0o700).create(&data).unwrap();
+    run(&repo, &["init", "-q"]);
+    fs::write(repo.join("a.txt"), "one\n").unwrap();
+    run(&repo, &["add", "."]);
+    run(&repo, &["commit", "-qm", "init"]);
+    let mirror = sync(&data, &repo, "codex", Path::new(""), &NO).unwrap();
+    // The read-only agent builds in its mirror.
+    fs::create_dir_all(mirror.join("target")).unwrap();
+    fs::write(mirror.join("target/out.o"), "built").unwrap();
+    // The writer adds an ignore rule for it, staged with `git add -N` (intent to add).
+    fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+    run(&repo, &["add", "-N", ".gitignore"]);
+    let mirror = sync(&data, &repo, "codex", Path::new(""), &NO).unwrap();
+    assert_eq!(
+        fs::read_to_string(mirror.join(".gitignore")).unwrap(),
+        "target/\n",
+        "the rule reaches the mirror"
+    );
+    assert!(
+        mirror.join("target/out.o").exists(),
+        "the build output the writer's rules ignore survives the sync"
+    );
+}

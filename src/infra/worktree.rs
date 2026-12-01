@@ -356,9 +356,21 @@ pub fn sync(
             })
             .map_err(|e| format!("{}: {e}", name.display()))?;
     }
+    // Listed before the clean: a `.gitignore` staged with `git add -N` (intent to add) is not
+    // in the tree the mirror was reset to, and its rules must protect the mirror's build
+    // output from the clean just like an untracked one's.
+    let intent = src(&[
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "--no-relative",
+        "--diff-filter=A",
+        "-z",
+    ])?;
     let mut keep = vec![];
     for name in untracked
         .split(|b| *b == 0)
+        .chain(intent.split(|b| *b == 0))
         .filter(|n| n.ends_with(b".gitignore"))
     {
         let name = Path::new(OsStr::from_bytes(name));
@@ -368,20 +380,13 @@ pub fn sync(
             keep.push(format!("/{}", glob_escape(&name.to_string_lossy())));
         }
     }
-    // Under the writer's ignore rules (its `.gitignore` edits came above): ignored build
+    // Under the writer's ignore rules (its `.gitignore` edits came above, untracked and intent
+    // to add): ignored build
     // output stays, so a build there survives; `-ff` also removes a repository a turn
     // cloned there.
     let mut clean = vec!["clean", "-ffdq"];
     clean.extend(keep.iter().map(String::as_str));
     in_mirror(&clean, None)?;
-    let intent = src(&[
-        "diff",
-        "--name-only",
-        "--no-renames",
-        "--no-relative",
-        "--diff-filter=A",
-        "-z",
-    ])?;
     let names: Vec<&[u8]> = untracked
         .split(|b| *b == 0)
         .chain(intent.split(|b| *b == 0))
