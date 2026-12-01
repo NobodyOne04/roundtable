@@ -245,3 +245,13 @@ fn another_providers_key_across_the_old_cut_is_redacted_whole() {
     assert!(!shown.contains("sk-other"), "no piece of the key: {shown}");
     assert!(shown.contains("[redacted:env:B]"), "{shown}");
 }
+
+#[test]
+fn a_key_that_starts_another_never_breaks_the_longer_one() {
+    let root = tempfile::tempdir().unwrap();
+    let mut rt = runtime(root.path());
+    rt.add_secret("sk-abc".into(), "env:SHORT".into());
+    rt.add_secret("sk-abc-longer-0123".into(), "env:LONG".into());
+    let shown = shown("echo sk-abc-longer-0123 and sk-abc".into(), &rt.secrets);
+    assert_eq!(shown, "echo [redacted:env:LONG] and [redacted:env:SHORT]");
+}

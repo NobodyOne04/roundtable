@@ -569,14 +569,6 @@ async fn an_error_body_too_long_to_read_whole_is_not_shown() {
     let _ = server.await;
 }
 
-#[test]
-fn a_key_is_masked_literal_or_json_escaped() {
-    let key = "ab\\cd/ef-SECRET";
-    let raw = serde_json::json!({ "detail": format!("bad key {key}") }).to_string();
-    assert!(!mask(&raw, key).contains("SECRET"), "{}", mask(&raw, key));
-    assert_eq!(mask("bad key ab\\cd/ef-SECRET", key), "bad key [redacted]");
-}
-
 #[tokio::test]
 async fn a_context_limit_in_an_oversized_body_still_retries_with_less_history() {
     // Over the read cap (it echoes the input): not shown, but still classified.
@@ -620,7 +612,7 @@ fn a_json_error_without_a_message_is_shown_canonically_spelled() {
         text: r#"{"detail":"key ab\/cd rejected"}"#.into(),
         whole: true,
     };
-    let shown = error_text(&body, None);
+    let shown = error_text(&body);
     assert!(shown.contains("ab/cd"), "{shown}");
     assert!(!shown.contains("\\/"), "{shown}");
 }

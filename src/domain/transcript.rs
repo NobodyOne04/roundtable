@@ -155,9 +155,16 @@ fn clip(text: &str, width: usize, height: usize) -> String {
     let mut lines: Vec<String> = text
         .split('\n')
         .take(height)
-        .map(|line| match line.char_indices().nth(width) {
-            Some((at, _)) => format!("{}…", &line[..at]),
-            None => line.to_string(),
+        .map(|line| {
+            let count = line.chars().count();
+            if count <= width {
+                return line.to_string();
+            }
+            // The start and the end: a CLI's last words are often the reason.
+            let tail = width * 3 / 10;
+            let head: String = line.chars().take(width - tail).collect();
+            let end: String = line.chars().skip(count - tail).collect();
+            format!("{head}…{end}")
         })
         .collect();
     let more = text.split('\n').count().saturating_sub(height);
@@ -229,6 +236,11 @@ mod tests {
         assert_eq!(clip("abcdef\nxy", 3, 10), "abc…\nxy");
         assert_eq!(clip("日本語です", 2, 10), "日本…", "characters, not bytes");
         assert_eq!(clip("short", 10, 10), "short");
+        assert_eq!(
+            clip("0123456789abcdefghij", 10, 10),
+            "0123456…hij",
+            "keeps the end"
+        );
         assert_eq!(
             clip("a\nb\nc\nd", 10, 2),
             "a\nb\n… 2 more lines",

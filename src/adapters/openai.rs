@@ -430,7 +430,7 @@ where
         // Its own key is masked here; every other known key, and the cut for showing, come
         // in the loop (`Runtime::redact_output`): cutting before that redaction could leave
         // the start of another provider's key that no longer matches it.
-        let message = error_text(&body, key);
+        let message = error_text(&body);
         let why = format!("{} {status}: {message}", chat.base_url);
         if status.is_server_error() {
             return Attempt::ServerError(why);
@@ -593,7 +593,9 @@ async fn bounded_body(response: reqwest::Response, cap: usize) -> Body {
             Some(Ok(chunk)) => {
                 let room = cap - body.len();
                 body.extend_from_slice(&chunk[..chunk.len().min(room)]);
-                if chunk.len() > room {
+                // At the cap: stop reading (a stalled stream would hold the turn), and treat it
+                // as cut off.
+                if chunk.len() >= room {
                     break false;
                 }
             }
@@ -605,36 +607,19 @@ async fn bounded_body(response: reqwest::Response, cap: usize) -> Body {
     }
 }
 
-/// A provider's error body as shown, its own key masked: the provider's message, or a note
-/// when the body can't be shown whole.
-fn error_text(body: &Body, key: Option<&str>) -> String {
+/// A provider's error body as shown: the provider's message, or a note when the body can't be
+/// shown whole. No key is masked here: every key reached the loop (`KeyResolved`) before the
+/// request, and the loop redacts them all, longest first, before anything is shown.
+fn error_text(body: &Body) -> String {
     if !body.whole {
         return "(the error body was too long or cut off; not shown)".into();
     }
-    let message = provider_message(&body.text).unwrap_or_else(|| {
+    provider_message(&body.text).unwrap_or_else(|| {
         // Re-spelled canonically when it is JSON: a key written with other escapes (`\/`)
         // would match no redaction as sent.
         serde_json::from_str::<Value>(&body.text)
             .map_or_else(|_| body.text.clone(), |v| v.to_string())
-    });
-    match key {
-        Some(key) => mask(&message, key),
-        None => message,
-    }
-}
-
-/// `text` without `key`, literal or JSON-escaped (a raw JSON body may escape it). Every other
-/// known key is redacted by the loop.
-fn mask(text: &str, key: &str) -> String {
-    let mut text = text.replace(key, "[redacted]");
-    if let Some(escaped) = serde_json::to_string(key)
-        .ok()
-        .and_then(|json| json.get(1..json.len() - 1).map(str::to_string))
-        .filter(|escaped| escaped != key)
-    {
-        text = text.replace(&escaped, "[redacted]");
-    }
-    text
+    })
 }
 
 /// A key for a one-off request (`/model test`, `/model add`), resolved off the loop (the
@@ -689,10 +674,7 @@ pub async fn ping(
     if status.is_success() {
         return Ok(started.elapsed());
     }
-    let message = error_text(
-        &bounded_body(response, MAX_ERROR_BODY).await,
-        key.as_deref(),
-    );
+    let message = error_text(&bounded_body(response, MAX_ERROR_BODY).await);
     // Whole: the loop redacts every known key, then cuts it for showing.
     Err(format!("{status}: {message}"))
 }
@@ -723,7 +705,7 @@ pub async fn list_models(
     let body = bounded_body(response, MAX_MODEL_LIST).await;
     if !status.is_success() {
         // The loop then redacts every other known key and cuts it for showing.
-        return Err(format!("{status}: {}", error_text(&body, key.as_deref())));
+        return Err(format!("{status}: {}", error_text(&body)));
     }
     if !body.whole {
         return Err(format!(
@@ -731,16 +713,8 @@ pub async fn list_models(
             MAX_MODEL_LIST / 1024 / 1024
         ));
     }
-    let models = parse_models(&body.text)?;
-    // A name holding the key is dropped, not offered masked (the loop does the same for
-    // every other known key): picking it would save an id the provider never listed.
-    Ok(match &key {
-        Some(key) => models
-            .into_iter()
-            .filter(|(name, _)| !name.contains(key.as_str()))
-            .collect(),
-        None => models,
-    })
+    // A name holding a known key is dropped by the loop, which knows this key by now.
+    parse_models(&body.text)
 }
 
 /// The `data` list of a `/models` answer. OpenRouter calls the window `context_length`.

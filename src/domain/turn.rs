@@ -58,7 +58,7 @@ impl Outcome {
 /// unavailable to the account, or rejected. Any other failure is transient. A heuristic until
 /// recorded CLI error fixtures pin the wording of each version.
 pub fn is_model_failure(text: &str) -> bool {
-    failure_phrase(&text.to_lowercase()).is_some()
+    failure_phrase(text).is_some()
 }
 
 const FAILURE_PHRASES: [&str; 8] = [
@@ -72,22 +72,24 @@ const FAILURE_PHRASES: [&str; 8] = [
     "no access",
 ];
 
-/// Where the phrase that marks a model failure starts in `lower` (lower-cased text).
-fn failure_phrase(lower: &str) -> Option<usize> {
-    if !lower.contains("model") {
-        return None;
-    }
-    FAILURE_PHRASES.iter().filter_map(|p| lower.find(p)).min()
+/// Where the phrase that marks a model failure starts in `text` (a byte offset into it),
+/// matched without regard to ASCII case: offsets stay valid in the original text.
+fn failure_phrase(text: &str) -> Option<usize> {
+    let find = |needle: &str| {
+        text.as_bytes()
+            .windows(needle.len())
+            .position(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+    };
+    find("model")?;
+    FAILURE_PHRASES.iter().filter_map(|p| find(p)).min()
 }
 
 /// The words that say why the model was rejected, at most `max` characters around the phrase
 /// `is_model_failure` matched: a long CLI error is shown clipped, and this part must stay.
 pub fn model_failure_reason(text: &str, max: usize) -> Option<String> {
     let line = text.lines().find(|l| is_model_failure(l)).unwrap_or(text);
-    let lower = line.to_lowercase();
-    let at = failure_phrase(&lower)?;
-    // Character offsets: lower-casing keeps the count for nearly all text, enough for a window.
-    let around = lower[..at].chars().count().saturating_sub(max / 2);
+    let at = failure_phrase(line)?;
+    let around = line[..at].chars().count().saturating_sub(max / 2);
     let reason: String = line.chars().skip(around).take(max).collect();
     Some(reason.trim().to_string())
 }
@@ -112,5 +114,12 @@ mod tests {
             Some("error: model gpt-x does not exist")
         );
         assert_eq!(model_failure_reason("request timed out", 300), None);
+        // Characters that lower-case into more bytes do not shift the excerpt.
+        let wide = format!("{} model not found: gpt-x", "İ".repeat(500));
+        assert!(
+            model_failure_reason(&wide, 40)
+                .unwrap()
+                .contains("model not found")
+        );
     }
 }

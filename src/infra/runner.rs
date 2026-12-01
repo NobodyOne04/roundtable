@@ -582,6 +582,17 @@ impl Runtime {
 
     /// See `Event::Agent` in the loop. Held-back text is released before `Done`, so a turn
     /// that ends early still shows and records what it said.
+    /// A resolved key joins the redaction list (`Event::KeyResolved`), longest first: a key
+    /// that starts another must not be replaced inside it, or the longer one would no longer
+    /// match and its rest would show.
+    fn add_secret(&mut self, value: String, reference: String) {
+        if !self.secrets.iter().any(|(v, _)| *v == value) {
+            self.secrets.push((value, reference));
+            self.secrets
+                .sort_by_key(|(v, _)| std::cmp::Reverse(v.len()));
+        }
+    }
+
     fn redact_output(
         &mut self,
         id: &str,
@@ -914,9 +925,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                 }
             }
             Event::KeyResolved { reference, value } => {
-                if !rt.secrets.iter().any(|(v, _)| *v == value.0) {
-                    rt.secrets.push((value.0, reference));
-                }
+                rt.add_secret(value.0, reference);
                 continue;
             }
             // Every participant's output, any model or CLI, is cleaned of every known key
