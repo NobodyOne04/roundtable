@@ -3091,8 +3091,12 @@ fn a_model_failure_worded_past_the_shown_cut_is_still_recognised() {
         .find(|l| l.kind == LineKind::Error)
         .unwrap();
     assert!(
-        !shown.text.contains("model not found"),
+        shown.text.chars().count() < 1_500,
         "the chat shows it clipped"
+    );
+    assert!(
+        shown.text.contains("model not found"),
+        "the reason stays in view"
     );
     app.update(agent("codex", PEvent::Done(Outcome::Failed)));
     let effects = type_line(&mut app, "@codex again");

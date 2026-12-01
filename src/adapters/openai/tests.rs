@@ -598,3 +598,29 @@ async fn a_context_limit_in_an_oversized_body_still_retries_with_less_history() 
     run_chat(c).await;
     assert_eq!(server.await.unwrap().len(), 2, "retried with less history");
 }
+
+#[tokio::test]
+async fn a_one_off_request_publishes_its_key_before_asking() {
+    // SAFETY: a variable only this test reads.
+    unsafe { std::env::set_var("ROUNDTABLE_LIST_KEY", "sk-list-0001") };
+    let (url, server) = fake(vec![status(401, "bad key")]).await;
+    let (tx, mut rx) = mpsc::channel(8);
+    let result = list_models(&url, Some("env:ROUNDTABLE_LIST_KEY".into()), &tx).await;
+    assert!(result.is_err());
+    assert!(
+        matches!(rx.try_recv(), Ok(Event::KeyResolved { reference, .. }) if reference == "env:ROUNDTABLE_LIST_KEY"),
+        "the loop knows the key before any reply"
+    );
+    let _ = server.await;
+}
+
+#[test]
+fn a_json_error_without_a_message_is_shown_canonically_spelled() {
+    let body = Body {
+        text: r#"{"detail":"key ab\/cd rejected"}"#.into(),
+        whole: true,
+    };
+    let shown = error_text(&body, None);
+    assert!(shown.contains("ab/cd"), "{shown}");
+    assert!(!shown.contains("\\/"), "{shown}");
+}

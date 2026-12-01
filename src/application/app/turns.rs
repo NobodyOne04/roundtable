@@ -528,8 +528,14 @@ impl App {
                 vec![Effect::SaveLimits(self.limits.clone())]
             }
             PEvent::Error(whole) => {
-                // Whole for `is_model_failure` (ADR 0028), clipped for the chat and the record.
-                let text = crate::domain::transcript::clip_text(&whole);
+                // Whole for `is_model_failure` (ADR 0028), clipped for the chat and the record,
+                // with the words that say why a model was rejected kept in view.
+                let mut text = crate::domain::transcript::clip_text(&whole);
+                if let Some(reason) = model_failure_reason(&whole, 300)
+                    && !text.contains(&reason)
+                {
+                    text = format!("{text}\n… {reason}");
+                }
                 if let Some(seat) = self.seat_mut(id) {
                     seat.last_error = Some(whole);
                 }
@@ -581,8 +587,8 @@ impl App {
         if outcome == Outcome::Failed {
             let error = seat.last_error.take();
             if let Some(why) = error.filter(|e| cli && is_model_failure(e)) {
-                // Told from the whole text; kept clipped, as `/status` and `/models` show it.
-                seat.model_failed = Some(crate::domain::transcript::clip_text(&why));
+                // Told from the whole text; kept short, as `/status` and `/models` show it.
+                seat.model_failed = model_failure_reason(&why, 300);
             }
         }
         // Its replies are used up only if the prompt reached the CLI: it produced output, or

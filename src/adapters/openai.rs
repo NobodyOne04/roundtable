@@ -611,7 +611,12 @@ fn error_text(body: &Body, key: Option<&str>) -> String {
     if !body.whole {
         return "(the error body was too long or cut off; not shown)".into();
     }
-    let message = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
+    let message = provider_message(&body.text).unwrap_or_else(|| {
+        // Re-spelled canonically when it is JSON: a key written with other escapes (`\/`)
+        // would match no redaction as sent.
+        serde_json::from_str::<Value>(&body.text)
+            .map_or_else(|_| body.text.clone(), |v| v.to_string())
+    });
     match key {
         Some(key) => mask(&message, key),
         None => message,
@@ -632,22 +637,35 @@ fn mask(text: &str, key: &str) -> String {
     text
 }
 
+/// A key for a one-off request (`/model test`, `/model add`), resolved off the loop (the
+/// keychain may block) and sent to the loop as `KeyResolved` before any request, like a chat
+/// turn's: an echo of it in any later reply is then redacted.
+async fn resolve_published(reference: String, tx: &mpsc::Sender<Event>) -> Result<String, String> {
+    let (send, recv) = tokio::sync::oneshot::channel();
+    let lookup = reference.clone();
+    std::thread::spawn(move || {
+        let _ = send.send(resolve_key(&lookup));
+    });
+    let key = recv.await.map_err(|_| "key lookup failed".to_string())??;
+    let _ = tx
+        .send(Event::KeyResolved {
+            reference,
+            value: Secret(key.clone()),
+        })
+        .await;
+    Ok(key)
+}
+
 /// `/model test`: one minimal, non-streaming request. `Ok` is the round-trip time.
 pub async fn ping(
     base_url: &str,
     model: &str,
     key_ref: Option<String>,
+    tx: &mpsc::Sender<Event>,
 ) -> Result<Duration, String> {
     let key = match key_ref {
         None => None,
-        Some(reference) => {
-            // Off the loop, like a turn: the keychain may block.
-            let (send, recv) = tokio::sync::oneshot::channel();
-            std::thread::spawn(move || {
-                let _ = send.send(resolve_key(&reference));
-            });
-            Some(recv.await.map_err(|_| "key lookup failed".to_string())??)
-        }
+        Some(reference) => Some(resolve_published(reference, tx).await?),
     };
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_S))
@@ -684,17 +702,11 @@ pub async fn ping(
 pub async fn list_models(
     base_url: &str,
     key_ref: Option<String>,
+    tx: &mpsc::Sender<Event>,
 ) -> Result<Vec<(String, Option<u64>)>, String> {
     let key = match key_ref {
         None => None,
-        Some(reference) => {
-            // Off the loop, like a turn: the keychain may block.
-            let (send, recv) = tokio::sync::oneshot::channel();
-            std::thread::spawn(move || {
-                let _ = send.send(resolve_key(&reference));
-            });
-            Some(recv.await.map_err(|_| "key lookup failed".to_string())??)
-        }
+        Some(reference) => Some(resolve_published(reference, tx).await?),
     };
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_S))

@@ -58,18 +58,59 @@ impl Outcome {
 /// unavailable to the account, or rejected. Any other failure is transient. A heuristic until
 /// recorded CLI error fixtures pin the wording of each version.
 pub fn is_model_failure(text: &str) -> bool {
-    let text = text.to_lowercase();
-    text.contains("model")
-        && [
-            "not found",
-            "does not exist",
-            "not exist",
-            "not available",
-            "unknown model",
-            "not supported",
-            "invalid model",
-            "no access",
-        ]
-        .iter()
-        .any(|p| text.contains(p))
+    failure_phrase(&text.to_lowercase()).is_some()
+}
+
+const FAILURE_PHRASES: [&str; 8] = [
+    "not found",
+    "does not exist",
+    "not exist",
+    "not available",
+    "unknown model",
+    "not supported",
+    "invalid model",
+    "no access",
+];
+
+/// Where the phrase that marks a model failure starts in `lower` (lower-cased text).
+fn failure_phrase(lower: &str) -> Option<usize> {
+    if !lower.contains("model") {
+        return None;
+    }
+    FAILURE_PHRASES.iter().filter_map(|p| lower.find(p)).min()
+}
+
+/// The words that say why the model was rejected, at most `max` characters around the phrase
+/// `is_model_failure` matched: a long CLI error is shown clipped, and this part must stay.
+pub fn model_failure_reason(text: &str, max: usize) -> Option<String> {
+    let line = text.lines().find(|l| is_model_failure(l)).unwrap_or(text);
+    let lower = line.to_lowercase();
+    let at = failure_phrase(&lower)?;
+    // Character offsets: lower-casing keeps the count for nearly all text, enough for a window.
+    let around = lower[..at].chars().count().saturating_sub(max / 2);
+    let reason: String = line.chars().skip(around).take(max).collect();
+    Some(reason.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reason_a_model_was_rejected_is_found_in_a_long_error() {
+        let long = format!(
+            "{} Model not found: gpt-x {}",
+            "x".repeat(2_000),
+            "y".repeat(2_000)
+        );
+        let reason = model_failure_reason(&long, 60).unwrap();
+        assert!(reason.contains("Model not found: gpt-x"), "{reason}");
+        assert!(reason.chars().count() <= 60);
+        let lines = "starting\nerror: model gpt-x does not exist\nbye";
+        assert_eq!(
+            model_failure_reason(lines, 300).as_deref(),
+            Some("error: model gpt-x does not exist")
+        );
+        assert_eq!(model_failure_reason("request timed out", 300), None);
+    }
 }

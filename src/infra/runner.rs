@@ -956,18 +956,20 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
             }
             // Reports and model lists carry provider text too (`/model test`, `/model add`):
             // redacted with every known key, then cut, like any error.
-            Event::Report(text) => Event::Report(crate::domain::transcript::clip_report(
-                &redact_text(text, &rt.secrets),
-            )),
+            // Roundtable's own reports (`/usage all` tables): redacted, never cut.
+            Event::Report(text) => Event::Report(redact_text(text, &rt.secrets)),
+            // A test's answer is provider text: redacted, then cut like an error.
+            Event::Tested(text) => Event::Tested(shown(text, &rt.secrets)),
             Event::ModelList { wizard, result } => Event::ModelList {
                 wizard,
                 result: result
                     .map(|models| {
                         // A name holding a known key is dropped, not offered altered: picking
                         // it would save an id the provider never listed.
+                        let keys = key_spellings(&rt.secrets);
                         models
                             .into_iter()
-                            .filter(|(name, _)| redact_text(name.clone(), &rt.secrets) == *name)
+                            .filter(|(name, _)| !keys.iter().any(|k| name.contains(k.as_str())))
                             .collect()
                     })
                     .map_err(|why| shown(why, &rt.secrets)),
@@ -1242,7 +1244,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                 } => {
                     let tx = tx.clone();
                     tokio::spawn(async move {
-                        let result = openai::list_models(&base_url, key_ref).await;
+                        let result = openai::list_models(&base_url, key_ref, &tx).await;
                         let _ = tx.send(Event::ModelList { wizard, result }).await;
                     });
                 }
@@ -1448,12 +1450,12 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                                 base_url,
                                 model,
                                 key_ref,
-                            } => match openai::ping(&base_url, &model, key_ref).await {
+                            } => match openai::ping(&base_url, &model, key_ref, &tx).await {
                                 Ok(took) => format!("{id}: answered in {} ms", took.as_millis()),
                                 Err(why) => format!("{id}: {why}"),
                             },
                         };
-                        let _ = tx.send(Event::Report(text)).await;
+                        let _ = tx.send(Event::Tested(text)).await;
                     });
                 }
                 Effect::ConfirmQuiet(marker) => {
@@ -1792,6 +1794,22 @@ fn init_logging(root: &Path) -> Result<()> {
 
 /// Hides every known key in `text`, raw and as it appears inside JSON: tool input and
 /// approval text are serialized before they get here, which escapes quotes and backslashes.
+/// Every known key as it may be written: as is, and JSON-escaped when that differs.
+fn key_spellings(secrets: &[(String, String)]) -> Vec<String> {
+    let mut all = vec![];
+    for (key, _) in secrets.iter().filter(|(key, _)| !key.is_empty()) {
+        all.push(key.clone());
+        if let Some(inner) = serde_json::to_string(key)
+            .ok()
+            .and_then(|json| json.get(1..json.len() - 1).map(str::to_string))
+            .filter(|inner| inner != key)
+        {
+            all.push(inner);
+        }
+    }
+    all
+}
+
 /// Text as the chat may show it: every known key redacted first, then each line cut.
 fn shown(text: String, secrets: &[(String, String)]) -> String {
     crate::domain::transcript::clip_text(&redact_text(text, secrets))

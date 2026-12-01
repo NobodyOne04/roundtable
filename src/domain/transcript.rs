@@ -143,19 +143,12 @@ fn held_prefix(text: &str, key: &str) -> usize {
 pub const SHOWN_LINE_MAX: usize = 1000;
 /// The most lines of one error the chat shows.
 pub const SHOWN_LINES_MAX: usize = 40;
-/// The most lines of one report (`/usage all`, `/model test`): tables run longer than errors.
-pub const REPORT_LINES_MAX: usize = 400;
 
 /// `text` as the chat shows it: at most `SHOWN_LINES_MAX` lines of at most `SHOWN_LINE_MAX`
 /// characters, cuts marked with `…`. Only for text already redacted: cutting first could
 /// leave the start of a key that no longer matches it.
 pub fn clip_text(text: &str) -> String {
     clip(text, SHOWN_LINE_MAX, SHOWN_LINES_MAX)
-}
-
-/// `text` as a report shows it: like `clip_text`, with room for long tables.
-pub fn clip_report(text: &str) -> String {
-    clip(text, SHOWN_LINE_MAX, REPORT_LINES_MAX)
 }
 
 fn clip(text: &str, width: usize, height: usize) -> String {
