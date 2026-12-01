@@ -4,7 +4,8 @@
 # Every `use` tree is expanded to full paths (`use crate::{infra::x, ..}` included, over any
 # number of lines), and paths written inline in code are checked too. Comments and string
 # literals are ignored. Exit 1 with one line per breach (file:line: path   <- rule).
-# `scripts/check-layers.sh --self-test` checks the checker on planted examples.
+# `scripts/check-layers.sh --self-test` checks the checker on planted examples. A leading `::`
+# (`::std::fs`) and raw strings with any prefix (`r#"`, `br#"`, `cr#"`) are handled.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 exec python3 -I - "$@" <<'PY'
@@ -40,8 +41,8 @@ def blank(text):
                 elif text.startswith("*/", j): depth -= 1; j += 2
                 else: j += 1
             out.append(keep(text[i:j])); i = j
-        elif re.match(r'b?r(#*)"', text[i:i + 40]) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-            m = re.match(r'b?r(#*)"', text[i:])
+        elif re.match(r'[bc]?r(#*)"', text[i:i + 40]) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            m = re.match(r'[bc]?r(#*)"', text[i:])
             end = '"' + m.group(1)
             j = text.find(end, i + m.end())
             j = n if j < 0 else j + len(end)
@@ -83,7 +84,7 @@ def split_top(s):
 
 def expand(tree):
     """`a::{b, c::{d, self}, e as f}` -> a::b, a::c::d, a::c, a::e."""
-    tree = re.sub(r"\s*::\s*", "::", tree.strip())
+    tree = re.sub(r"\s*::\s*", "::", tree.strip()).removeprefix("::")
     tree = re.sub(r"\s+as\s+\w+$", "", tree)
     if "{" not in tree:
         return [tree]
@@ -105,7 +106,7 @@ def paths_in(code):
     for m in re.finditer(r"\buse\s+([^;]+);", code):
         for p in expand(m.group(1)):
             found.append((line_of(m.start()), p))
-    for m in re.finditer(r"(?<![\w:])(" + "|".join(ROOTS) + r")((?:::\w+)+)", code):
+    for m in re.finditer(r"(?<![\w:])(?:::)?(" + "|".join(ROOTS) + r")((?:::\w+)+)", code):
         found.append((line_of(m.start()), m.group(1) + m.group(2)))
     return found
 
@@ -179,6 +180,11 @@ def self_test():
         ("adapters", "ui", "use crate::{\n    domain::turn::Outcome,\n    openai::estimate,\n};", 1),
         ("adapters", "agent", "use crate::infra::runner;", 1),
         ("infra", "runner", "use crate::{adapters::ui, app::App, domain::cli};", 0),
+        ("domain", None, "use ::tokio::process::Command;", 1),
+        ("domain", None, "fn f() { let _ = ::std::fs::read(\"x\"); }", 1),
+        ("domain", None, "const C: &CStr = cr#\"a\"b\"#;\nuse std::fs;", 1),
+        ("domain", None, "const B: &[u8] = br#\"a\"b\"#;\nuse std::fs;", 1),
+        ("domain", None, "fn f() { crate::domain::cli::Kind::Claude; }", 0),
     ]
     bad = 0
     for layer, module, code, want in cases:
