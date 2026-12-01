@@ -72,16 +72,33 @@ const FAILURE_PHRASES: [&str; 8] = [
     "no access",
 ];
 
-/// Where the phrase that marks a model failure starts in `text` (a byte offset into it),
-/// matched without regard to ASCII case: offsets stay valid in the original text.
+/// Byte offsets of `needle` in `text`, ASCII case-insensitive (offsets stay valid in `text`).
+fn find_all(text: &str, needle: &str) -> Vec<usize> {
+    text.as_bytes()
+        .windows(needle.len())
+        .enumerate()
+        .filter(|(_, w)| w.eq_ignore_ascii_case(needle.as_bytes()))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// Where the phrase that marks a model failure starts in `text`: of the phrases present, the
+/// one closest to a mention of "model", so an unrelated `not found` earlier is not taken.
 fn failure_phrase(text: &str) -> Option<usize> {
-    let find = |needle: &str| {
-        text.as_bytes()
-            .windows(needle.len())
-            .position(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
-    };
-    find("model")?;
-    FAILURE_PHRASES.iter().filter_map(|p| find(p)).min()
+    let models = find_all(text, "model");
+    if models.is_empty() {
+        return None;
+    }
+    FAILURE_PHRASES
+        .iter()
+        .flat_map(|p| find_all(text, p))
+        .min_by_key(|&at| {
+            models
+                .iter()
+                .map(|&m| m.abs_diff(at))
+                .min()
+                .unwrap_or(usize::MAX)
+        })
 }
 
 /// The words that say why the model was rejected, at most `max` characters around the phrase

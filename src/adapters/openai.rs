@@ -426,9 +426,10 @@ where
         // Classified on what was read, even a cut-off body: a context-limit message comes first.
         let code = error_code(&body.text);
         let mut classified = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
-        // An echoed key is not a reason: a key spelling `context_length` must not trigger a retry.
+        // An echoed key is not a reason: a key spelling `context_length` must not trigger a
+        // retry. A space, so the text either side can't join into such a phrase either.
         if let Some(key) = key.filter(|k| !k.is_empty()) {
-            classified = classified.replace(key, "");
+            classified = classified.replace(key, " ");
         }
         let too_long = status.as_u16() == 400 && context_limit(&code, &classified.to_lowercase());
         // Its own key is masked here; every other known key, and the cut for showing, come
@@ -619,42 +620,50 @@ fn error_text(body: &Body) -> String {
         return "(the error body was too long or cut off; not shown)".into();
     }
     let message = provider_message(&body.text).unwrap_or_else(|| body.text.clone());
-    canonical_json(&message, 3)
+    plain(&message, 3)
 }
 
-/// `text` with any JSON in it (all of it, or its `{..}` part) decoded and written back in
-/// serde's canonical spelling, nested JSON strings too (`depth` levels): a key written with
-/// other escapes (`\/`, `\u0041`, nested quoting) then has the one spelling redaction knows.
-fn canonical_json(text: &str, depth: u8) -> String {
-    fn respell(value: Value, depth: u8) -> Value {
-        match value {
-            Value::String(s) if depth > 0 => Value::String(canonical_json(&s, depth - 1)),
-            Value::Array(items) => {
-                Value::Array(items.into_iter().map(|v| respell(v, depth)).collect())
+/// `text` with any JSON in it (all of it, or its `{..}` part) shown as decoded text,
+/// `field: value` pairs, nested JSON strings decoded too (`depth` levels). Nothing stays
+/// escaped, so a key can only appear as itself, the spelling redaction always matches.
+fn plain(text: &str, depth: u8) -> String {
+    fn leaves(value: &Value, depth: u8, out: &mut Vec<String>, at: &str) {
+        let label = |v: String| {
+            if at.is_empty() {
+                v
+            } else {
+                format!("{at}: {v}")
             }
-            Value::Object(map) => Value::Object(
-                map.into_iter()
-                    .map(|(k, v)| (k, respell(v, depth)))
-                    .collect(),
-            ),
-            other => other,
+        };
+        match value {
+            Value::String(s) => out.push(label(if depth > 0 {
+                plain(s, depth - 1)
+            } else {
+                s.clone()
+            })),
+            Value::Array(items) => items.iter().for_each(|v| leaves(v, depth, out, at)),
+            Value::Object(map) => map.iter().for_each(|(k, v)| leaves(v, depth, out, k)),
+            Value::Null => {}
+            other => out.push(label(other.to_string())),
         }
     }
+    let decoded = |value: &Value| {
+        let mut out = vec![];
+        leaves(value, depth, &mut out, "");
+        out.join("; ")
+    };
     if let Ok(value) = serde_json::from_str::<Value>(text)
         && (value.is_object() || value.is_array())
     {
-        return respell(value, depth).to_string();
+        return decoded(&value);
     }
     let (Some(start), Some(end)) = (text.find(['{', '[']), text.rfind(['}', ']'])) else {
         return text.to_string();
     };
     match serde_json::from_str::<Value>(text.get(start..=end).unwrap_or_default()) {
-        Ok(value) if start < end => format!(
-            "{}{}{}",
-            &text[..start],
-            respell(value, depth),
-            &text[end + 1..]
-        ),
+        Ok(value) if start < end => {
+            format!("{}{}{}", &text[..start], decoded(&value), &text[end + 1..])
+        }
         _ => text.to_string(),
     }
 }

@@ -121,8 +121,12 @@ async fn fake(responses: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<(V
                         .map(|v| v.parse().unwrap())
                         .unwrap_or(0);
                     if request.len() >= split + 4 + length {
-                        let body = serde_json::from_slice(&request[split + 4..split + 4 + length])
-                            .unwrap();
+                        let raw = &request[split + 4..split + 4 + length];
+                        let body = if raw.is_empty() {
+                            Value::Null // a GET, such as /models
+                        } else {
+                            serde_json::from_slice(raw).unwrap()
+                        };
                         break (body, header("authorization").unwrap_or_default());
                     }
                 }
@@ -587,8 +591,17 @@ async fn a_context_limit_in_an_oversized_body_still_retries_with_less_history() 
     let mut c = chat(vec![], 1000);
     c.history = Arc::new(history);
     c.base_url = url;
-    run_chat(c).await;
-    assert_eq!(server.await.unwrap().len(), 2, "retried with less history");
+    let events = run_chat(c).await;
+    assert_eq!(
+        events.last(),
+        Some(&PEvent::Done(Outcome::Complete)),
+        "retried with less history: {events:?}"
+    );
+    let got = tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("the server saw both requests")
+        .unwrap();
+    assert_eq!(got.len(), 2);
 }
 
 #[tokio::test]
@@ -598,12 +611,18 @@ async fn a_one_off_request_publishes_its_key_before_asking() {
     let (url, server) = fake(vec![status(401, "bad key")]).await;
     let (tx, mut rx) = mpsc::channel(8);
     let result = list_models(&url, Some("env:ROUNDTABLE_LIST_KEY".into()), &tx).await;
-    assert!(result.is_err());
+    let got = server.await.unwrap();
+    assert_eq!(got.len(), 1, "the request reached the endpoint");
+    assert_eq!(
+        got[0].1, "bearer sk-list-0001",
+        "the fake lower-cases headers"
+    );
+    assert!(matches!(&result, Err(e) if e.contains("401")), "{result:?}");
+    // Sent before the request (the call awaits it first), so it is first on the channel.
     assert!(
         matches!(rx.try_recv(), Ok(Event::KeyResolved { reference, .. }) if reference == "env:ROUNDTABLE_LIST_KEY"),
         "the loop knows the key before any reply"
     );
-    let _ = server.await;
 }
 
 #[test]
@@ -618,21 +637,24 @@ fn a_json_error_without_a_message_is_shown_canonically_spelled() {
 }
 
 #[test]
-fn nested_json_errors_are_respelled_so_any_escaping_of_a_key_is_redacted() {
-    let key = "ab/cd-SECRET";
+fn nested_json_errors_are_shown_decoded_so_any_escaping_of_a_key_is_redacted() {
+    let key = r#"ab/c"d\e-SECRET"#;
     let inner = serde_json::json!({ "error": format!("bad key {key}") }).to_string();
-    // The upstream error, nested as a string, with `/` and a letter escaped differently.
+    // The upstream error nested as a string, with `/` and a letter escaped differently.
     let escaped = inner.replace('/', "\\/").replace('S', "\\u0053");
-    let outer = serde_json::json!({ "error": { "message": format!("upstream: {escaped}") } });
-    let body = Body {
-        text: outer.to_string(),
-        whole: true,
-    };
-    let shown =
-        crate::domain::transcript::redact_str(&error_text(&body), &[(key.into(), "env:K".into())]);
-    assert!(
-        !shown.contains("SECRET") && !shown.contains("ECRET"),
-        "{shown}"
-    );
-    assert!(shown.contains("[redacted:env:K]"), "{shown}");
+    for outer in [
+        serde_json::json!({ "error": { "message": format!("upstream: {escaped}") } }),
+        serde_json::json!({ "detail": escaped }),
+    ] {
+        let body = Body {
+            text: outer.to_string(),
+            whole: true,
+        };
+        let shown = crate::domain::transcript::redact_str(
+            &error_text(&body),
+            &[(key.into(), "env:K".into())],
+        );
+        assert!(!shown.contains("ECRET"), "{shown}");
+        assert!(shown.contains("[redacted:env:K]"), "{shown}");
+    }
 }
