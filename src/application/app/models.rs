@@ -704,7 +704,7 @@ impl App {
         seat.queue.clear();
         seat.held = false;
         if seat.busy {
-            effects.push(Effect::CancelTurn(id.into()));
+            effects.push(Effect::CancelTurn(TaskKey::Turn(id.into())));
         }
         effects
     }

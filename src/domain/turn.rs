@@ -160,6 +160,14 @@ pub fn model_failure_reason(text: &str, max: usize) -> Option<String> {
     Some(reason.trim().to_string())
 }
 
+/// What the loop's cancel map is keyed by: a participant's turn, or one `/compact` run of
+/// it (ADR 0021), which runs beside its turns.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TaskKey {
+    Turn(String),
+    Compaction(String, u64),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
