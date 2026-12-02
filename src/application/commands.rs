@@ -122,10 +122,20 @@ pub type Person = (String, String, bool);
 
 use crate::domain::registry::fold;
 
-/// What routing takes exactly as a complete mention (`App::route`): an id as written, enabled
-/// or not, and the broadcasts.
+/// What routing takes as a complete mention (`App::route`): an id as written, enabled or not,
+/// the broadcasts, and an id in another ASCII case unless a display name of several words
+/// starts with that word (then the user may be typing the name, and routing would ask).
 fn is_token(typed: &str, people: &[Person]) -> bool {
-    typed == "all" || typed == "all?" || people.iter().any(|(id, ..)| id == typed)
+    if typed == "all" || typed == "all?" || people.iter().any(|(id, ..)| id == typed) {
+        return true;
+    }
+    let word = fold(typed);
+    people.iter().any(|(id, ..)| id.eq_ignore_ascii_case(typed))
+        && !people.iter().any(|(_, name, _)| {
+            fold(name)
+                .strip_prefix(&word)
+                .is_some_and(|after| after.starts_with(char::is_whitespace))
+        })
 }
 
 /// Where the mention being typed starts, while the input is still in its leading recipient
@@ -196,11 +206,15 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
         .unwrap_or_default();
     if is_token(first, people) {
         // Complete, and finished once a space follows; `@all` may still become `@all?`
-        // (everyone, nobody edits, ADR 0017).
-        return match mention {
-            "all" => vec!["@all?".to_string()],
-            _ => vec![],
-        };
+        // (everyone, nobody edits, ADR 0017), and an id in another case its own spelling.
+        if mention == "all" {
+            return vec!["@all?".to_string()];
+        }
+        return people
+            .iter()
+            .filter(|(id, _, on)| *on && mention.eq_ignore_ascii_case(id) && id != mention)
+            .map(|(id, ..)| format!("@{id}"))
+            .collect();
     }
     let one_word = first == mention;
     let id_matches = |id: &str| {
@@ -387,6 +401,13 @@ mod tests {
             "a non-breaking space"
         );
         assert_eq!(mention_start("@codex\n@Codex Rev", &people), Some(7));
+        let people = roster(&[("codex", "Codex", true), ("claude", "Claude", true)]);
+        assert_eq!(
+            complete("@Codex @cl", &people),
+            ["@claude"],
+            "a cased id ends its mention"
+        );
+        assert_eq!(complete("@Codex", &people), ["@codex"]);
         let people = roster(&[("osa", "ΟΣΑ", true)]);
         assert_eq!(complete("@ΟΣ", &people), ["@osa"], "folded char by char");
     }

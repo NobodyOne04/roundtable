@@ -674,11 +674,15 @@ pub fn set_default(text: &str, id: &str) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
-/// A display name for comparing, case left out char by char, so a prefix folds like the name
-/// it starts (`str::to_lowercase` writes a word-final sigma differently). The uniqueness check,
-/// completion and mention hints all compare names this way (ADR 0030, 0036).
+/// A display name for comparing, case left out: lowercased char by char, and every sigma one
+/// sigma, so a prefix folds like the name it starts and `ΟΣ`, `ος` and `οσ` are one name
+/// (`str::to_lowercase` writes a word-final sigma as `ς`). The uniqueness check, completion
+/// and mention hints all compare names this way (ADR 0030, 0036).
 pub fn fold(text: &str) -> String {
-    text.chars().flat_map(char::to_lowercase).collect()
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| if c == 'ς' { 'σ' } else { c })
+        .collect()
 }
 
 #[cfg(test)]
@@ -717,6 +721,12 @@ mod tests {
         )
         .unwrap_err();
         assert!(sigma.contains("used twice"), "{sigma}");
+        let sigma = Registry::parse(
+            "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"ΟΣ\"\n\
+             [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\nname = \"ος\"\n",
+        )
+        .unwrap_err();
+        assert!(sigma.contains("used twice"), "a final sigma too: {sigma}");
         let shadow = Registry::parse(
             "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"b\"\n\
              [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\n",
