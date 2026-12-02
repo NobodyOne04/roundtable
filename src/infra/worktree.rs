@@ -65,64 +65,8 @@ pub fn sync(
     sub: &Path,
     cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
-    let (Ok(data), Ok(source)) = (data_root.canonicalize(), checkout.canonicalize()) else {
-        return Err("can't resolve the data folder or the checkout".into());
-    };
-    if data.starts_with(&source) || source.starts_with(&data) {
-        // A mirror inside its own source would copy roundtable's files into the agent's.
-        return Err(format!(
-            "the data folder {} and the checkout {} overlap: no mirror",
-            data.display(),
-            source.display()
-        ));
-    }
-    // The writer runs with roundtable's environment: an index or object override there
-    // would make its state differ from what a plain read of the checkout shows.
-    if let Some(var) = REPO_ENV.iter().find(|v| std::env::var_os(v).is_some()) {
-        return Err(format!("{var} is set: unset it to give agents mirrors"));
-    }
+    let head = refuse_unmirrorable(data_root, checkout, cancel)?;
     let git = |args: &[&str], input: Option<&[u8]>| git(checkout, args, input, cancel);
-    let head = match git(&["rev-parse", "--verify", "-q", "HEAD^{commit}"], None) {
-        Ok(head) => head,
-        Err(_) if cancel.load(Ordering::Relaxed) => return Err("cancelled".into()),
-        // shortcut: ADR 0016's `worktree add --orphan` would add a branch to the owner's
-        // repo; refused until the first commit instead.
-        Err(_) => {
-            return Err(
-                "the checkout has no commit yet: commit once to give agents a mirror".into(),
-            );
-        }
-    };
-    let head = String::from_utf8_lossy(&head).trim().to_string();
-    // shortcut: submodules aren't mirrored (`worktree add` leaves them empty); a populated
-    // one fails the turn rather than show the reviewer an empty folder. Mirror them if asked.
-    let stage = git(&["ls-files", "-z", "--stage"], None)?;
-    for entry in stage
-        .split(|b| *b == 0)
-        .filter(|e| e.starts_with(b"160000 "))
-    {
-        let path = entry.splitn(2, |b| *b == b'\t').nth(1).unwrap_or_default();
-        let path = Path::new(OsStr::from_bytes(path));
-        if checkout.join(path).join(".git").exists() {
-            return Err(format!(
-                "{} is a submodule: mirrors don't carry submodules yet",
-                path.display()
-            ));
-        }
-    }
-    // shortcut: a sparse checkout's patterns are per worktree and aren't carried over, so
-    // the mirror could lack files the writer has; refused until supported.
-    let sparse = run_git_with(
-        &[OsStr::new("-C"), checkout.as_os_str()],
-        &["config", "--bool", "core.sparseCheckout"],
-        None,
-        &[],
-        cancel,
-        &[0, 1],
-    )?;
-    if String::from_utf8_lossy(&sparse).trim() == "true" {
-        return Err("a sparse checkout: mirrors don't carry those yet".into());
-    }
     let dir = checkout_dir(data_root, checkout);
     for folder in [&data_root.join("worktrees"), &dir] {
         crate::transcript::owned_private_dir(folder)
@@ -131,48 +75,7 @@ pub fn sync(
     let mirror = dir.join(id);
     let record_file = dir.join(format!("{id}.json"));
     if fs::symlink_metadata(&mirror).is_err() {
-        // Deleted from outside, its registration left: git would refuse the path. Ours to
-        // drop only with our record for it (never `worktree prune`).
-        if let Some(stale) = owned_registration(checkout, &mirror, cancel)? {
-            let record: Option<Record> = fs::read(&record_file)
-                .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok());
-            if record.is_none_or(|r| r.mirror != mirror || r.source != checkout) {
-                return Err(format!(
-                    "a mirror at {} is registered but its record is gone: `git worktree \
-                     remove -f -f` it",
-                    mirror.display()
-                ));
-            }
-            fs::remove_dir_all(&stale).map_err(|e| format!("{}: {e}", stale.display()))?;
-        }
-        // The record first: a crash during `worktree add` leaves a mirror `/worktrees clean`
-        // can find and remove.
-        let mut record = Record {
-            source: checkout.to_path_buf(),
-            mirror: mirror.clone(),
-            folder: None,
-        };
-        let write = |record: &Record| {
-            let bytes = serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?;
-            crate::transcript::write_atomic(&record_file, &bytes).map_err(|e| e.to_string())
-        };
-        write(&record)?;
-        let path = mirror.to_string_lossy();
-        // Locked with our mark as the reason: git writes it as it registers the worktree, so
-        // no crash leaves an unmarked one; a record names only a path, and git could later
-        // hold someone else's worktree there. The lock also keeps `worktree prune` off it.
-        let reason = mark(&mirror);
-        git(
-            &[
-                "worktree", "add", "--detach", "--lock", "--reason", &reason, &path, &head,
-            ],
-            None,
-        )?;
-        fs::set_permissions(&mirror, fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
-        record.folder = identity(&mirror);
-        write(&record)?;
+        create_mirror(checkout, &mirror, &record_file, &head, cancel)?;
     }
     let admin = verify(&mirror, &record_file, checkout, cancel)?;
     // The CLI runs plain git in the mirror: its pointer must name this registration, whatever
@@ -199,10 +102,9 @@ pub fn sync(
         ];
         run_git(&base, args, input, &[], cancel)
     };
-    // What the last sync copied in as untracked goes first, before the reset (which restores any of them
-    // tracked since) (whatever the ignore rules say
-    // now), so nothing the writer has since deleted survives; build output the agent made
-    // there is not on the list and stays.
+    // What the last sync copied in as untracked goes first, whatever the ignore rules say
+    // now, so nothing the writer has since deleted survives; the reset below restores any of
+    // them tracked since. Build output the agent made there is not on the list and stays.
     let copied_file = dir.join(format!("{id}.copied"));
     // Missing means a first sync; unreadable must not, or a stale copy would outlive it.
     let listed = match fs::read(&copied_file) {
@@ -215,16 +117,7 @@ pub fn sync(
             continue;
         }
         let name = Path::new(OsStr::from_bytes(name));
-        let parent = name.parent().unwrap_or(Path::new(""));
-        real_dirs_exist(&mirror, parent)
-            .and_then(|real| {
-                if real {
-                    clear(&mirror.join(name))
-                } else {
-                    Ok(())
-                }
-            })
-            .map_err(|e| format!("{}: {e}", name.display()))?;
+        clear_beneath(&mirror, name)?;
     }
     in_mirror(&["checkout", "-q", "--detach", "--force", &head], None)?;
     in_mirror(&["reset", "-q", "--hard"], None)?;
@@ -311,14 +204,52 @@ pub fn sync(
         }
         mirror_file(Path::new(OsStr::from_bytes(name)), true)?;
     }
+    reconcile_untracked(&Untracked {
+        checkout,
+        mirror: &mirror,
+        copied_file: &copied_file,
+        cancel,
+        src_in: &src_in,
+        in_mirror: &in_mirror,
+        mirror_file: &mirror_file,
+    })?;
+    // Through real folders only: an ignored symlink left there could lead the CLI out.
+    real_dirs(&mirror, sub).map_err(|e| format!("the launch folder: {e}"))?;
+    Ok(cwd(data_root, checkout, id, sub))
+}
+
+type Git<'a> = &'a dyn Fn(&[&str], Option<&[u8]>) -> Result<Vec<u8>, String>;
+
+/// What `reconcile_untracked` works with: git in the writer's index snapshot and in the
+/// mirror, and the copy of one path from the checkout.
+struct Untracked<'a> {
+    checkout: &'a Path,
+    mirror: &'a Path,
+    copied_file: &'a Path,
+    cancel: &'a AtomicBool,
+    src_in: Git<'a>,
+    in_mirror: Git<'a>,
+    mirror_file: &'a dyn Fn(&Path, bool) -> Result<(), String>,
+}
+
+impl Untracked<'_> {
+    fn src(&self, args: &[&str]) -> Result<Vec<u8>, String> {
+        (self.src_in)(args, None)
+    }
+}
+
+/// After the tracked changes: the writer's untracked and intent-to-add files reach the
+/// mirror. Order matters: stray `.gitignore`s go, the writer's come back, `clean` runs under
+/// those rules, the list of what will be copied is written, then the copies.
+fn reconcile_untracked(u: &Untracked) -> Result<(), String> {
     // Untracked files, and intent-to-add ones (`git add -N`: in the writer's index, not in
     // its tree, so untracked here), copied last. Listed before copying, so a sync cut
     // short still has the next one remove whatever it copied.
-    let untracked = src(&["ls-files", "-z", "-o", "--exclude-standard"])?;
+    let untracked = u.src(&["ls-files", "-z", "-o", "--exclude-standard"])?;
     // Only the writer's ignore rules may spare files from `clean`: every untracked
     // `.gitignore` in the mirror goes (ignored ones too: one can ignore itself), then the
     // writer's untracked ones come back and are kept out of `clean`, so their rules hold.
-    let stray = in_mirror(
+    let stray = (u.in_mirror)(
         &["ls-files", "-z", "-o", "--", ":(glob)**/.gitignore"],
         None,
     )?;
@@ -338,28 +269,19 @@ pub fn sync(
         .filter(|f| !f.is_empty())
         .map(Vec::as_slice)
         .collect();
-    let spared = ignored_by(checkout, &asked, cancel)?;
+    let spared = ignored_by(u.checkout, &asked, u.cancel)?;
     for (name, _) in stray
         .into_iter()
         .zip(&folders)
         .filter(|(_, folder)| !spared.contains(*folder))
     {
         let name = Path::new(OsStr::from_bytes(name));
-        let parent = name.parent().unwrap_or(Path::new(""));
-        real_dirs_exist(&mirror, parent)
-            .and_then(|real| {
-                if real {
-                    clear(&mirror.join(name))
-                } else {
-                    Ok(())
-                }
-            })
-            .map_err(|e| format!("{}: {e}", name.display()))?;
+        clear_beneath(u.mirror, name)?;
     }
     // Listed before the clean: a `.gitignore` staged with `git add -N` (intent to add) is not
     // in the tree the mirror was reset to, and its rules must protect the mirror's build
     // output from the clean just like an untracked one's.
-    let intent = src(&[
+    let intent = u.src(&[
         "diff",
         "--name-only",
         "--no-renames",
@@ -375,7 +297,7 @@ pub fn sync(
     {
         let name = Path::new(OsStr::from_bytes(name));
         if name.file_name() == Some(OsStr::new(".gitignore")) {
-            mirror_file(name, false)?;
+            (u.mirror_file)(name, false)?;
             keep.push("-e".to_string());
             keep.push(format!("/{}", glob_escape(&name.to_string_lossy())));
         }
@@ -386,7 +308,7 @@ pub fn sync(
     // cloned there.
     let mut clean = vec!["clean", "-ffdq"];
     clean.extend(keep.iter().map(String::as_str));
-    in_mirror(&clean, None)?;
+    (u.in_mirror)(&clean, None)?;
     let names: Vec<&[u8]> = untracked
         .split(|b| *b == 0)
         .chain(intent.split(|b| *b == 0))
@@ -397,16 +319,155 @@ pub fn sync(
         .flat_map(|n| n.iter().chain(&[0]))
         .copied()
         .collect();
-    crate::transcript::write_atomic(&copied_file, &listed).map_err(|e| e.to_string())?;
+    crate::transcript::write_atomic(u.copied_file, &listed).map_err(|e| e.to_string())?;
     for name in names {
-        if cancel.load(Ordering::Relaxed) {
+        if u.cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
-        mirror_file(Path::new(OsStr::from_bytes(name)), false)?;
+        (u.mirror_file)(Path::new(OsStr::from_bytes(name)), false)?;
     }
-    // Through real folders only: an ignored symlink left there could lead the CLI out.
-    real_dirs(&mirror, sub).map_err(|e| format!("the launch folder: {e}"))?;
-    Ok(cwd(data_root, checkout, id, sub))
+    Ok(())
+}
+
+/// Refuses a checkout a mirror can't faithfully copy, before anything is written; returns
+/// its `HEAD` commit.
+fn refuse_unmirrorable(
+    data_root: &Path,
+    checkout: &Path,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    let (Ok(data), Ok(source)) = (data_root.canonicalize(), checkout.canonicalize()) else {
+        return Err("can't resolve the data folder or the checkout".into());
+    };
+    if data.starts_with(&source) || source.starts_with(&data) {
+        // A mirror inside its own source would copy roundtable's files into the agent's.
+        return Err(format!(
+            "the data folder {} and the checkout {} overlap: no mirror",
+            data.display(),
+            source.display()
+        ));
+    }
+    // The writer runs with roundtable's environment: an index or object override there
+    // would make its state differ from what a plain read of the checkout shows.
+    if let Some(var) = REPO_ENV.iter().find(|v| std::env::var_os(v).is_some()) {
+        return Err(format!("{var} is set: unset it to give agents mirrors"));
+    }
+    let head = match git(
+        checkout,
+        &["rev-parse", "--verify", "-q", "HEAD^{commit}"],
+        None,
+        cancel,
+    ) {
+        Ok(head) => head,
+        Err(_) if cancel.load(Ordering::Relaxed) => return Err("cancelled".into()),
+        // shortcut: ADR 0016's `worktree add --orphan` would add a branch to the owner's
+        // repo; refused until the first commit instead.
+        Err(_) => {
+            return Err(
+                "the checkout has no commit yet: commit once to give agents a mirror".into(),
+            );
+        }
+    };
+    let head = String::from_utf8_lossy(&head).trim().to_string();
+    // shortcut: submodules aren't mirrored (`worktree add` leaves them empty); a populated
+    // one fails the turn rather than show the reviewer an empty folder. Mirror them if asked.
+    let stage = git(checkout, &["ls-files", "-z", "--stage"], None, cancel)?;
+    for entry in stage
+        .split(|b| *b == 0)
+        .filter(|e| e.starts_with(b"160000 "))
+    {
+        let path = entry.splitn(2, |b| *b == b'\t').nth(1).unwrap_or_default();
+        let path = Path::new(OsStr::from_bytes(path));
+        if checkout.join(path).join(".git").exists() {
+            return Err(format!(
+                "{} is a submodule: mirrors don't carry submodules yet",
+                path.display()
+            ));
+        }
+    }
+    // shortcut: a sparse checkout's patterns are per worktree and aren't carried over, so
+    // the mirror could lack files the writer has; refused until supported.
+    let sparse = run_git_with(
+        &[OsStr::new("-C"), checkout.as_os_str()],
+        &["config", "--bool", "core.sparseCheckout"],
+        None,
+        &[],
+        cancel,
+        &[0, 1],
+    )?;
+    if String::from_utf8_lossy(&sparse).trim() == "true" {
+        return Err("a sparse checkout: mirrors don't carry those yet".into());
+    }
+    Ok(head)
+}
+
+/// Adds the mirror's worktree at `mirror`, detached at `head`, its record written first.
+fn create_mirror(
+    checkout: &Path,
+    mirror: &Path,
+    record_file: &Path,
+    head: &str,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    // Deleted from outside, its registration left: git would refuse the path. Ours to
+    // drop only with our record for it (never `worktree prune`).
+    if let Some(stale) = owned_registration(checkout, mirror, cancel)? {
+        let record: Option<Record> = fs::read(record_file)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        if record.is_none_or(|r| r.mirror != *mirror || r.source != checkout) {
+            return Err(format!(
+                "a mirror at {} is registered but its record is gone: `git worktree \
+                 remove -f -f` it",
+                mirror.display()
+            ));
+        }
+        fs::remove_dir_all(&stale).map_err(|e| format!("{}: {e}", stale.display()))?;
+    }
+    // The record first: a crash during `worktree add` leaves a mirror `/worktrees clean`
+    // can find and remove.
+    let mut record = Record {
+        source: checkout.to_path_buf(),
+        mirror: mirror.to_path_buf(),
+        folder: None,
+    };
+    let write = |record: &Record| {
+        let bytes = serde_json::to_vec_pretty(record).map_err(|e| e.to_string())?;
+        crate::transcript::write_atomic(record_file, &bytes).map_err(|e| e.to_string())
+    };
+    write(&record)?;
+    let path = mirror.to_string_lossy();
+    // Locked with our mark as the reason: git writes it as it registers the worktree, so
+    // no crash leaves an unmarked one; a record names only a path, and git could later
+    // hold someone else's worktree there. The lock also keeps `worktree prune` off it.
+    let reason = mark(mirror);
+    git(
+        checkout,
+        &[
+            "worktree", "add", "--detach", "--lock", "--reason", &reason, &path, head,
+        ],
+        None,
+        cancel,
+    )?;
+    fs::set_permissions(mirror, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    record.folder = identity(mirror);
+    write(&record)?;
+    Ok(())
+}
+
+/// Removes `name` from `root` if every folder on its way is a real one (a symlinked folder
+/// would lead the removal out of `root`).
+fn clear_beneath(root: &Path, name: &Path) -> Result<(), String> {
+    let parent = name.parent().unwrap_or(Path::new(""));
+    real_dirs_exist(root, parent)
+        .and_then(|real| {
+            if real {
+                clear(&root.join(name))
+            } else {
+                Ok(())
+            }
+        })
+        .map_err(|e| format!("{}: {e}", name.display()))
 }
 
 /// Makes `rel` a chain of real folders under `root`, creating missing ones; refuses a
