@@ -161,6 +161,13 @@ fn mentions_ignore_case_and_a_display_name_points_to_the_id() {
         last_text(&app),
         "@Codex is unclear: @codex or Codex Reviewer (@claude)"
     );
+    app.input.clear();
+    // An id as written always routes, whatever names start with it (ADR 0030).
+    let (to, prompt, _) = app.route("@codex reviewer check this").unwrap();
+    assert_eq!(
+        (to, prompt.as_str()),
+        (vec!["codex".to_string()], "reviewer check this")
+    );
 }
 
 #[test]

@@ -125,24 +125,32 @@ impl App {
             if name == "all" || name == "all?" {
                 read_only |= name == "all?";
                 targets.extend(self.everyone());
+            } else if self.registry.get(name).is_some() {
+                // An id as written always routes.
+                targets.push(name.into());
             } else {
                 // Routing takes the id, never the name (ADR 0030); the name only helps find it:
                 // the longest display name the message starts with, spaces included.
-                let typed = crate::commands::fold(mention);
+                let fold = crate::domain::registry::fold;
+                let typed = fold(mention);
                 let named = self
                     .registry
                     .participants
                     .iter()
                     .filter(|p| {
-                        let shown = crate::commands::fold(&p.name);
-                        typed.strip_prefix(&shown).is_some_and(|after| {
+                        typed.strip_prefix(&fold(&p.name)).is_some_and(|after| {
                             after.is_empty() || after.starts_with(char::is_whitespace)
                         })
                     })
                     .max_by_key(|p| p.name.len());
-                // Ids are lowercase (ADR 0027): `@Haiku` is `@haiku`, unless the words are
-                // another participant's name (`@Claude Reviewer`): then the user picks.
-                match (self.registry.get(&name.to_lowercase()), named) {
+                // Ids are lowercase ASCII (ADR 0027): `@Haiku` is `@haiku`, unless the words
+                // are another participant's name (`@Codex Reviewer`): then the user picks.
+                let by_case = self
+                    .registry
+                    .participants
+                    .iter()
+                    .find(|p| p.id.eq_ignore_ascii_case(name));
+                match (by_case, named) {
                     (Some(p), Some(n)) if n.id != p.id => {
                         return Err(format!(
                             "@{name} is unclear: @{} or {} (@{})",

@@ -120,57 +120,45 @@ pub fn help() -> String {
 /// One participant as completion sees it: its id, display name and whether it is enabled.
 pub type Person = (String, String, bool);
 
-/// A name for comparing, case left out char by char: the same text folds the same whatever
-/// comes after it (`str::to_lowercase` writes a word-final sigma differently).
-pub fn fold(text: &str) -> String {
-    text.chars().flat_map(char::to_lowercase).collect()
-}
+use crate::domain::registry::fold;
 
-/// What routing takes as a complete mention (`App::route`): any id in any case, enabled or
-/// not, and the broadcasts exactly.
+/// What routing takes exactly as a complete mention (`App::route`): an id as written, enabled
+/// or not, and the broadcasts.
 fn is_token(typed: &str, people: &[Person]) -> bool {
-    typed == "all"
-        || typed == "all?"
-        || people.iter().any(|(id, ..)| id.eq_ignore_ascii_case(typed))
+    typed == "all" || typed == "all?" || people.iter().any(|(id, ..)| id == typed)
 }
 
 /// Where the mention being typed starts, while the input is still in its leading recipient
-/// list. After a complete mention, a word with `@` starts the next one and any other word
-/// starts the message. A mention that isn't complete may be a display name with spaces, or
-/// even with an `@` (`@Research @Home`): the rest of the line belongs to it. Words end at any
-/// whitespace, as in routing; a mention never spans a line. Linear in the input.
+/// list. After a complete mention, whitespace and then `@` start the next one and any other
+/// word starts the message, as in routing. Anything else may be a display name with spaces or
+/// an `@` (`@Research @Home`): the rest of the input belongs to it, if it stays on one line.
+/// Linear in the input.
 pub fn mention_start(input: &str, people: &[Person]) -> Option<usize> {
     if !input.starts_with('@') {
         return None;
     }
     let mut start = 0;
     loop {
-        let rest = &input[start + 1..];
-        let end = rest
+        let end = input[start + 1..]
             .find(char::is_whitespace)
             .map_or(input.len(), |n| start + 1 + n);
         if !is_token(&input[start + 1..end], people) {
-            // A name candidate: only one that stays on its line.
-            let single_line = !input[start..].contains(|c: char| c.is_whitespace() && c != ' ');
-            return single_line.then_some(start);
+            return (!input[start..].contains(['\n', '\r'])).then_some(start);
         }
-        let Some(next) = input[end..].find(|c: char| c != ' ').map(|n| end + n) else {
-            // Only spaces after it, if anything: still in the list.
-            return (!input[end..].contains(|c: char| c.is_whitespace() && c != ' '))
-                .then_some(start);
-        };
-        // A newline or tab right after it, or a word without `@`: the message has begun.
-        if next == end || !input[next..].starts_with('@') {
-            return None;
+        match input[end..].find(|c: char| !c.is_whitespace()) {
+            // Only whitespace after it, if anything: still in the list.
+            None => return Some(start),
+            Some(n) if input[end + n..].starts_with('@') => start = end + n,
+            Some(_) => return None,
         }
-        start = next;
     }
 }
 
 /// Completions for what is typed: a command name at the start, a participant id after a
 /// command that takes one, or a mention (`@`) in the leading recipient list. A mention finds a
-/// participant by its id or display name, case-insensitively, and always completes to its id,
-/// which is what routes (ADR 0030, 0036); only enabled ones are offered (ADR 0008).
+/// participant by its id (any ASCII case, as routing does) or its display name, and always
+/// completes to its id, which is what routes (ADR 0030, 0036); only enabled ones are offered
+/// (ADR 0008). A complete mention is never swapped for someone else.
 pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
     let words: Vec<&str> = input.split(' ').collect();
     let last = *words.last().unwrap_or(&"");
@@ -202,28 +190,36 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
         return vec![];
     };
     let mention = &input[start + 1..];
-    let lower = fold(mention);
-    if is_token(mention, people) {
-        // Complete already: only its spelling is fixed, never swapped for someone else; `@all`
-        // may still become `@all?` (everyone, nobody edits, ADR 0017).
-        return people
-            .iter()
-            .filter(|(id, _, on)| *on && *id == lower && id != mention)
-            .map(|(id, ..)| id.clone())
-            .chain((mention == "all").then(|| "all?".to_string()))
-            .map(|id| format!("@{id}"))
-            .collect();
+    let first = mention
+        .split(char::is_whitespace)
+        .next()
+        .unwrap_or_default();
+    if is_token(first, people) {
+        // Complete, and finished once a space follows; `@all` may still become `@all?`
+        // (everyone, nobody edits, ADR 0017).
+        return match mention {
+            "all" => vec!["@all?".to_string()],
+            _ => vec![],
+        };
     }
-    // An exact display name is that participant, enabled or not: a disabled one is not offered,
-    // and no one else is offered in its place (names are unique, ADR 0030).
-    if let Some((id, _, on)) = people.iter().find(|(_, name, _)| fold(name) == lower) {
+    let one_word = first == mention;
+    let id_matches = |id: &str| {
+        id.to_ascii_lowercase()
+            .starts_with(&mention.to_ascii_lowercase())
+    };
+    // The id routing would take (any ASCII case), or an exact display name, is that one: no one
+    // else is offered in its place, and a disabled one is not offered (names are unique, ADR 0030).
+    let typed = fold(mention);
+    let exact = people.iter().find(|(id, name, _)| {
+        (one_word && id.eq_ignore_ascii_case(mention)) || fold(name) == typed
+    });
+    if let Some((id, _, on)) = exact {
         return if *on { vec![format!("@{id}")] } else { vec![] };
     }
-    let one_word = !mention.contains(' ');
     people
         .iter()
         .filter(|(id, name, on)| {
-            *on && ((one_word && id.starts_with(&lower)) || fold(name).starts_with(&lower))
+            *on && ((one_word && id_matches(id)) || fold(name).starts_with(&typed))
         })
         .map(|(id, ..)| format!("@{id}"))
         .chain(
@@ -366,6 +362,31 @@ mod tests {
             "`@All` is no broadcast"
         );
         assert_eq!(mention_start("hi @x", &people), None);
+        let people = roster(&[
+            ("claude", "All? Reviewer", true),
+            ("codex", "Codex", true),
+            ("rev", "Codex Reviewer", true),
+            ("kit", "Kit", true),
+            ("k", "K", true),
+            ("big", "Big\u{a0}Reviewer", true),
+        ]);
+        assert!(
+            complete("@all? ", &people).is_empty(),
+            "a finished broadcast stays"
+        );
+        assert!(complete("@all?  hi", &people).is_empty());
+        assert_eq!(
+            complete("@Codex Rev", &people),
+            ["@rev"],
+            "a name past a cased id"
+        );
+        assert_eq!(complete("@K", &people), ["@k"], "the id routing would take");
+        assert_eq!(
+            complete("@Big\u{a0}Re", &people),
+            ["@big"],
+            "a non-breaking space"
+        );
+        assert_eq!(mention_start("@codex\n@Codex Rev", &people), Some(7));
         let people = roster(&[("osa", "ΟΣΑ", true)]);
         assert_eq!(complete("@ΟΣ", &people), ["@osa"], "folded char by char");
     }

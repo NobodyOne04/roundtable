@@ -254,15 +254,15 @@ impl Registry {
         }
         // Display names are unique, case-insensitively, and never another model's id (ADR 0030).
         for (i, p) in participants.iter().enumerate() {
-            let name = p.name.to_lowercase();
+            let name = fold(&p.name);
             for (j, q) in participants.iter().enumerate() {
-                if i != j && name == q.id.to_lowercase() {
+                if i != j && name == fold(&q.id) {
                     errors.push(format!(
                         "model `{}`: name `{}` is another model's id",
                         p.id, p.name
                     ));
                 }
-                if i < j && name == q.name.to_lowercase() {
+                if i < j && name == fold(&q.name) {
                     errors.push(format!("model `{}`: name `{}` is used twice", q.id, q.name));
                 }
             }
@@ -674,6 +674,13 @@ pub fn set_default(text: &str, id: &str) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
+/// A display name for comparing, case left out char by char, so a prefix folds like the name
+/// it starts (`str::to_lowercase` writes a word-final sigma differently). The uniqueness check,
+/// completion and mention hints all compare names this way (ADR 0030, 0036).
+pub fn fold(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,6 +710,13 @@ mod tests {
         )
         .unwrap_err();
         assert!(dup.contains("used twice"), "{dup}");
+        // Compared as completion and hints compare them: folded char by char (`ΟΣ` is `οσ`).
+        let sigma = Registry::parse(
+            "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"ΟΣ\"\n\
+             [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\nname = \"οσ\"\n",
+        )
+        .unwrap_err();
+        assert!(sigma.contains("used twice"), "{sigma}");
         let shadow = Registry::parse(
             "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"b\"\n\
              [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\n",
