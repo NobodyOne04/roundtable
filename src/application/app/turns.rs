@@ -130,11 +130,19 @@ impl App {
                 targets.push(p.id.clone());
             } else {
                 // Routing takes the id, never the name (ADR 0030); the name only helps find it.
-                let lower = name.to_lowercase();
-                let named = self.registry.participants.iter().find(|p| {
-                    let shown = p.name.to_lowercase();
-                    shown == lower || shown.replace(' ', "") == lower
-                });
+                // The longest display name the mention starts with, spaces included.
+                let typed = mention.to_lowercase();
+                let named = self
+                    .registry
+                    .participants
+                    .iter()
+                    .filter(|p| {
+                        let shown = p.name.to_lowercase();
+                        typed.strip_prefix(&shown).is_some_and(|after| {
+                            after.is_empty() || after.starts_with(char::is_whitespace)
+                        })
+                    })
+                    .max_by_key(|p| p.name.len());
                 return Err(match named {
                     Some(p) => format!("no one called @{name}: {} is @{}", p.name, p.id),
                     None => format!("no one called @{name}"),

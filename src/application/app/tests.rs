@@ -129,11 +129,18 @@ fn mentions_ignore_case_and_a_display_name_points_to_the_id() {
     assert_eq!(started(&type_line(&mut app, "@Codex review")), ["codex"]);
     app.input.clear();
     // Routing takes the id, never the name (ADR 0030): the name only says which id it is.
-    assert!(type_line(&mut app, "@bigreviewer hi").is_empty());
+    assert!(type_line(&mut app, "@Big Reviewer hi").is_empty());
     assert_eq!(
         last_text(&app),
-        "no one called @bigreviewer: Big Reviewer is @codex"
+        "no one called @Big: Big Reviewer is @codex"
     );
+    app.input.clear();
+    // Tab completes a name with a space to the id it routes by.
+    for c in "@big rev".chars() {
+        app.update(key(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+    app.update(key(KeyCode::Tab, KeyModifiers::NONE));
+    assert_eq!(app.input, "@codex ");
     app.input.clear();
     assert!(
         type_line(&mut app, "@ALL hi").is_empty(),

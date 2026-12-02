@@ -140,26 +140,35 @@ pub fn complete(input: &str, people: &[(String, String)]) -> Vec<String> {
                 _
             ]
     );
-    // Typed exactly, an id is complete; any other spelling completes to it.
+    let is_token = |typed: &str| {
+        let lower = typed.to_lowercase();
+        lower == "all" || lower == "all?" || people.iter().any(|(id, _)| *id == lower)
+    };
+    // A participant by id or display name, any case; it always completes to its id. A complete
+    // routing token (an id in any case, `all`, `all?`) is never swapped for someone else: only
+    // its own spelling is fixed (ADR 0017, 0030).
     let found = |typed: &str| -> Vec<String> {
         let lower = typed.to_lowercase();
+        if is_token(typed) {
+            return people
+                .iter()
+                .filter(|(id, _)| *id == lower && id != typed)
+                .map(|(id, _)| id.clone())
+                .collect();
+        }
         people
             .iter()
-            .filter(|(id, name)| {
-                let name = name.to_lowercase();
-                id != typed
-                    && (id.starts_with(&lower)
-                        || name.starts_with(&lower)
-                        || name.replace(' ', "").starts_with(&lower))
-            })
+            .filter(|(id, name)| id.starts_with(&lower) || name.to_lowercase().starts_with(&lower))
             .map(|(id, _)| id.clone())
             .collect()
     };
     if takes_id {
         return found(last);
     }
-    let all_mentions = words[..words.len() - 1].iter().all(|w| w.starts_with('@'));
-    if all_mentions && let Some(partial) = last.strip_prefix('@') {
+    let leading = words.iter().take_while(|w| w.starts_with('@')).count();
+    if leading == words.len()
+        && let Some(partial) = last.strip_prefix('@')
+    {
         // `@all?`: everyone, nobody edits (ADR 0017).
         let all = ["all", "all?"]
             .into_iter()
@@ -169,6 +178,17 @@ pub fn complete(input: &str, people: &[(String, String)]) -> Vec<String> {
             .into_iter()
             .chain(all)
             .map(|id| format!("@{id}"))
+            .collect();
+    }
+    // A display name with spaces (`@Opus 2`): the words after the last leading `@` are part of
+    // it, unless that mention is already complete, and then they are the message.
+    if leading > 0 && !is_token(words[leading - 1].trim_start_matches('@')) {
+        let typed = words[leading - 1..].join(" ").to_lowercase();
+        let typed = typed.trim_start_matches('@');
+        return people
+            .iter()
+            .filter(|(_, name)| name.to_lowercase().starts_with(typed))
+            .map(|(id, _)| format!("@{id}"))
             .collect();
     }
     vec![]
@@ -226,5 +246,35 @@ mod tests {
         );
         assert_eq!(complete("@haiku", &people), Vec::<String>::new());
         assert_eq!(complete("/model use opus", &people), ["claude", "opus2"]);
+        assert_eq!(
+            complete("@Opus 2", &people),
+            ["@opus2"],
+            "a name with a space"
+        );
+        assert_eq!(complete("@Opus 2 hi", &people), Vec::<String>::new());
+        assert!(
+            complete("@haiku hi", &people).is_empty(),
+            "after an id: the message"
+        );
+    }
+
+    #[test]
+    fn a_complete_mention_is_never_swapped_for_another_participant() {
+        let people: Vec<(String, String)> = [("claude", "All? Reviewer"), ("codex", "Reviewer")]
+            .map(|(id, name)| (id.to_string(), name.to_string()))
+            .to_vec();
+        assert!(
+            complete("@all?", &people).is_empty(),
+            "the read-only broadcast stays"
+        );
+        assert_eq!(complete("@all", &people), ["@all?"]);
+        let people: Vec<(String, String)> = [("codex", "Codex"), ("helper", "Codex Helper")]
+            .map(|(id, name)| (id.to_string(), name.to_string()))
+            .to_vec();
+        assert!(complete("@codex", &people).is_empty(), "an exact id stays");
+        assert!(
+            complete("@codex h", &people).is_empty(),
+            "words after an id are the message"
+        );
     }
 }

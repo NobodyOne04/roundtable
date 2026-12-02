@@ -121,7 +121,12 @@ impl App {
             }
             KeyCode::Tab => {
                 if let Some(first) = self.completions().into_iter().next() {
-                    let keep = self.input.rfind(' ').map_or(0, |i| i + 1);
+                    // A mention replaces everything from its `@`: a name may have spaces.
+                    let keep = match first.starts_with('@') {
+                        true => self.input.rfind('@'),
+                        false => self.input.rfind(' ').map(|i| i + 1),
+                    }
+                    .unwrap_or(0);
                     self.input.truncate(keep);
                     self.input.push_str(&first);
                     self.input.push(' ');
