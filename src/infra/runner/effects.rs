@@ -76,7 +76,7 @@ impl Runtime {
                 result,
                 usage,
             } => {
-                self.turns.remove(&compact_key(&id, key));
+                self.turns.remove(&TaskKey::Compaction(id.clone(), key));
                 let clean = |text: String| {
                     let mut value = serde_json::Value::String(text);
                     transcript::redact(&mut value, &self.secrets);
@@ -113,7 +113,7 @@ impl Runtime {
             other => other,
         };
         if let Event::Agent(id, PEvent::Done(_)) = &event {
-            self.turns.remove(id);
+            self.turns.remove(&TaskKey::Turn(id.clone()));
             self.approvals.remove(id);
             // Its token dies with the turn: a late `ask` from it is refused.
             self.ask_tokens.retain(|_, caller| caller != id);
@@ -166,7 +166,7 @@ impl Runtime {
                 // The key is resolved inside the turn, off this loop (the keychain may
                 // block); it comes back as `KeyResolved` before any reply.
                 let token = CancellationToken::new();
-                self.turns.insert(id.clone(), token.clone());
+                self.turns.insert(TaskKey::Turn(id.clone()), token.clone());
                 let chat = openai::Chat {
                     base_url,
                     model,
@@ -194,8 +194,8 @@ impl Runtime {
                 });
             }
             effect @ Effect::Compact { .. } => self.compact(effect, tx, local),
-            Effect::CancelTurn(id) => {
-                if let Some(token) = self.turns.get(&id) {
+            Effect::CancelTurn(task) => {
+                if let Some(token) = self.turns.get(&task) {
                     token.cancel();
                 }
             }
@@ -396,7 +396,7 @@ impl Runtime {
         };
         self.turn_cwd.insert(id.clone(), cwd.clone());
         let token = CancellationToken::new();
-        self.turns.insert(id.clone(), token.clone());
+        self.turns.insert(TaskKey::Turn(id.clone()), token.clone());
         // The writer's Claude turns may ask for approvals (ADR 0018): their answers
         // go down this channel to the CLI's stdin.
         let answers = (writable && kind == agent::Kind::Claude).then(|| {
@@ -495,7 +495,8 @@ impl Runtime {
             return;
         };
         let token = CancellationToken::new();
-        self.turns.insert(compact_key(&id, key), token.clone());
+        self.turns
+            .insert(TaskKey::Compaction(id.clone(), key), token.clone());
         let chat = openai::Chat {
             base_url,
             model,
@@ -535,7 +536,9 @@ impl Runtime {
         let busy: Vec<String> = found
             .iter()
             .filter(|(who, _)| {
-                clean && (self.turns.contains_key(who) || self.cleaning.contains(who))
+                clean
+                    && (self.turns.contains_key(&TaskKey::Turn(who.clone()))
+                        || self.cleaning.contains(who))
             })
             .map(|(who, _)| who.clone())
             .collect();

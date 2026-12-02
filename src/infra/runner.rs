@@ -22,8 +22,8 @@ use tracing_subscriber::EnvFilter;
 use crate::adapters::ui::{self, utc_offset_at};
 use crate::agent::{self, AskBridge, Outcome, PEvent, Turn};
 use crate::app::{
-    self as app, App, At, Checks, EditLock, Effect, Event, FileEdit, Link, TestTarget, WIDE,
-    compact_key,
+    self as app, App, At, Checks, EditLock, Effect, Event, FileEdit, Link, TaskKey, TestTarget,
+    WIDE,
 };
 use crate::mcp::{self, AskAnswer};
 use crate::openai;
@@ -298,7 +298,7 @@ pub struct Runtime {
     /// Where roundtable was started, relative to the checkout root, fixed at startup: the
     /// same folder in each mirror. `None` if it can't be placed (then no mirrors).
     launch_sub: Option<PathBuf>,
-    turns: HashMap<String, CancellationToken>,
+    turns: HashMap<TaskKey, CancellationToken>,
     cwd: PathBuf,
     /// The git checkout root around `cwd` (or `cwd` outside git), recorded in each thread.
     checkout: PathBuf,

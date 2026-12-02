@@ -251,7 +251,7 @@ fn disabling_cancels_the_running_turn_and_the_queue() {
     type_line(&mut app, "@codex one");
     type_line(&mut app, "@codex two");
     let effects = type_line(&mut app, "/model disable codex");
-    assert!(effects.contains(&Effect::CancelTurn("codex".into())));
+    assert!(effects.contains(&Effect::CancelTurn(TaskKey::Turn("codex".into()))));
     assert!(effects.contains(&Effect::EditRegistry(FileEdit::Enabled {
         id: "codex".into(),
         enabled: false
@@ -320,7 +320,7 @@ fn file_edits_apply_as_a_diff() {
         .replace("claude = [\"codex\"], codex = []", "claude = [\"codex2\"]");
     let effects = reload(&mut app, &text);
     assert!(
-        effects.contains(&Effect::CancelTurn("claude".into())),
+        effects.contains(&Effect::CancelTurn(TaskKey::Turn("claude".into()))),
         "{effects:?}"
     );
     let notes: Vec<&str> = app.lines.iter().map(|l| l.text.as_str()).collect();
@@ -1307,7 +1307,10 @@ fn a_compaction_belongs_to_the_destination_it_started_for() {
     let hosted = LLAMA.replace("http://localhost:11434/v1", "https://openrouter.ai/api/v1");
     let effects = reload(&mut app, &format!("{DEFAULT_FILE}{hosted}"));
     assert!(
-        effects.contains(&Effect::CancelTurn(compact_key("llama", run))),
+        effects.contains(&Effect::CancelTurn(TaskKey::Compaction(
+            "llama".into(),
+            run
+        ))),
         "a repoint stops it"
     );
     assert!(app.update(compacted(run, 3, Ok("S"))).is_empty());
@@ -1325,7 +1328,10 @@ fn a_compaction_belongs_to_the_destination_it_started_for() {
     type_line(&mut app, "/compact llama");
     let old = run_key(&app, "llama");
     let effects = type_line(&mut app, "/clear");
-    assert!(effects.contains(&Effect::CancelTurn(compact_key("llama", old))));
+    assert!(effects.contains(&Effect::CancelTurn(TaskKey::Compaction(
+        "llama".into(),
+        old
+    ))));
     exchange(&mut app, "c", "d");
     type_line(&mut app, "/compact llama");
     let new = run_key(&app, "llama");
@@ -2299,7 +2305,7 @@ fn esc_cancels_asks_and_a_finished_caller_leaves_them_running() {
     ask(&mut app, 1, "claude", "codex");
     let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
     assert!(
-        !effects.contains(&Effect::CancelTurn("codex".into())),
+        !effects.contains(&Effect::CancelTurn(TaskKey::Turn("codex".into()))),
         "{effects:?}"
     );
     assert!(app.seats.iter().find(|s| s.id == "codex").unwrap().busy);

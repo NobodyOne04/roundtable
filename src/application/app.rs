@@ -285,8 +285,8 @@ pub enum Effect {
         input: serde_json::Value,
         message: String,
     },
-    /// Cancel the running turn of one participant.
-    CancelTurn(String),
+    /// Cancel one running turn or compaction.
+    CancelTurn(TaskKey),
     /// Cancel every running turn (`Esc`).
     CancelTurns,
     /// Append to the transcript; the loop opens the thread on the first one.
@@ -496,9 +496,12 @@ struct Saving {
     line: String,
 }
 
-/// The cancel token of a `/compact` run in the loop's turn map, beside the model's own turn.
-pub fn compact_key(id: &str, key: u64) -> String {
-    format!("{id}/compact/{key}")
+/// What the loop's cancel map is keyed by: a participant's turn, or one `/compact` run of
+/// it (ADR 0021), which runs beside its turns.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TaskKey {
+    Turn(String),
+    Compaction(String, u64),
 }
 
 /// A message waiting for a busy seat (ADR 0007, 0035): a user message, or an `ask`.
@@ -703,7 +706,7 @@ impl Seat {
         self.delivered = 0;
         let running = self.compaction.running.take();
         self.compaction = Compaction::default();
-        running.map(|(key, ..)| Effect::CancelTurn(compact_key(&self.id, key)))
+        running.map(|(key, ..)| Effect::CancelTurn(TaskKey::Compaction(self.id.clone(), key)))
     }
 }
 
