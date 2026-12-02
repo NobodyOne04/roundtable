@@ -247,8 +247,9 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
     // A complete mention typed later (`@all?`, `@claude`) is never folded into a name: Tab must
     // not drop a recipient or the read-only marker (ADR 0008, 0017).
     if mention.split(char::is_whitespace).skip(1).any(|w| {
-        w.strip_prefix('@')
-            .is_some_and(|w| w == "all" || w == "all?" || people.iter().any(|(id, ..)| id == w))
+        w.strip_prefix('@').is_some_and(|w| {
+            w == "all" || w == "all?" || people.iter().any(|(id, ..)| id.eq_ignore_ascii_case(w))
+        })
     }) {
         return vec![];
     }
@@ -270,6 +271,9 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
         })
         .collect();
     if !exact.is_empty() {
+        // The spelling typed first, when names that fold alike differ (`Straße`, `Strasse`).
+        let mut exact = exact;
+        exact.sort_by_key(|(_, name, _)| name.to_lowercase() != mention.to_lowercase());
         return exact
             .into_iter()
             .filter(|(_, _, on)| *on)
@@ -493,6 +497,16 @@ mod tests {
         assert!(
             complete("@Codex @claude", &with_help).is_empty(),
             "a typed @id stays"
+        );
+        assert!(
+            complete("@Codex @Claude Re", &with_help).is_empty(),
+            "in any case"
+        );
+        let streets = roster(&[("b", "Strasse", true), ("a", "Straße", true)]);
+        assert_eq!(
+            complete("@Straße", &streets),
+            ["@a", "@b"],
+            "the spelling typed first"
         );
         assert_eq!(
             complete("@Codex @clau", &people),

@@ -132,7 +132,9 @@ impl App {
                 // Routing takes the id, never the name (ADR 0030); the name only helps find it:
                 // the longest display name the message starts with, spaces included.
                 let fold = crate::domain::registry::fold;
-                let typed = crate::commands::folded_head(mention, &self.people());
+                // A name never spans a line: the next line is the message.
+                let line = mention.split(['\n', '\r']).next().unwrap_or_default();
+                let typed = crate::commands::folded_head(line, &self.people());
                 let fits: Vec<&Participant> = self
                     .registry
                     .participants
