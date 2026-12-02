@@ -4,6 +4,7 @@
 
 use pulldown_cmark::{CodeBlockKind, Event as Md, HeadingLevel, Parser, Tag, TagEnd};
 use ratatui::Frame;
+use ratatui::buffer::CellWidth;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
@@ -556,9 +557,9 @@ pub fn chat_lines(
 
 /// An indented row (its first span only spaces) wider than `width`, wrapped inside its indent:
 /// every piece starts with the indent, so a nested reply stays one block (ADR 0039). Breaks at
-/// a space where it can, else inside a word. Widths are ratatui's own (`Span::width`), as the
-/// pane's wrap counts them, and only one row is buffered at a time. Any other row is left to
-/// the pane.
+/// a space where it can, else inside a word. Widths are the pane's own (`CellWidth`, as its
+/// wrap counts them), and only one row is buffered at a time. Any other row is left to the
+/// pane.
 fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
     let pad = match line.spans.first() {
         Some(s) if !s.content.is_empty() && s.content.chars().all(|c| c == ' ') => {
@@ -566,11 +567,18 @@ fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
         }
         _ => return vec![line],
     };
-    if line.width() <= width as usize {
+    let cell = |g: &str| usize::from(g.cell_width());
+    // The pane's own graphemes: control characters filtered out, as its wrap does.
+    let total: usize = line.spans[1..]
+        .iter()
+        .flat_map(|s| s.styled_graphemes(Style::new()))
+        .map(|g| cell(g.symbol))
+        .sum::<usize>()
+        + pad.len();
+    if total <= width as usize {
         return vec![line];
     }
     let room = (width as usize).saturating_sub(pad.len()).max(1);
-    let cell = |g: &str| Span::raw(g).width();
     let finish = |row: Vec<(&str, Style)>| {
         let mut spans = vec![Span::raw(pad.clone())];
         for (g, style) in row {
@@ -586,7 +594,8 @@ fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
     let mut row: Vec<(&str, Style)> = vec![];
     let mut used = 0;
     for span in &line.spans[1..] {
-        for g in span.content.graphemes(true) {
+        for grapheme in span.styled_graphemes(Style::new()) {
+            let g = grapheme.symbol;
             let w = cell(g);
             if used + w > room && used > 0 {
                 if g == " " {

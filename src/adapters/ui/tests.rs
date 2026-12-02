@@ -457,6 +457,20 @@ fn a_nested_reply_wraps_inside_its_indent() {
         "{:?}",
         plain(&rows)
     );
+    // Measured as the pane measures: each row is one row on screen, Japanese voicing marks too.
+    let kana = Line::from(vec![Span::raw("    "), Span::raw("ｶﾞ".repeat(30))]);
+    for row in hang(kana, 24) {
+        assert_eq!(
+            Paragraph::new(row.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(24),
+            1,
+            "{row:?}"
+        );
+    }
+    // Control characters are filtered as the pane filters them, never measured.
+    let tabs = Line::from(vec![Span::raw("    "), Span::raw("a\tb\r".repeat(20))]);
+    assert!(!hang(tabs, 24).is_empty());
     // A row at the margin (yours) is left to the pane.
     let yours = Line::from("you › a long message that the pane wraps by itself as before");
     assert_eq!(hang(yours.clone(), 10), [yours]);
