@@ -134,7 +134,7 @@ fn is_token(typed: &str, rest: &str, people: &[Person]) -> bool {
         return false;
     }
     // Only as much of the rest as a name could take: linear however long the input.
-    let (word, rest) = (fold(typed), fold(&head(rest, people)));
+    let (word, rest) = (fold(typed), folded_head(rest, people));
     !people.iter().any(|(_, name, _)| {
         let name = fold(name);
         let several = name
@@ -148,14 +148,22 @@ fn is_token(typed: &str, rest: &str, people: &[Person]) -> bool {
     })
 }
 
-/// The start of `text` a display name could cover: one char longer than the longest name.
-pub fn head(text: &str, people: &[Person]) -> String {
+/// The start of `text` a display name could cover, folded: one folded char longer than the
+/// longest folded name (folding may lengthen text: `ß` is `ss`). Linear however long `text` is.
+pub fn folded_head(text: &str, people: &[Person]) -> String {
     let longest = people
         .iter()
-        .map(|(_, n, _)| n.chars().count())
+        .map(|(_, n, _)| fold(n).chars().count())
         .max()
         .unwrap_or(0);
-    text.chars().take(longest + 1).collect()
+    let mut head = String::new();
+    for c in text.chars() {
+        if head.chars().count() > longest {
+            break;
+        }
+        head.push_str(&fold(&c.to_string()));
+    }
+    head
 }
 
 /// Where the mention being typed starts, while the input is still in its leading recipient
@@ -236,11 +244,12 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
             .map(|(id, ..)| format!("@{id}"))
             .collect();
     }
-    // A typed broadcast is never folded into a name: Tab must not drop `@all?` (ADR 0017).
-    if mention
-        .split(char::is_whitespace)
-        .any(|w| w == "@all" || w == "@all?")
-    {
+    // A complete mention typed later (`@all?`, `@claude`) is never folded into a name: Tab must
+    // not drop a recipient or the read-only marker (ADR 0008, 0017).
+    if mention.split(char::is_whitespace).skip(1).any(|w| {
+        w.strip_prefix('@')
+            .is_some_and(|w| w == "all" || w == "all?" || people.iter().any(|(id, ..)| id == w))
+    }) {
         return vec![];
     }
     let one_word = first == mention;
@@ -250,7 +259,7 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
     };
     // The id routing would take (any ASCII case), or an exact display name, is that one: no one
     // else is offered in its place, and a disabled one is not offered (names are unique, ADR 0030).
-    let typed = fold(&head(mention, people));
+    let typed = folded_head(mention, people);
     // The id routing would take, or an exact display name, is that one: no one else is offered
     // in its place, and a disabled one is not offered (two names folding alike are both offered).
     let exact: Vec<&Person> = people
@@ -475,6 +484,15 @@ mod tests {
         assert!(
             complete("@Codex @all? ", &people).is_empty(),
             "a typed @all? stays"
+        );
+        let with_help = roster(&[
+            ("codex", "Codex", true),
+            ("claude", "Claude", true),
+            ("help", "Codex @claude Help", true),
+        ]);
+        assert!(
+            complete("@Codex @claude", &with_help).is_empty(),
+            "a typed @id stays"
         );
         assert_eq!(
             complete("@Codex @clau", &people),

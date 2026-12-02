@@ -132,8 +132,8 @@ impl App {
                 // Routing takes the id, never the name (ADR 0030); the name only helps find it:
                 // the longest display name the message starts with, spaces included.
                 let fold = crate::domain::registry::fold;
-                let typed = fold(&crate::commands::head(mention, &self.people()));
-                let named = self
+                let typed = crate::commands::folded_head(mention, &self.people());
+                let fits: Vec<&Participant> = self
                     .registry
                     .participants
                     .iter()
@@ -142,7 +142,16 @@ impl App {
                             after.is_empty() || after.starts_with(char::is_whitespace)
                         })
                     })
-                    .max_by_key(|p| fold(&p.name).len());
+                    .collect();
+                // The longest name, the one typed as written first; names that fold alike and
+                // tie are all named.
+                let rank = |p: &&Participant| (fold(&p.name).len(), mention.starts_with(&p.name));
+                let best = fits.iter().map(rank).max();
+                let named: Vec<&Participant> =
+                    fits.into_iter().filter(|p| Some(rank(p)) == best).collect();
+                let names = |named: &[&Participant], each: fn(&Participant) -> String| {
+                    named.iter().map(|n| each(n)).collect::<Vec<_>>().join(", ")
+                };
                 // Ids are lowercase ASCII (ADR 0027): `@Haiku` is `@haiku`, unless the words
                 // are another participant's name (`@Codex Reviewer`): then the user picks.
                 let by_case = self
@@ -150,18 +159,20 @@ impl App {
                     .participants
                     .iter()
                     .find(|p| p.id.eq_ignore_ascii_case(name));
-                match (by_case, named) {
-                    (Some(p), Some(n)) if n.id != p.id => {
+                match by_case {
+                    Some(p) if named.iter().any(|n| n.id != p.id) => {
                         return Err(format!(
-                            "@{name} is unclear: @{} or {} (@{})",
-                            p.id, n.name, n.id
+                            "@{name} is unclear: @{} or {}",
+                            p.id,
+                            names(&named, |n| format!("{} (@{})", n.name, n.id))
                         ));
                     }
-                    (Some(p), _) => targets.push(p.id.clone()),
-                    (None, Some(n)) => {
-                        return Err(format!("no one called @{name}: {} is @{}", n.name, n.id));
+                    Some(p) => targets.push(p.id.clone()),
+                    None if named.is_empty() => return Err(format!("no one called @{name}")),
+                    None => {
+                        let each = |n: &Participant| format!("{} is @{}", n.name, n.id);
+                        return Err(format!("no one called @{name}: {}", names(&named, each)));
                     }
-                    (None, None) => return Err(format!("no one called @{name}")),
                 }
             }
             rest = mention[end..].trim_start();
