@@ -58,8 +58,6 @@ impl App {
                 && matches!(e.payload["status"].as_str(), Some("queued" | "sent"))
                 && !answered.contains(&key(e))
         });
-        // Retries only match calls of the thread in progress.
-        self.requests.clear();
         // Queued asks of the old thread get a status before the thread is replaced; no
         // dialogue of it concludes in the new one (ADR 0039).
         let mut cancels = self.end_dialogues("the thread was replaced", "refused");
@@ -74,8 +72,9 @@ impl App {
                 Some((to.id.clone(), (to.identity.clone()?, text)))
             })
             .collect();
-        // Replies to asks of the old thread reach no one in the new one.
-        self.askers.clear();
+        // Retries only match calls of the thread in progress, and replies to asks of the old
+        // thread reach no one in the new one.
+        self.asks.forget_thread();
         for seat in &mut self.seats {
             seat.session = None;
             cancels.extend(seat.forget());

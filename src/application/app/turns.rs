@@ -438,7 +438,7 @@ impl App {
         for seat in self.seats.iter_mut().filter(|s| s.busy) {
             seat.cancelled = true;
         }
-        for pending in std::mem::take(&mut self.pending_asks).into_values() {
+        for pending in std::mem::take(&mut self.asks.pending).into_values() {
             settled.push(Effect::Answer {
                 ask: pending.ask,
                 text: "interrupted before it started".into(),
@@ -772,13 +772,12 @@ impl App {
             .and_then(|s| s.answering.as_ref().map(|a| a.caller.clone()));
         // An asked turn that asked further: this text is its draft; its asker gets the
         // conclusion instead, so `/handoff` must not count the draft as seen (ADR 0039, 0020).
-        let draft = outcome == Outcome::Complete
-            && asker.is_some()
-            && self
-                .seats
-                .iter()
-                .find(|s| s.id == id)
-                .is_some_and(|s| !s.cancelled && self.dialogues.contains_key(&s.delivery_key));
+        let draft =
+            outcome == Outcome::Complete
+                && asker.is_some()
+                && self.seats.iter().find(|s| s.id == id).is_some_and(|s| {
+                    !s.cancelled && self.asks.dialogues.contains_key(&s.delivery_key)
+                });
         // Shown as a draft too: only the conclusion goes to the asker.
         if draft && let Some(i) = line {
             self.lines[i].who.push_str(" (draft)");

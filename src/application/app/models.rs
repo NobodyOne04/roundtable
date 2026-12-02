@@ -688,9 +688,7 @@ impl App {
         let mut effects = self.settle_queued(id, "the model was removed or disabled", "refused");
         // Its asks are void: a late answer is recorded as not passed on, and never waits in its
         // inbox for after it is enabled again (ADR 0039).
-        for (caller, _, void) in self.askers.values_mut() {
-            *void |= caller == id;
-        }
+        self.asks.void_caller(id);
         // Its dialogues end too: re-enabling it later must not revive them, and a turn still
         // finishing settles its ask as refused, not with its draft (ADR 0039).
         effects.extend(self.end_dialogues_of(

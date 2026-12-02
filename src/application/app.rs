@@ -496,6 +496,54 @@ struct Saving {
     line: String,
 }
 
+/// The state of the asks of the open thread (ADR 0035, 0039), from acceptance to settlement.
+#[derive(Debug, Default)]
+struct Asks {
+    /// Accepted asks whose record is not on disk yet, by their record key (ADR 0035).
+    pending: BTreeMap<u64, PendingAsk>,
+    /// Turns waiting for their asks' replies, to conclude (ADR 0039).
+    dialogues: BTreeMap<u64, Dialogue>,
+    /// REPLY records not yet on disk, by record key.
+    unsaved: BTreeMap<u64, UnsavedReply>,
+    /// Who sent each accepted ask, by its record key: its reply goes to no other (ADR 0039).
+    askers: BTreeMap<u64, Asker>,
+    /// Accepted asks by their call (turn token and request id): a retry is the same ask.
+    requests: BTreeMap<String, u64>,
+}
+
+impl Asks {
+    /// A new thread: asks of the old one are neither retried nor answered in it. Run after
+    /// its dialogues ended, which still route their replies.
+    fn forget_thread(&mut self) {
+        self.requests.clear();
+        self.askers.clear();
+    }
+
+    /// `id` was disabled, removed or repointed: replies to its asks go to no one (ADR 0039).
+    fn void_caller(&mut self, id: &str) {
+        for asker in self.askers.values_mut() {
+            asker.void |= asker.caller == id;
+        }
+    }
+}
+
+/// A REPLY on its way to disk: the dialogue it counts for and the record of the ask it answers.
+#[derive(Debug)]
+struct UnsavedReply {
+    dialogue: u64,
+    ask: u64,
+}
+
+/// The caller of an accepted ask: its id and the destination it was then.
+#[derive(Debug)]
+struct Asker {
+    caller: String,
+    identity: Option<String>,
+    /// The caller was disabled, removed or repointed: its reply goes to no one, but is still
+    /// recorded for that destination.
+    void: bool,
+}
+
 /// A message waiting for a busy seat (ADR 0007, 0035): a user message, or an `ask`.
 #[derive(Debug, Clone)]
 struct Queued {
@@ -827,22 +875,11 @@ pub struct App {
     talk_on: bool,
     /// Per user message: model-to-model turns started and tokens they used (ADR 0007).
     origins: BTreeMap<u64, (u32, u64)>,
-    /// Accepted asks whose record is not on disk yet, by their record key (ADR 0035).
-    pending_asks: BTreeMap<u64, PendingAsk>,
-    /// Turns waiting for their asks' replies, to conclude (ADR 0039).
-    dialogues: BTreeMap<u64, Dialogue>,
-    /// REPLY records not yet on disk, by record key: their dialogue and the ask they answer.
-    unsaved: BTreeMap<u64, (u64, u64)>,
-    /// The destination that sent each accepted ask, by its record key: its reply goes to no
-    /// other (ADR 0039).
-    /// With the caller's id, and whether the ask was voided (the caller disabled, removed or
-    /// repointed): then its reply goes to no one, but is still recorded for that destination.
-    askers: BTreeMap<u64, (String, Option<String>, bool)>,
+    /// Every ask between its acceptance and its settlement (ADR 0035, 0039).
+    asks: Asks,
     /// The note each participant was last given about the table, recorded on change (ADR 0039).
     /// Keyed by id, with the destination it went to: a repointed model is told afresh.
     briefed: BTreeMap<String, (String, String)>,
-    /// Accepted asks by their call (turn token and request id): a retry is the same ask.
-    requests: BTreeMap<String, u64>,
     /// The thread restarted with asks still open: no new message is accepted (decision 13).
     archived: bool,
     /// This process's run id: ask numbers restart with each run, so records carry it too.
@@ -912,12 +949,8 @@ impl App {
             quitting: false,
             talk_on: true,
             origins: BTreeMap::new(),
-            pending_asks: BTreeMap::new(),
-            dialogues: BTreeMap::new(),
-            unsaved: BTreeMap::new(),
-            askers: BTreeMap::new(),
+            asks: Asks::default(),
             briefed: BTreeMap::new(),
-            requests: BTreeMap::new(),
             archived: false,
             run: ulid::Ulid::generate().to_string(),
             removed: Default::default(),
