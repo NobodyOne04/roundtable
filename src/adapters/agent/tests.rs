@@ -418,6 +418,22 @@ fn a_caller_gets_only_the_roundtable_server_and_only_the_ask_tool() {
         parsed["v"].as_str(),
         Some("you may ask \"codex\"\u{7f}\nnext")
     );
+    // The writer keeps its own `developer_instructions`: its note leads the prompt instead.
+    let writer = Turn {
+        writable: true,
+        ..turn.clone()
+    };
+    let (cmd, input) = command(Kind::Codex, &writer);
+    assert!(
+        !cmd.as_std()
+            .get_args()
+            .any(|a| a.to_string_lossy().starts_with("developer_instructions="))
+    );
+    assert!(
+        String::from_utf8(input)
+            .unwrap()
+            .starts_with("[roundtable note]\nyou may ask")
+    );
     // No bridge, no note: it would describe a tool the turn lacks.
     let bare = Turn { ask: None, ..turn };
     let (cmd, _) = command(Kind::Claude, &bare);

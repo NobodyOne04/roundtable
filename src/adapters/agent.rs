@@ -198,8 +198,10 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
                     "-c",
                     r#"mcp_servers.roundtable.tools.ask.approval_mode="approve""#,
                 ]);
-                if let Some(note) = &turn.note {
-                    // Encoded as TOML, which `-c` parses (ADR 0039).
+                // Encoded as TOML, which `-c` parses (ADR 0039). The writer keeps the user's own
+                // config, whose `developer_instructions` this would replace: its note leads the
+                // prompt instead (below).
+                if let Some(note) = turn.note.as_ref().filter(|_| !turn.writable) {
                     let value = toml::Value::String(note.clone());
                     cmd.args(["-c", &format!("developer_instructions={value}")]);
                 }
@@ -223,7 +225,18 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
                 cmd.args(["-m", model]);
             }
             cmd.arg("-");
-            (cmd, turn.prompt.clone().into_bytes())
+            let prompt = match turn
+                .note
+                .as_ref()
+                .filter(|_| turn.writable && turn.ask.is_some())
+            {
+                Some(note) => format!(
+                    "[roundtable note]\n{note}\n[end of note]\n\n{}",
+                    turn.prompt
+                ),
+                None => turn.prompt.clone(),
+            };
+            (cmd, prompt.into_bytes())
         }
     }
 }

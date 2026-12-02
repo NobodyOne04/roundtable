@@ -447,6 +447,10 @@ impl App {
             turn: origin,
             parent: asked.record,
         };
+        // Who it is recorded for: the destination that asked. Not passed on when the caller now
+        // points elsewhere, or the ask belongs to a replaced thread.
+        let mut to_party = self.party(caller);
+        let mut passed = true;
         // It settles its ask in the dialogue once the record is on disk (`reply_saved`).
         let dialogue = self
             .dialogues
@@ -460,19 +464,26 @@ impl App {
                 self.unsaved.insert(link.key, (d.key, asked.record));
             }
             None => {
-                // Only the destination that asked gets it: a repointed caller is another model,
-                // and an ask of a replaced thread has no pin left.
                 let asker = self.askers.get(&asked.record).cloned().flatten();
-                let current = self.registry.get(caller).map(|p| p.identity.clone());
-                if asker.is_some_and(|a| Some(a) == current)
-                    && let Some(seat) = self.seat_mut(caller)
-                {
-                    seat.inbox.push(owed);
+                passed = asker.is_some() && asker == to_party.identity;
+                if passed {
+                    if let Some(seat) = self.seat_mut(caller) {
+                        seat.inbox.push(owed);
+                    }
+                } else {
+                    // Recorded as what the router did, addressed to the model that asked.
+                    to_party.identity = asker;
                 }
             }
         }
         self.askers.remove(&asked.record);
-        let (from_party, to_party) = (self.party(from), self.party(caller));
+        let (status, refused, text) = if passed {
+            (status.to_string(), refused, text)
+        } else {
+            let why = format!("refused: {caller} is no longer the model that asked; not passed on");
+            ("refused".to_string(), true, why)
+        };
+        let from_party = self.party(from);
         vec![record(
             from_party,
             vec![to_party],
@@ -754,6 +765,12 @@ impl App {
             .queue
             .iter()
             .rposition(|q| q.ask.is_none() && q.conclusion.is_none());
+        // Behind the user's messages and the continuations already waiting: first come first.
+        let at = seat
+            .queue
+            .iter()
+            .rposition(|q| q.ask.is_none())
+            .map_or(0, |i| i + 1);
         if seat.busy || seat.held || user_first.is_some() {
             if let Some(why) = self.conclusion_refusal(&d, &prompt, false) {
                 return self.no_conclusion(d, &why, "refused");
@@ -766,7 +783,6 @@ impl App {
             used.1 += d.reserved;
             let caller = d.caller.clone();
             if let Some(seat) = self.seat_mut(&caller) {
-                let at = user_first.map_or(0, |i| i + 1);
                 seat.queue.insert(
                     at,
                     Queued {

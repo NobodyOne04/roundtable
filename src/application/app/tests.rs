@@ -1890,6 +1890,19 @@ fn a_reply_counts_only_once_on_disk_and_only_for_the_model_that_asked() {
             .any(|l| l.text == "no conclusion: the model was removed, disabled or repointed"),
         "ended at the reload"
     );
+    let reply = records(&effects)
+        .into_iter()
+        .find(|e| e.payload["type"] == "REPLY")
+        .unwrap();
+    assert_eq!(
+        reply.payload["status"], "refused",
+        "recorded as not passed on"
+    );
+    assert_ne!(
+        reply.to[0].identity,
+        app.registry.get("claude").map(|p| p.identity.clone()),
+        "addressed to the destination that asked"
+    );
     let effects = type_line(&mut app, "@claude hi");
     assert!(
         !turn_prompt(&effects, "claude")

@@ -659,6 +659,14 @@ impl App {
     }
 
     pub(super) fn finish_turn(&mut self, id: &str, outcome: Outcome) -> Vec<Effect> {
+        // An asked turn Esc cancelled after its CLI exited is interrupted, as its whole dialogue
+        // is (ADR 0039), everywhere it is shown.
+        let outcome = match self.seats.iter().find(|s| s.id == id) {
+            Some(s) if s.cancelled && s.asked_by.is_some() && outcome == Outcome::Complete => {
+                Outcome::Interrupted
+            }
+            _ => outcome,
+        };
         let party = self.turn_party(id);
         let summary = self
             .handoff
