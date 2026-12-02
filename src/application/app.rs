@@ -524,8 +524,8 @@ struct Dialogue {
     depth: u32,
     /// The asking turn's prompt: the continuation's prompt repeats it, self-contained.
     prompt: String,
-    /// Record keys of the accepted asks still waiting for their reply.
-    open: std::collections::BTreeSet<u64>,
+    /// The accepted asks still waiting for their reply, by record key, with their question.
+    open: BTreeMap<u64, String>,
     replies: Vec<Owed>,
     /// The asking turn completed; until then more asks may join.
     exited: bool,
@@ -593,6 +593,8 @@ struct PendingAsk {
 #[derive(Debug, Clone)]
 struct Owed {
     ask: u64,
+    /// The question it answers, when a continuation carries it (ADR 0039).
+    question: Option<String>,
     from: String,
     status: String,
     text: String,

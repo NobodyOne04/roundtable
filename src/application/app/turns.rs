@@ -710,7 +710,8 @@ impl App {
             parent: seat.delivery_key,
         };
         let prompt = seat.prompt.take();
-        let text = match seat.reply.take() {
+        let line = seat.reply.take();
+        let text = match line {
             Some(i) => {
                 self.lines[i].kind = LineKind::Reply(outcome);
                 // A handoff summary is one collapsed line; `Enter` expands it (ADR 0020).
@@ -762,6 +763,10 @@ impl App {
                 .iter()
                 .find(|s| s.id == id)
                 .is_some_and(|s| !s.cancelled && self.dialogues.contains_key(&s.delivery_key));
+        // Shown as a draft too: only the conclusion goes to the asker.
+        if draft && let Some(i) = line {
+            self.lines[i].who.push_str(" (draft)");
+        }
         let mut reply = record(
             party,
             vec![asker.map_or_else(user, |a| self.party(&a))],

@@ -273,12 +273,15 @@ impl App {
                         Some("failed") => Outcome::Failed,
                         _ => Outcome::Complete,
                     };
-                    let who = match e.to.first().map(|p| p.id.as_str()) {
+                    let mut who = match e.to.first().map(|p| p.id.as_str()) {
                         Some(to) if to != "user" => {
                             format!("{}{} → {to}", indent(depth), e.from.id)
                         }
                         _ => format!("{}{}", indent(depth), e.from.id),
                     };
+                    if e.payload["draft"] == true {
+                        who.push_str(" (draft)");
+                    }
                     self.push(&who, text("text"), LineKind::Reply(outcome));
                     if let Some(seat) = self.seat_mut(&e.from.id) {
                         seat.thread_tokens.0 += e.tokens_in.unwrap_or(0);

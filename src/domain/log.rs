@@ -61,10 +61,13 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
             // A reply to another model: the answer to its `ask`.
             Kind::Msg if !to.is_empty() && to != ["user"] => {
                 // An unfinished answer says so: interrupted or failed, with its partial text.
-                let status = match e.payload["status"].as_str() {
+                let mut status = match e.payload["status"].as_str() {
                     Some("complete") | None => String::new(),
                     Some(other) => format!(" ({other})"),
                 };
+                if e.payload["draft"] == true {
+                    status.push_str(" (draft)");
+                }
                 out += &format!(
                     "\n> {} → {}{status} · {when}\n>\n{}",
                     e.from.id,
