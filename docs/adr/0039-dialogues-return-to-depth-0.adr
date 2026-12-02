@@ -185,6 +185,9 @@ Built as decided, with these details:
   new message while a dialogue still waits, that dialogue's reply and conclusion come after it,
   indented but not moved under the message that started them. The links to group them are in
   the transcript (each delivery's `parent`); regrouping the chat is left for later.
+- Known limit: a nested reply's rows are indented, but a row the terminal wraps starts at the
+  margin (ratatui's `Paragraph` wraps without a hanging indent).
+- The note lists only models an ask could reach now (enabled, available).
 - Depth 1 is now indented one step (0035 indented from depth 2), and a sub-thread's tool and
   error lines are indented with it, live and on `/resume` (from each line's delivery links).
   `/log` stays flat Markdown; the continuation's delivery names its asking turn (`parent`) and

@@ -828,7 +828,9 @@ pub struct App {
     unsaved: BTreeMap<u64, (u64, u64)>,
     /// The destination that sent each accepted ask, by its record key: its reply goes to no
     /// other (ADR 0039).
-    askers: BTreeMap<u64, (String, Option<String>)>,
+    /// With the caller's id, and whether the ask was voided (the caller disabled, removed or
+    /// repointed): then its reply goes to no one, but is still recorded for that destination.
+    askers: BTreeMap<u64, (String, Option<String>, bool)>,
     /// The note each participant was last given about the table, recorded on change (ADR 0039).
     /// Keyed by id, with the destination it went to: a repointed model is told afresh.
     briefed: BTreeMap<String, (String, String)>,
@@ -1085,7 +1087,11 @@ impl App {
             Event::ReplySaved(key) => self.reply_saved(key),
             Event::ReplyFailed(key) => self.reply_failed(key),
             Event::BriefFailed(id) => {
+                // Not written, or not sent (no `ask` bridge): told again, and recorded, next time.
                 self.briefed.remove(&id);
+                if let Some(seat) = self.seat_mut(&id) {
+                    seat.brief = None;
+                }
                 vec![]
             }
             Event::Report(text)

@@ -362,7 +362,7 @@ impl App {
             .iter()
             .find(|s| s.id == caller)
             .and_then(|s| s.turn_identity.clone());
-        self.askers.insert(key, (caller.clone(), identity));
+        self.askers.insert(key, (caller.clone(), identity, false));
         self.join_dialogue(turn, &caller, key, &prompt);
         let acked = Effect::Answer {
             ask,
@@ -464,8 +464,11 @@ impl App {
                 self.unsaved.insert(link.key, (d.key, asked.record));
             }
             None => {
-                let asker = self.askers.get(&asked.record).and_then(|(_, i)| i.clone());
-                passed = asker.is_some() && asker == to_party.identity;
+                let (asker, void) = match self.askers.get(&asked.record) {
+                    Some((_, identity, void)) => (identity.clone(), *void),
+                    None => (None, true),
+                };
+                passed = !void && asker.is_some() && asker == to_party.identity;
                 if passed {
                     if let Some(seat) = self.seat_mut(caller) {
                         seat.inbox.push(owed);

@@ -2138,6 +2138,20 @@ fn a_model_that_may_ask_is_told_whom_once_per_thread() {
         0,
         "unchanged"
     );
+    // A disabled model is not offered: every ask to it would be refused.
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "/model disable codex");
+    let effects = type_line(&mut app, "@claude once more");
+    let note = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::StartTurn { note, .. } => note.clone(),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(!note.contains("`codex`"), "{note}");
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "/model enable codex");
     // Codex may ask no one: no note.
     let effects = type_line(&mut app, "@codex hi");
     assert!(

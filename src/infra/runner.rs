@@ -1094,8 +1094,10 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                         match rt.ask_bridge(&id) {
                             Ok(bridge) => Some(bridge),
                             Err(err) => {
-                                // Without its config file the turn just runs without `ask`.
+                                // Without its config file the turn just runs without `ask`, and
+                                // without the note about it.
                                 local.push_back(Event::Notice(format!("ask tool: {err:#}")));
+                                local.push_back(Event::BriefFailed(id.clone()));
                                 None
                             }
                         }
