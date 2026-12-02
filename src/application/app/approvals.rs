@@ -62,6 +62,25 @@ impl App {
                 ),
             ];
         }
+        // A turn still running after the writer moved on can't be allowed: denied now, logged
+        // as expired, rather than a card the owner can't answer while it waits (ADR 0018).
+        if !writer {
+            self.push(
+                "roundtable",
+                format!("{id}: {} expired: no longer the writer", request.summary),
+                LineKind::Info,
+            );
+            return vec![
+                Effect::AnswerApproval {
+                    id: id.into(),
+                    request_id: request.request_id.clone(),
+                    allow: false,
+                    input: request.input.clone(),
+                    message: "expired in roundtable: this model is no longer the writer".into(),
+                },
+                self.approval_event(id, &request, "expired", "registry", None, link),
+            ];
+        }
         let key = self.next_key();
         let text = card(&request, "waiting");
         self.push(&format!("{id} asks"), text, LineKind::Approval(key));

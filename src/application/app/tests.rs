@@ -3021,6 +3021,11 @@ fn grants_are_bound_to_the_participant_too() {
     app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
     app.update(key(KeyCode::Char('a'), KeyModifiers::NONE));
     app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    // The twin becomes the writer, so only the participant tells the grant apart.
+    reload(
+        &mut app,
+        &two.replacen("writer = \"claude\"", "writer = \"twin\"", 1),
+    );
     // The twin's own turn, as its seat knows it: same destination, so same identity.
     let identity = app.registry.get("twin").unwrap().identity.clone();
     app.seat_mut("twin").unwrap().turn_identity = Some(identity);
@@ -3222,14 +3227,13 @@ fn a_grant_answers_only_the_current_writer() {
         &DEFAULT_FILE.replacen("writer = \"claude\"", "writer = \"codex\"", 1),
     );
     let effects = app.update(agent("claude", bash("R2", "make test", None)));
-    assert!(
-        answers(&effects).is_empty(),
-        "no longer the writer: asked, not allowed"
+    assert_eq!(
+        answers(&effects),
+        [("R2".to_string(), false)],
+        "no longer the writer: denied at once, no card it would wait on"
     );
-    // And answering that card does not reach it either.
-    app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
-    let effects = app.update(key(KeyCode::Char('y'), KeyModifiers::NONE));
-    assert_eq!(answers(&effects), [("R2".to_string(), false)]);
+    assert_eq!(approval_payloads(&effects)[0]["decision"], "expired");
+    assert!(!app.approving);
 }
 
 #[test]
@@ -3256,6 +3260,12 @@ fn a_failed_handoff_intent_sends_nothing() {
         .unwrap();
     let effects = app.update(Event::HandoffFailed(key));
     assert!(turn_prompt(&effects, "claude").is_none(), "nothing is sent");
+    assert!(
+        records(&effects)
+            .iter()
+            .any(|e| e.payload.to_string().contains("failed")),
+        "a surviving intent line is closed"
+    );
     assert!(
         last_text(&app).contains("could not be recorded"),
         "{}",

@@ -40,7 +40,8 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
     let delivered: std::collections::HashSet<(u64, &str, Option<&str>)> = events
         .iter()
         .filter(|e| e.kind == Kind::Delivery && e.payload["status"] == "sent")
-        .filter_map(|e| e.parent.map(|parent| (parent, e)))
+        // Older transcripts have no `parent` on a delivery: its `turn` was then the message.
+        .filter_map(|e| e.parent.or(e.turn).map(|parent| (parent, e)))
         .flat_map(|(parent, e)| {
             e.to.iter()
                 .map(move |p| (parent, p.id.as_str(), p.identity.as_deref()))

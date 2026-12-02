@@ -310,7 +310,12 @@ impl App {
         if !self.handoff.as_ref().is_some_and(|h| h.key == key) {
             return vec![];
         }
-        self.handoff_drop("the handoff could not be recorded; nothing was sent".into())
+        // Settled, not just dropped: the intent line may be on disk though its sync failed, and
+        // must not look unfinished (ADR 0020).
+        self.handoff_settle(
+            "failed",
+            Some("the handoff could not be recorded; nothing was sent".into()),
+        )
     }
 
     /// Step 2: the message to the target, after rechecking it is still what was pinned.
