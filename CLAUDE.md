@@ -12,7 +12,7 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 - Layers (ADR 0037): `src/domain/` (pure, no I/O), `src/application/` (App, Event, Effect), `src/adapters/` (CLIs, HTTP, MCP), `src/infra/` (files, locks, git, processes). Inner layers never name outer ones and `domain`/`application` do no I/O, checked by `scripts/check-layers.sh`; types shared across layers live in `domain`. Old paths (`crate::app`, ...) stay re-exported from `lib.rs`.
 - `src/adapters/ui.rs`: drawing: panes, chat lines, Markdown, status line (ADR 0009), and the local UTC offset for shown times; screen snapshots in `src/adapters/ui/snapshots/`.
 - `src/main.rs`: entry point only: arguments, terminal setup/teardown (raw mode, bracketed paste, panic hook), then `runner::prepare` and `runner::run`.
-- `src/infra/runner.rs`: the event loop, its source tasks (terminal input, tick, the `ask` socket, the registry watcher), `Runtime` and the effect runner (ADR 0002).
+- `src/infra/runner.rs`: the event loop, its source tasks (terminal input, tick, the `ask` socket, the registry watcher), `Runtime` (ADR 0002); `run` keeps only the terminal's effects (draw, clipboard, `/log`'s editor, quit). `src/infra/runner/effects.rs`: `Runtime::inbound` (redaction and routing before the app sees an event) and `Runtime::effect` (every other effect: turns, chats, compaction, records, mirrors).
 - `src/lib.rs`: the library (all logic); `main.rs` only runs the terminal.
 - `src/adapters/agent.rs`: Claude Code and Codex adapters: the command line and the JSON parser (ADR 0004).
 - `src/infra/process.rs`: one turn's CLI process: its own process group, the prompt on stdin (and approval answers), cancel (SIGTERM, then SIGKILL), reap, the stderr tail.
