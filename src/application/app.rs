@@ -552,7 +552,8 @@ struct AskFrom {
 /// margin, an answer to it one step in (depth 0), an exchange between models one step deeper
 /// per level. Capped, so a deep chain stays on screen.
 fn indent(depth: u32) -> String {
-    "  ".repeat((depth + 1).min(4) as usize)
+    // Clamped before the step is added: a transcript's depth is not trusted (ADR 0038).
+    "  ".repeat(depth.min(3) as usize + 1)
 }
 
 /// Points a turn's delivery at the record that caused it (ADR 0035).

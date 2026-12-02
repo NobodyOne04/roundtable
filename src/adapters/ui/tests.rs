@@ -413,6 +413,23 @@ fn a_nested_reply_wraps_inside_its_indent() {
     );
     let words: String = shown.iter().map(|r| r.trim()).collect::<Vec<_>>().join(" ");
     assert!(words.ends_with("and retry once"), "{words}");
+    // A wide grapheme after a carried word still fits inside the indent.
+    let tight = Line::from(vec![
+        Span::raw("    "),
+        Span::raw(format!("a {}界", "b".repeat(17))),
+    ]);
+    for row in plain(&hang(tight, 24)) {
+        assert!(row.width() <= 24, "{row:?}");
+    }
+    // A word that exactly fills the row stays on it when only the space after it overflows.
+    let exact = Line::from(vec![
+        Span::raw("    "),
+        Span::raw(format!("{} next", "w".repeat(20))),
+    ]);
+    assert_eq!(
+        plain(&hang(exact, 24))[0],
+        format!("    {}", "w".repeat(20))
+    );
     // A row at the margin (yours) is left to the pane.
     let yours = Line::from("you › a long message that the pane wraps by itself as before");
     assert_eq!(hang(yours.clone(), 10), [yours]);

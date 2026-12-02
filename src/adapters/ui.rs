@@ -565,29 +565,37 @@ fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
         return vec![line];
     }
     let room = (width as usize).saturating_sub(pad.len()).max(1);
-    let cells: Vec<(String, Style)> = line.spans[1..]
+    // Borrowed graphemes: a long reply is wrapped on every redraw, so nothing is copied per
+    // grapheme; only the finished spans are.
+    let cells: Vec<(&str, Style)> = line.spans[1..]
         .iter()
-        .flat_map(|s| {
-            s.content
-                .graphemes(true)
-                .map(|g| (g.to_string(), s.style))
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|s| s.content.graphemes(true).map(move |g| (g, s.style)))
         .collect();
-    let mut rows: Vec<Vec<(String, Style)>> = vec![];
-    let mut row: Vec<(String, Style)> = vec![];
+    let mut rows: Vec<Vec<(&str, Style)>> = vec![];
+    let mut row: Vec<(&str, Style)> = vec![];
     let mut used = 0;
     for cell in cells {
         let w = cell.0.width();
         if used + w > room && used > 0 {
+            if cell.0 == " " {
+                // The separator overflows: the row ends here, and the space goes.
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+                continue;
+            }
             // Back to the last space, if there is one: the word moves down whole.
             let cut = row
                 .iter()
-                .rposition(|(g, _)| g == " ")
+                .rposition(|(g, _)| *g == " ")
                 .map_or(row.len(), |i| i + 1);
             let carry = row.split_off(cut);
             rows.push(std::mem::replace(&mut row, carry));
             used = row.iter().map(|(g, _)| g.width()).sum();
+            // Still too wide with this grapheme: the carried piece is a row of its own.
+            if used + w > room && used > 0 {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            }
         }
         used += w;
         row.push(cell);
@@ -599,8 +607,8 @@ fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
             for (g, style) in row {
                 let joins = spans.len() > 1 && spans.last().is_some_and(|l| l.style == style);
                 match spans.last_mut() {
-                    Some(last) if joins => last.content.to_mut().push_str(&g),
-                    _ => spans.push(Span::styled(g, style)),
+                    Some(last) if joins => last.content.to_mut().push_str(g),
+                    _ => spans.push(Span::styled(g.to_string(), style)),
                 }
             }
             Line::from(spans).style(line.style)
