@@ -471,6 +471,38 @@ fn a_nested_reply_wraps_inside_its_indent() {
     // Control characters are filtered as the pane filters them, never measured.
     let tabs = Line::from(vec![Span::raw("    "), Span::raw("a\tb\r".repeat(20))]);
     assert!(!hang(tabs, 24).is_empty());
+    // A pane narrower than the indent keeps half of it, and every row still fits.
+    let narrow = Line::from(vec![Span::raw(" ".repeat(12)), Span::raw("z".repeat(30))]);
+    for row in plain(&hang(narrow, 12)) {
+        assert!(row.width() <= 12 && row.starts_with("      z"), "{row:?}");
+    }
+    // An ideographic space is a break: the next word moves down whole.
+    let cjk = Line::from(vec![
+        Span::raw("    "),
+        Span::raw(format!("{}\u{3000}{}", "a".repeat(15), "b".repeat(10))),
+    ]);
+    assert!(
+        plain(&hang(cjk, 24))
+            .iter()
+            .any(|r| r.trim_start() == "b".repeat(10))
+    );
+    // Two spans of one style stay two spans: a character and its variation selector, kept
+    // apart by the line, are not joined into a wider symbol.
+    let emoji = Line::from(vec![
+        Span::raw("    "),
+        Span::raw("x ".repeat(12)),
+        Span::raw("\u{a9}"),
+        Span::raw("\u{fe0f}"),
+    ]);
+    for row in hang(emoji, 24) {
+        assert_eq!(
+            Paragraph::new(row.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(24),
+            1,
+            "{row:?}"
+        );
+    }
     // A row at the margin (yours) is left to the pane.
     let yours = Line::from("you › a long message that the pane wraps by itself as before");
     assert_eq!(hang(yours.clone(), 10), [yours]);

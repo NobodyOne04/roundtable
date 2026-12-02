@@ -561,10 +561,8 @@ pub fn chat_lines(
 /// wrap counts them), and only one row is buffered at a time. Any other row is left to the
 /// pane.
 fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
-    let pad = match line.spans.first() {
-        Some(s) if !s.content.is_empty() && s.content.chars().all(|c| c == ' ') => {
-            s.content.to_string()
-        }
+    let full = match line.spans.first() {
+        Some(s) if !s.content.is_empty() && s.content.chars().all(|c| c == ' ') => s.content.len(),
         _ => return vec![line],
     };
     let cell = |g: &str| usize::from(g.cell_width());
@@ -574,42 +572,52 @@ fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
         .flat_map(|s| s.styled_graphemes(Style::new()))
         .map(|g| cell(g.symbol))
         .sum::<usize>()
-        + pad.len();
+        + full;
     if total <= width as usize {
         return vec![line];
     }
+    // A pane too narrow for the whole indent keeps at most half of it for the indent.
+    let pad = " ".repeat(full.min(width as usize / 2));
     let room = (width as usize).saturating_sub(pad.len()).max(1);
-    let finish = |row: Vec<(&str, Style)>| {
+    // Where a row may break: whitespace as ratatui's own wrap sees it (not a no-break space),
+    // and the zero-width space.
+    let gap = |g: &str| {
+        g == "\u{200b}" || (g.chars().all(char::is_whitespace) && g != "\u{a0}" && !g.is_empty())
+    };
+    // Each grapheme keeps its span (by index): pieces of one span are joined again, never
+    // graphemes the line kept apart, so nothing measured changes width.
+    let finish = |row: Vec<(&str, usize)>| {
         let mut spans = vec![Span::raw(pad.clone())];
-        for (g, style) in row {
-            let joins = spans.len() > 1 && spans.last().is_some_and(|l| l.style == style);
+        let mut last = None;
+        for (g, from) in row {
             match spans.last_mut() {
-                Some(last) if joins => last.content.to_mut().push_str(g),
-                _ => spans.push(Span::styled(g.to_string(), style)),
+                Some(span) if last == Some(from) => span.content.to_mut().push_str(g),
+                _ => spans.push(Span::styled(g.to_string(), line.spans[from].style)),
             }
+            last = Some(from);
         }
         Line::from(spans).style(line.style)
     };
     let mut out = vec![];
-    let mut row: Vec<(&str, Style)> = vec![];
+    let mut row: Vec<(&str, usize)> = vec![];
     let mut used = 0;
-    for span in &line.spans[1..] {
+    for (from, span) in line.spans.iter().enumerate().skip(1) {
         for grapheme in span.styled_graphemes(Style::new()) {
             let g = grapheme.symbol;
             let w = cell(g);
             if used + w > room && used > 0 {
-                if g == " " {
-                    // The separator overflows: the row ends here, and the space goes.
+                if gap(g) {
+                    // The separator overflows: the row ends here, and the separator goes.
                     out.push(finish(std::mem::take(&mut row)));
                     used = 0;
                     continue;
                 }
-                // Back to the last space after some text: the word moves down whole. Leading
+                // Back to the last gap after some text: the word moves down whole. Leading
                 // spaces (indented code) are not a break.
                 let cut = row
                     .iter()
-                    .rposition(|(c, _)| *c == " ")
-                    .filter(|&i| row[..i].iter().any(|(c, _)| *c != " "))
+                    .rposition(|(c, _)| gap(c))
+                    .filter(|&i| row[..i].iter().any(|(c, _)| !gap(c)))
                     .map_or(row.len(), |i| i + 1);
                 let carry = row.split_off(cut);
                 out.push(finish(std::mem::replace(&mut row, carry)));
@@ -621,7 +629,7 @@ fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
                 }
             }
             used += w;
-            row.push((g, span.style));
+            row.push((g, from));
         }
     }
     if !row.is_empty() || out.is_empty() {
