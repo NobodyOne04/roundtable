@@ -237,10 +237,10 @@ fn tool_lines_go_above_the_reply_they_belong_to() {
         shown,
         [
             ("you → claude, codex (claude may edit)", "go"),
-            ("claude", "Read"),
-            ("claude", "hi"),
-            ("codex", "ls"),
-            ("codex", "done")
+            ("  claude", "Read"),
+            ("  claude", "hi"),
+            ("  codex", "ls"),
+            ("  codex", "done")
         ]
     );
 }
@@ -1596,7 +1596,7 @@ fn claude_asks_codex_and_gets_its_answer() {
     assert!(
         app.lines
             .iter()
-            .any(|l| l.who == "  claude → codex" && l.kind == LineKind::Handoff),
+            .any(|l| l.who == "    claude → codex" && l.kind == LineKind::Handoff),
         "a sub-thread starts one step in (ADR 0039)"
     );
     step(
@@ -1621,7 +1621,7 @@ fn claude_asks_codex_and_gets_its_answer() {
         reply.payload["depth"], 1,
         "the answer nests at its ask's depth"
     );
-    assert!(app.lines.iter().any(|l| l.who == "  codex → claude"));
+    assert!(app.lines.iter().any(|l| l.who == "    codex → claude"));
     // Claude's turn ends with its ask answered: it concludes at once, read-only, at depth 0,
     // with the reply and the message it was answering (ADR 0039).
     let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
@@ -1642,7 +1642,11 @@ fn claude_asks_codex_and_gets_its_answer() {
         .expect("delivered");
     assert_eq!(delivery.payload["conclusion"], true);
     assert_eq!(delivery.payload["replies"], json!([1]));
-    assert_eq!(app.lines.last().unwrap().who, "claude", "back at depth 0");
+    assert_eq!(
+        app.lines.last().unwrap().who,
+        "  claude",
+        "back under the message"
+    );
     // Used once: the conclusion ends, and the next message carries no reply.
     let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
     assert!(started(&effects).is_empty(), "{effects:?}");
@@ -1691,7 +1695,7 @@ fn a_nested_dialogue_settles_its_ask_with_the_conclusion() {
     );
     assert_eq!(
         app.lines.last().unwrap().who,
-        "    claude → codex",
+        "      claude → codex",
         "depth 2"
     );
     step(
@@ -1717,7 +1721,7 @@ fn a_nested_dialogue_settles_its_ask_with_the_conclusion() {
     assert!(
         app.lines
             .iter()
-            .any(|l| l.who == "  codex → claude (draft)")
+            .any(|l| l.who == "    codex → claude (draft)")
     );
     assert!(prompt.contains("intent: lock"), "{prompt}");
     assert!(
@@ -1726,7 +1730,7 @@ fn a_nested_dialogue_settles_its_ask_with_the_conclusion() {
             .any(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1),
         "ask 1 stays open through codex's conclusion"
     );
-    assert_eq!(app.lines.last().unwrap().who, "  codex → claude");
+    assert_eq!(app.lines.last().unwrap().who, "    codex → claude");
     step(
         &mut app,
         agent("codex", PEvent::Message("take the lock first".into())),
@@ -1739,7 +1743,7 @@ fn a_nested_dialogue_settles_its_ask_with_the_conclusion() {
     assert_eq!(reply.payload["text"], "take the lock first");
     let (prompt, _) = turn_prompt(&effects, "claude").expect("claude concludes, depth 0");
     assert!(prompt.contains("take the lock first") && !prompt.contains("first look"));
-    assert_eq!(app.lines.last().unwrap().who, "claude");
+    assert_eq!(app.lines.last().unwrap().who, "  claude");
 }
 
 #[test]
@@ -2030,10 +2034,14 @@ fn resume_nests_a_dialogue_as_it_was_shown() {
             .map(|l| l.who.clone())
             .unwrap()
     };
-    assert_eq!(who("review"), "  claude → codex");
-    assert_eq!(who("Read a.rs"), "  codex");
-    assert_eq!(who("lock first"), "  codex → claude");
-    assert_eq!(who("done"), "claude", "the conclusion is back at depth 0");
+    assert_eq!(who("review"), "    claude → codex");
+    assert_eq!(who("Read a.rs"), "    codex");
+    assert_eq!(who("lock first"), "    codex → claude");
+    assert_eq!(
+        who("done"),
+        "  claude",
+        "the conclusion answers the message"
+    );
 }
 
 #[test]
@@ -2971,8 +2979,8 @@ fn resume_rebuilds_the_chat_sessions_and_model_history() {
         .map(|l| (l.who.as_str(), l.text.as_str()))
         .collect();
     assert!(shown.contains(&("you → llama", "q1")));
-    assert!(shown.contains(&("llama", "a1")));
-    assert!(shown.contains(&("  claude → codex", "check this")));
+    assert!(shown.contains(&("  llama", "a1")));
+    assert!(shown.contains(&("    claude → codex", "check this")));
     assert_eq!(app.lines.last().unwrap().text, "resumed \"old\"");
 
     let effects = type_line(&mut app, "@llama q2");

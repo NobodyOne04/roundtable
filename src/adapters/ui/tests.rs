@@ -387,3 +387,123 @@ fn a_tall_prompt_shows_its_last_rows() {
     insta::assert_snapshot!("tall_input", screen);
     assert_eq!(cursor, (8, 13));
 }
+
+#[test]
+fn a_nested_reply_wraps_inside_its_indent() {
+    let line = ChatLine {
+        who: "    codex → claude".into(),
+        text: "take the lock first, then refresh the token and retry once".into(),
+        kind: LineKind::Reply(Outcome::Complete),
+        expanded: false,
+    };
+    let rows: Vec<Line> = chat_lines(&line, false, &|w| w.to_string(), &|_| Color::Blue)
+        .into_iter()
+        .flat_map(|l| hang(l, 24))
+        .collect();
+    let shown = plain(&rows);
+    assert!(shown.len() > 2, "{shown:?}");
+    for row in &shown {
+        assert!(row.starts_with("    ") && row.width() <= 24, "{row:?}");
+    }
+    // Words move down whole, and nothing is lost.
+    assert!(
+        shown
+            .iter()
+            .any(|r| r.trim_start().starts_with("take") || r.contains("› take"))
+    );
+    let words: String = shown.iter().map(|r| r.trim()).collect::<Vec<_>>().join(" ");
+    assert!(words.ends_with("and retry once"), "{words}");
+    // A wide grapheme after a carried word still fits inside the indent.
+    let tight = Line::from(vec![
+        Span::raw("    "),
+        Span::raw(format!("a {}界", "b".repeat(17))),
+    ]);
+    for row in plain(&hang(tight, 24)) {
+        assert!(row.width() <= 24, "{row:?}");
+    }
+    // A word that exactly fills the row stays on it when only the space after it overflows.
+    let exact = Line::from(vec![
+        Span::raw("    "),
+        Span::raw(format!("{} next", "w".repeat(20))),
+    ]);
+    assert_eq!(
+        plain(&hang(exact, 24))[0],
+        format!("    {}", "w".repeat(20))
+    );
+    // Leading spaces (indented code) are no break, and no blank row is made.
+    let code = Line::from(vec![
+        Span::raw("    "),
+        Span::raw(format!("    {}", "x".repeat(40))),
+    ]);
+    assert!(plain(&hang(code, 24)).iter().all(|r| !r.trim().is_empty()));
+    let trailing = Line::from(vec![
+        Span::raw("    "),
+        Span::raw(format!("{} ", "w".repeat(20))),
+    ]);
+    assert_eq!(plain(&hang(trailing, 24)).len(), 1);
+    // An expanded tool body wraps under itself, not under the `⎿`.
+    let tool = ChatLine {
+        who: "  codex".into(),
+        text: "y".repeat(60),
+        kind: LineKind::Tool,
+        expanded: true,
+    };
+    let rows: Vec<Line> = chat_lines(&tool, false, &|w| w.to_string(), &|_| Color::Blue)
+        .into_iter()
+        .flat_map(|l| hang(l, 24))
+        .collect();
+    assert!(
+        plain(&rows)[1..].iter().all(|r| r.starts_with("      y")),
+        "{:?}",
+        plain(&rows)
+    );
+    // Measured as the pane measures: each row is one row on screen, Japanese voicing marks too.
+    let kana = Line::from(vec![Span::raw("    "), Span::raw("ｶﾞ".repeat(30))]);
+    for row in hang(kana, 24) {
+        assert_eq!(
+            Paragraph::new(row.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(24),
+            1,
+            "{row:?}"
+        );
+    }
+    // Control characters are filtered as the pane filters them, never measured.
+    let tabs = Line::from(vec![Span::raw("    "), Span::raw("a\tb\r".repeat(20))]);
+    assert!(!hang(tabs, 24).is_empty());
+    // A pane narrower than the indent keeps half of it, and every row still fits.
+    let narrow = Line::from(vec![Span::raw(" ".repeat(12)), Span::raw("z".repeat(30))]);
+    for row in plain(&hang(narrow, 12)) {
+        assert!(row.width() <= 12 && row.starts_with("      z"), "{row:?}");
+    }
+    // An ideographic space is a break: the next word moves down whole.
+    let cjk = Line::from(vec![
+        Span::raw("    "),
+        Span::raw(format!("{}\u{3000}{}", "a".repeat(15), "b".repeat(10))),
+    ]);
+    assert!(
+        plain(&hang(cjk, 24))
+            .iter()
+            .any(|r| r.trim_start() == "b".repeat(10))
+    );
+    // Two spans of one style stay two spans: a character and its variation selector, kept
+    // apart by the line, are not joined into a wider symbol.
+    let emoji = Line::from(vec![
+        Span::raw("    "),
+        Span::raw("x ".repeat(12)),
+        Span::raw("\u{a9}"),
+        Span::raw("\u{fe0f}"),
+    ]);
+    for row in hang(emoji, 24) {
+        assert_eq!(
+            Paragraph::new(row.clone())
+                .wrap(Wrap { trim: false })
+                .line_count(24),
+            1,
+            "{row:?}"
+        );
+    }
+    // A row at the margin (yours) is left to the pane.
+    let yours = Line::from("you › a long message that the pane wraps by itself as before");
+    assert_eq!(hang(yours.clone(), 10), [yours]);
+}

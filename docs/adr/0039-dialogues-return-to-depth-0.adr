@@ -1,6 +1,6 @@
 # 0039. Model dialogues run to an answer and return to depth 0 (amends 0035)
 
-- Status: Accepted
+- Status: Accepted; decision 3 amended (owner, 2026-12-03)
 - Date: 2026-12-02
 - Amends: [0035](0035-shared-space-and-point-to-point-messages.adr) decisions 4–6 (what starts a
   turn, queue order) and 9 (a `REPLY` does not wake its caller); adds what a model is told about
@@ -110,6 +110,21 @@ That does not happen today, for two reasons found on 2026-12-02 in the owner's o
    trips: [0007](0007-model-to-model-communication.adr) asks for one with a fresh config on
    `exec` and on `exec resume`, plus this ADR's note. Claude's flow can ship without them.
 
+## Amendment to decision 3 (owner, 2026-12-03)
+The chat is threaded like a forum: a line sits one step under what it answers. Your message is
+at the margin; a model's answer to it is one step in (depth 0 of the dialogue); an `ASK` and
+its reply are one step deeper per level. The conclusion answers your message, so it is one step
+in again:
+```text
+you › ask opus2 how is he doing
+  Opus › I've asked Opus 2…                  (answers you)
+    ⎿ Opus → Opus 2  how are you doing?      (the ask)
+    Opus 2 → Opus › I'm doing well…          (its reply)
+  Opus › Both are doing well.                (the conclusion)
+```
+Indentation stops growing after four steps. Every row of a line keeps its indent, wrapped rows
+included. `roundtable`'s own notes stay at the margin.
+
 ## Consequences
 - The user sees the dialogue they asked for: the question, the other model's work and reply
   nested, then the asking model's conclusion back at depth 0, without typing again.
@@ -185,8 +200,8 @@ Built as decided, with these details:
   new message while a dialogue still waits, that dialogue's reply and conclusion come after it,
   indented but not moved under the message that started them. The links to group them are in
   the transcript (each delivery's `parent`); regrouping the chat is left for later.
-- Known limit: a nested reply's rows are indented, but a row the terminal wraps starts at the
-  margin (ratatui's `Paragraph` wraps without a hanging indent).
+- A wrapped row keeps its line's indent: the chat wraps indented rows itself (`ui::hang`), at a
+  space where it can.
 - The note lists only models an ask could reach now (enabled, available).
 - Depth 1 is now indented one step (0035 indented from depth 2), and a sub-thread's tool and
   error lines are indented with it, live and on `/resume` (from each line's delivery links).

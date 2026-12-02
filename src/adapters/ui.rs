@@ -4,6 +4,7 @@
 
 use pulldown_cmark::{CodeBlockKind, Event as Md, HeadingLevel, Parser, Tag, TagEnd};
 use ratatui::Frame;
+use ratatui::buffer::CellWidth;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
@@ -212,6 +213,7 @@ fn draw_chat(frame: &mut Frame, app: &App, area: Rect) -> usize {
             &|who| speaker_colour(app, who),
         )
         .into_iter()
+        .flat_map(|l| hang(l, width))
         .flat_map(|l| split_tall(l, width))
         {
             let rows = Paragraph::new(l.clone())
@@ -479,14 +481,24 @@ pub fn chat_lines(
         who = who.add_modifier(Modifier::REVERSED);
     }
     let dim = Style::new().add_modifier(Modifier::DIM);
+    // Its place in the thread (ADR 0039): the indent is every row's own first span, so the
+    // pane wraps a row inside it (`hang`).
+    let name = line.who.trim_start();
+    let pad = &line.who[..line.who.len() - name.len()];
+    let indented = |mut row: Line<'static>| {
+        if !pad.is_empty() {
+            row.spans.insert(0, Span::raw(pad.to_string()));
+        }
+        row
+    };
     // Tool and handoff lines: one row until expanded (ADR 0009).
     if line.expandable() {
         let (head, marker) = match line.kind {
-            LineKind::Tool => (format!("  ⎿ {} ran ", label(&line.who)), "tool"),
-            _ => (format!("  ⎿ {} ", label(&line.who)), "handoff"),
+            LineKind::Tool => (format!("⎿ {} ran ", label(name)), "tool"),
+            _ => (format!("⎿ {} ", label(name)), "handoff"),
         };
         let arrow = if line.expanded { "▾" } else { "▸" };
-        let mut out = vec![Line::from(vec![
+        let out = vec![Line::from(vec![
             Span::styled(head, who),
             Span::styled(format!("[{marker} {arrow}] "), dim),
             Span::styled(
@@ -498,12 +510,15 @@ pub fn chat_lines(
                 dim,
             ),
         ])];
+        let mut out: Vec<Line<'static>> = out.into_iter().map(indented).collect();
         if line.expanded {
-            out.extend(
-                line.text
-                    .lines()
-                    .map(|row| Line::styled(format!("      {row}"), Style::new())),
-            );
+            // The body's own step is part of the indent, so a wrapped row stays under it.
+            out.extend(line.text.lines().map(|row| {
+                Line::from(vec![
+                    Span::raw(format!("{pad}    ")),
+                    Span::raw(row.to_string()),
+                ])
+            }));
         }
         return out;
     }
@@ -520,7 +535,7 @@ pub fn chat_lines(
         LineKind::Reply(Outcome::Failed) => " [failed]",
         _ => "",
     };
-    let head = Span::styled(format!("{} › ", label(&line.who)), who);
+    let head = Span::styled(format!("{} › ", label(name)), who);
     // Replies are Markdown (ADR 0009); everything else is plain text.
     let mut rows = if matches!(line.kind, LineKind::Reply(_) | LineKind::Streaming) {
         markdown(&line.text)
@@ -533,19 +548,94 @@ pub fn chat_lines(
     if rows.is_empty() {
         rows.push(Line::default());
     }
-    // A sub-thread's reply stays one nested block (ADR 0039): its rows under its name.
-    let names = line.who.trim_start();
-    let pad = &line.who[..line.who.len() - names.len()];
-    if !pad.is_empty() {
-        for row in rows.iter_mut().skip(1) {
-            row.spans.insert(0, Span::raw(pad.to_string()));
-        }
-    }
     rows[0].spans.insert(0, head);
     if let Some(last) = rows.last_mut() {
         last.push_span(Span::styled(suffix, dim));
     }
-    rows
+    rows.into_iter().map(indented).collect()
+}
+
+/// An indented row (its first span only spaces) wider than `width`, wrapped inside its indent:
+/// every piece starts with the indent, so a nested reply stays one block (ADR 0039). Breaks at
+/// a space where it can, else inside a word. Widths are the pane's own (`CellWidth`, as its
+/// wrap counts them), and only one row is buffered at a time. Any other row is left to the
+/// pane.
+fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
+    let full = match line.spans.first() {
+        Some(s) if !s.content.is_empty() && s.content.chars().all(|c| c == ' ') => s.content.len(),
+        _ => return vec![line],
+    };
+    let cell = |g: &str| usize::from(g.cell_width());
+    // The pane's own graphemes: control characters filtered out, as its wrap does.
+    let total: usize = line.spans[1..]
+        .iter()
+        .flat_map(|s| s.styled_graphemes(Style::new()))
+        .map(|g| cell(g.symbol))
+        .sum::<usize>()
+        + full;
+    if total <= width as usize {
+        return vec![line];
+    }
+    // A pane too narrow for the whole indent keeps at most half of it for the indent.
+    let pad = " ".repeat(full.min(width as usize / 2));
+    let room = (width as usize).saturating_sub(pad.len()).max(1);
+    // Where a row may break: whitespace as ratatui's own wrap sees it (not a no-break space),
+    // and the zero-width space.
+    let gap = |g: &str| {
+        g == "\u{200b}" || (g.chars().all(char::is_whitespace) && g != "\u{a0}" && !g.is_empty())
+    };
+    // Each grapheme keeps its span (by index): pieces of one span are joined again, never
+    // graphemes the line kept apart, so nothing measured changes width.
+    let finish = |row: Vec<(&str, usize)>| {
+        let mut spans = vec![Span::raw(pad.clone())];
+        let mut last = None;
+        for (g, from) in row {
+            match spans.last_mut() {
+                Some(span) if last == Some(from) => span.content.to_mut().push_str(g),
+                _ => spans.push(Span::styled(g.to_string(), line.spans[from].style)),
+            }
+            last = Some(from);
+        }
+        Line::from(spans).style(line.style)
+    };
+    let mut out = vec![];
+    let mut row: Vec<(&str, usize)> = vec![];
+    let mut used = 0;
+    for (from, span) in line.spans.iter().enumerate().skip(1) {
+        for grapheme in span.styled_graphemes(Style::new()) {
+            let g = grapheme.symbol;
+            let w = cell(g);
+            if used + w > room && used > 0 {
+                if gap(g) {
+                    // The separator overflows: the row ends here, and the separator goes.
+                    out.push(finish(std::mem::take(&mut row)));
+                    used = 0;
+                    continue;
+                }
+                // Back to the last gap after some text: the word moves down whole. Leading
+                // spaces (indented code) are not a break.
+                let cut = row
+                    .iter()
+                    .rposition(|(c, _)| gap(c))
+                    .filter(|&i| row[..i].iter().any(|(c, _)| !gap(c)))
+                    .map_or(row.len(), |i| i + 1);
+                let carry = row.split_off(cut);
+                out.push(finish(std::mem::replace(&mut row, carry)));
+                used = row.iter().map(|(c, _)| cell(c)).sum();
+                // Still too wide with this grapheme: the carried piece is a row of its own.
+                if used + w > room && used > 0 {
+                    out.push(finish(std::mem::take(&mut row)));
+                    used = 0;
+                }
+            }
+            used += w;
+            row.push((g, from));
+        }
+    }
+    if !row.is_empty() || out.is_empty() {
+        out.push(finish(row));
+    }
+    out
 }
 
 /// A small Markdown renderer for replies: headings and strong text bold, emphasis italic,
