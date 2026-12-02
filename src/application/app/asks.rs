@@ -651,13 +651,16 @@ impl App {
                 ),
                 None => return effects,
             };
+        // The talk budget counts model-to-model turns only (ADR 0007): an asked turn or a
+        // continuation (which always reserved its estimate), never the reply to the user.
+        let talk = answering.is_some() || reserved > 0;
         // A continuation's estimate gives way to its real usage; with none reported, it stays.
         // One that never reached its CLI (a failed sync) gives back its turn and tokens.
         let used = self.origins.entry(origin).or_default();
-        if reserved > 0 && !heard && outcome != Outcome::Complete {
+        if talk && reserved > 0 && !heard && outcome != Outcome::Complete {
             used.0 = used.0.saturating_sub(1);
             used.1 = used.1.saturating_sub(reserved);
-        } else {
+        } else if talk {
             used.1 = used.1.saturating_sub(reserved) + tokens.unwrap_or(reserved);
         }
         // A turn that asked concludes once its asks are answered (ADR 0039); an ask it was

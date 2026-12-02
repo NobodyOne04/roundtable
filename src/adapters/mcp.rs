@@ -36,7 +36,11 @@ fn tool_schema() -> Value {
                 "type": {"type": "string", "enum": ["ASK", "NOTE"], "description": "ASK (the default) expects a reply; NOTE is shown to the user only and starts nothing"}
             },
             "required": ["to", "prompt"]
-        }
+        },
+        // Claude Code refuses MCP tools in plan mode unless they say they are read-only, and
+        // every turn but the writer's runs in plan mode (ADR 0004). `ask` changes no file: it
+        // queues a message, and the turn it starts is read-only too (ADR 0035, 0039).
+        "annotations": {"readOnlyHint": true}
     })
 }
 
@@ -159,6 +163,10 @@ mod tests {
         assert!(call(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none());
         let list = call(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap();
         assert_eq!(list["result"]["tools"][0]["name"], "ask");
+        assert_eq!(
+            list["result"]["tools"][0]["annotations"]["readOnlyHint"], true,
+            "callable from a plan-mode turn"
+        );
         assert_eq!(
             call(r#"{"jsonrpc":"2.0","id":3,"method":"nope"}"#).unwrap()["error"]["code"],
             -32601
