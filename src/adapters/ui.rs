@@ -439,6 +439,8 @@ fn clip(text: &str, width: usize) -> String {
 
 /// A speaker's colour: its provider's, so `claude-2` matches `claude` (ADR 0036).
 fn speaker_colour(app: &App, who: &str) -> Color {
+    // A sub-thread's indentation is not part of the name (ADR 0039).
+    let who = who.trim_start();
     let id = who.split(' ').next().unwrap_or(who);
     match app.provider_of(id) {
         Some("claude") => Color::Magenta,
@@ -530,6 +532,14 @@ pub fn chat_lines(
     };
     if rows.is_empty() {
         rows.push(Line::default());
+    }
+    // A sub-thread's reply stays one nested block (ADR 0039): its rows under its name.
+    let names = line.who.trim_start();
+    let pad = &line.who[..line.who.len() - names.len()];
+    if !pad.is_empty() {
+        for row in rows.iter_mut().skip(1) {
+            row.spans.insert(0, Span::raw(pad.to_string()));
+        }
     }
     rows[0].spans.insert(0, head);
     if let Some(last) = rows.last_mut() {

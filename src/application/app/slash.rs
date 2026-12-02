@@ -105,7 +105,9 @@ impl App {
                 self.registry.talk.enabled = on;
                 let note = format!("talk between models is {state}");
                 self.push("roundtable", note.clone(), LineKind::Info);
-                vec![status(note), Effect::EditRegistry(FileEdit::Talk(on))]
+                let mut effects = if on { vec![] } else { self.talk_off() };
+                effects.extend([status(note), Effect::EditRegistry(FileEdit::Talk(on))]);
+                effects
             }
             ["/quiet"] => match &self.edit_lock {
                 // Lifted only when `QuietDone` confirms the marker is gone from disk.
@@ -169,8 +171,22 @@ impl App {
         });
         // Retries only match calls of the thread in progress.
         self.requests.clear();
-        // Queued asks of the old thread get a status before the thread is replaced.
-        let mut cancels = self.settle_all_queued("the thread was replaced", "refused");
+        // Queued asks of the old thread get a status before the thread is replaced; no
+        // dialogue of it concludes in the new one (ADR 0039).
+        let mut cancels = self.end_dialogues("the thread was replaced", "refused");
+        cancels.extend(self.settle_all_queued("the thread was replaced", "refused"));
+        // What each model was last told in that thread: unchanged, it isn't recorded again.
+        self.briefed = events
+            .iter()
+            .filter(|e| e.kind == transcript::Kind::Brief)
+            .filter_map(|e| {
+                let to = e.to.first()?;
+                let text = e.payload["text"].as_str()?.to_string();
+                Some((to.id.clone(), (to.identity.clone()?, text)))
+            })
+            .collect();
+        // Replies to asks of the old thread reach no one in the new one.
+        self.askers.clear();
         for seat in &mut self.seats {
             seat.session = None;
             cancels.extend(seat.forget());
@@ -227,8 +243,21 @@ impl App {
         };
         // Per participant: the prompt of its latest delivery, waiting for its reply.
         let mut pending: BTreeMap<String, String> = BTreeMap::new();
+        // How deep each ask and delivery sits, so lines nest as they did live (ADR 0039): an
+        // ask's own depth; a delivery that of what caused it; a turn's lines their delivery's.
+        let mut depths: BTreeMap<u64, u32> = BTreeMap::new();
         for e in events {
             let text = |key: &str| e.payload[key].as_str().unwrap_or_default().to_string();
+            let depth = e.parent.and_then(|p| depths.get(&p)).copied().unwrap_or(0);
+            match e.kind {
+                transcript::Kind::Handoff if e.payload["type"] == "ASK" => {
+                    depths.insert(e.seq, e.payload["depth"].as_u64().unwrap_or(1) as u32);
+                }
+                transcript::Kind::Delivery => {
+                    depths.insert(e.seq, depth);
+                }
+                _ => {}
+            }
             match e.kind {
                 transcript::Kind::Msg if e.from.id == "user" => {
                     let to: Vec<&str> = e.to.iter().map(|p| p.id.as_str()).collect();
@@ -244,10 +273,15 @@ impl App {
                         Some("failed") => Outcome::Failed,
                         _ => Outcome::Complete,
                     };
-                    let who = match e.to.first().map(|p| p.id.as_str()) {
-                        Some(to) if to != "user" => format!("{} → {to}", e.from.id),
-                        _ => e.from.id.clone(),
+                    let mut who = match e.to.first().map(|p| p.id.as_str()) {
+                        Some(to) if to != "user" => {
+                            format!("{}{} → {to}", indent(depth), e.from.id)
+                        }
+                        _ => format!("{}{}", indent(depth), e.from.id),
                     };
+                    if e.payload["draft"] == true {
+                        who.push_str(" (draft)");
+                    }
                     self.push(&who, text("text"), LineKind::Reply(outcome));
                     if let Some(seat) = self.seat_mut(&e.from.id) {
                         seat.thread_tokens.0 += e.tokens_in.unwrap_or(0);
@@ -306,11 +340,23 @@ impl App {
                         self.push(&who, text("prompt"), LineKind::Handoff);
                     }
                 }
+                // A dialogue that ended without its conclusion says why (ADR 0039).
+                transcript::Kind::Settle if e.payload.get("dialogue").is_some() => {
+                    let caller = e.to.first().map(|p| p.id.as_str()).unwrap_or("?");
+                    let who = format!("{}{caller}", indent(depth));
+                    self.push(
+                        &who,
+                        format!("no conclusion: {}", text("reason")),
+                        LineKind::Info,
+                    );
+                }
                 transcript::Kind::ToolCall => {
-                    self.push(&e.from.id, text("summary"), LineKind::Tool);
+                    let who = format!("{}{}", indent(depth), e.from.id);
+                    self.push(&who, text("summary"), LineKind::Tool);
                 }
                 transcript::Kind::Error => {
-                    self.push(&e.from.id, text("text"), LineKind::Error);
+                    let who = format!("{}{}", indent(depth), e.from.id);
+                    self.push(&who, text("text"), LineKind::Error);
                 }
                 _ => {}
             }
@@ -370,7 +416,11 @@ impl App {
         self.requests.clear();
         self.handoff = None;
         self.grants.clear();
-        let mut effects = vec![Effect::NewThread];
+        self.briefed.clear();
+        // Settled in the old thread, before it closes (ADR 0039).
+        let mut effects = self.end_dialogues("the thread was cleared", "refused");
+        self.askers.clear();
+        effects.push(Effect::NewThread);
         for seat in &mut self.seats {
             seat.session = None;
             effects.extend(seat.forget());

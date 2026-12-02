@@ -103,6 +103,12 @@ pub enum Event {
     /// An accepted ask's record is on disk (or was not): only then is it acknowledged.
     AskSaved(u64),
     AskFailed(u64),
+    /// A REPLY record is on disk (or was not): only then does it count for its dialogue
+    /// (ADR 0039).
+    ReplySaved(u64),
+    ReplyFailed(u64),
+    /// A participant's `brief` record could not be written: it is recorded again next time.
+    BriefFailed(String),
     /// `/worktrees` finished: the loop frees the mirrors it reserved, then shows the report.
     WorktreesDone {
         ids: Vec<String>,
@@ -264,6 +270,8 @@ pub enum Effect {
         auto_review: bool,
         /// Give this turn the `ask` tool (ADR 0007); the loop builds the bridge.
         ask_tool: bool,
+        /// Who it may ask (ADR 0039): passed only with a working bridge.
+        note: Option<String>,
         /// The identity the turn runs with: native sessions are keyed by it (and the folder).
         identity: String,
         /// Not the writer: runs in its own synced worktree, inside git (ADR 0016).
@@ -500,6 +508,34 @@ struct Queued {
     writable: bool,
     origin: u64,
     ask: Option<AskFrom>,
+    /// A caller's continuation, waiting for its seat (ADR 0039).
+    conclusion: Option<Box<Dialogue>>,
+}
+
+/// The asks one turn sent, waited on until every one settles; then its caller concludes
+/// (ADR 0039). Keyed in `App::dialogues` by that turn's delivery key.
+#[derive(Debug, Clone)]
+struct Dialogue {
+    key: u64,
+    caller: String,
+    /// The destination the asking turn ran with: a repointed caller gets no continuation.
+    identity: Option<String>,
+    origin: u64,
+    depth: u32,
+    /// The asking turn's prompt: the continuation's prompt repeats it, self-contained.
+    prompt: String,
+    /// The accepted asks still waiting for their reply, by record key, with their question.
+    open: BTreeMap<u64, String>,
+    replies: Vec<Owed>,
+    /// The asking turn completed; until then more asks may join.
+    exited: bool,
+    /// The ask the asking turn was itself answering: settled with the conclusion, not before.
+    answering: Option<AskFrom>,
+    /// Why and how the dialogue ends without a conclusion once its turn ends: a reply could not
+    /// be written, or the dialogues were ended while that turn still ran.
+    failed: Option<(String, String)>,
+    /// Tokens charged for its continuation while it waits in a queue (ADR 0039).
+    reserved: u64,
 }
 
 /// The `ask` a queued message answers: its id, who asked, and how deep it is (ADR 0035).
@@ -512,9 +548,10 @@ struct AskFrom {
     record: u64,
 }
 
-/// Nested asks indent by depth in the chat (ADR 0035, decision 7).
+/// Nested asks indent by depth in the chat (ADR 0035, decision 7): a sub-thread starts at
+/// depth 1, one step in; depth 0 is the conversation with the user (ADR 0039).
 fn indent(depth: u32) -> String {
-    "  ".repeat(depth.saturating_sub(1).min(3) as usize)
+    "  ".repeat(depth.min(3) as usize)
 }
 
 /// Points a turn's delivery at the record that caused it (ADR 0035).
@@ -543,6 +580,8 @@ fn under_record(effects: Vec<Effect>, record: u64) -> Vec<Effect> {
 #[derive(Debug, Clone)]
 struct PendingAsk {
     ask: u64,
+    /// The delivery key of the caller's turn that asked: its dialogue (ADR 0039).
+    turn: u64,
     caller: String,
     to: String,
     prompt: String,
@@ -554,6 +593,8 @@ struct PendingAsk {
 #[derive(Debug, Clone)]
 struct Owed {
     ask: u64,
+    /// The question it answers, when a continuation carries it (ADR 0039).
+    question: Option<String>,
     from: String,
     status: String,
     text: String,
@@ -612,6 +653,13 @@ struct Seat {
     history: std::sync::Arc<Vec<(String, String)>>,
     /// The running turn's prompt, added to `history` when the reply completes.
     prompt: Option<String>,
+    /// The message the running turn answers, without the replies put in front of it: what a
+    /// continuation repeats (ADR 0039).
+    message: String,
+    /// Tokens charged to its message for this continuation before it reports usage (ADR 0039).
+    reserved: u64,
+    /// A note about the table not yet recorded: written once the prompt reaches the CLI.
+    brief: Option<String>,
     /// The identity the running turn was sent to. Its events belong to that destination,
     /// even if the registry changed meanwhile (ADR 0011).
     turn_identity: Option<String>,
@@ -774,6 +822,18 @@ pub struct App {
     origins: BTreeMap<u64, (u32, u64)>,
     /// Accepted asks whose record is not on disk yet, by their record key (ADR 0035).
     pending_asks: BTreeMap<u64, PendingAsk>,
+    /// Turns waiting for their asks' replies, to conclude (ADR 0039).
+    dialogues: BTreeMap<u64, Dialogue>,
+    /// REPLY records not yet on disk, by record key: their dialogue and the ask they answer.
+    unsaved: BTreeMap<u64, (u64, u64)>,
+    /// The destination that sent each accepted ask, by its record key: its reply goes to no
+    /// other (ADR 0039).
+    /// With the caller's id, and whether the ask was voided (the caller disabled, removed or
+    /// repointed): then its reply goes to no one, but is still recorded for that destination.
+    askers: BTreeMap<u64, (String, Option<String>, bool)>,
+    /// The note each participant was last given about the table, recorded on change (ADR 0039).
+    /// Keyed by id, with the destination it went to: a repointed model is told afresh.
+    briefed: BTreeMap<String, (String, String)>,
     /// Accepted asks by their call (turn token and request id): a retry is the same ask.
     requests: BTreeMap<String, u64>,
     /// The thread restarted with asks still open: no new message is accepted (decision 13).
@@ -846,6 +906,10 @@ impl App {
             talk_on: true,
             origins: BTreeMap::new(),
             pending_asks: BTreeMap::new(),
+            dialogues: BTreeMap::new(),
+            unsaved: BTreeMap::new(),
+            askers: BTreeMap::new(),
+            briefed: BTreeMap::new(),
             requests: BTreeMap::new(),
             archived: false,
             run: ulid::Ulid::generate().to_string(),
@@ -1020,6 +1084,16 @@ impl App {
             Event::HandoffFailed(key) => self.handoff_failed(key),
             Event::AskSaved(key) => self.ask_saved(key),
             Event::AskFailed(key) => self.ask_failed(key),
+            Event::ReplySaved(key) => self.reply_saved(key),
+            Event::ReplyFailed(key) => self.reply_failed(key),
+            Event::BriefFailed(id) => {
+                // Not written, or not sent (no `ask` bridge): told again, and recorded, next time.
+                self.briefed.remove(&id);
+                if let Some(seat) = self.seat_mut(&id) {
+                    seat.brief = None;
+                }
+                vec![]
+            }
             Event::Report(text)
             | Event::Tested(text)
             | Event::WorktreesDone { report: text, .. } => {

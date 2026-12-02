@@ -70,7 +70,11 @@ impl App {
     /// A chat label such as `claude → codex (may edit)` with each speaker's label
     /// (ADR 0036); the rest of the text is kept.
     pub fn display_who(&self, who: &str) -> String {
-        who.split(" → ")
+        // A sub-thread's indentation stays in front of the names (ADR 0039).
+        let names = who.trim_start();
+        let pad = &who[..who.len() - names.len()];
+        let shown = names
+            .split(" → ")
             .map(|part| {
                 let (word, rest) = part.split_once(' ').map_or((part, ""), |(w, r)| (w, r));
                 let label = self.label_of(word);
@@ -81,7 +85,8 @@ impl App {
                 }
             })
             .collect::<Vec<_>>()
-            .join(" → ")
+            .join(" → ");
+        format!("{pad}{shown}")
     }
 
     /// The removed identities saved by an earlier run (the loop reads `removed.json` at start).
@@ -650,6 +655,9 @@ impl App {
                     usage: None,
                     history: Default::default(),
                     prompt: None,
+                    message: String::new(),
+                    reserved: 0,
+                    brief: None,
                     turn_identity: None,
                     thread_tokens: (0, 0),
                     compaction: Compaction::default(),
@@ -658,8 +666,12 @@ impl App {
         }
         let warnings = next.warnings.clone();
         // The file is the truth for the talk switch too.
+        let off = self.talk_on && !next.talk.enabled;
         self.talk_on = next.talk.enabled;
         self.registry = next;
+        if off {
+            effects.extend(self.talk_off());
+        }
         self.checks = checks;
         if announce {
             for note in notes {
@@ -676,6 +688,18 @@ impl App {
     /// Stops what a participant is doing: its running turn and its queue.
     pub(super) fn unseat(&mut self, id: &str) -> Vec<Effect> {
         let mut effects = self.settle_queued(id, "the model was removed or disabled", "refused");
+        // Its asks are void: a late answer is recorded as not passed on, and never waits in its
+        // inbox for after it is enabled again (ADR 0039).
+        for (caller, _, void) in self.askers.values_mut() {
+            *void |= caller == id;
+        }
+        // Its dialogues end too: re-enabling it later must not revive them, and a turn still
+        // finishing settles its ask as refused, not with its draft (ADR 0039).
+        effects.extend(self.end_dialogues_of(
+            Some(id),
+            "the model was removed, disabled or repointed",
+            "refused",
+        ));
         let Some(seat) = self.seat_mut(id) else {
             return effects;
         };

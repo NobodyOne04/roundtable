@@ -90,6 +90,12 @@ impl App {
         let Some(h) = self.handoff.clone().filter(|h| h.stage == Stage::Reading) else {
             return vec![];
         };
+        // What roundtable told a model (ADR 0039) is not the conversation: never handed off.
+        let entries = entries.map(|all| {
+            all.into_iter()
+                .filter(|e| e.from.id != "router")
+                .collect::<Vec<_>>()
+        });
         let entries = match entries {
             Ok(entries) if entries.iter().any(|e| e.message) => entries,
             Ok(_) => return self.handoff_drop("nothing to hand off yet".into()),

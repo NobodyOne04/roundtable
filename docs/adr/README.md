@@ -43,10 +43,12 @@ Implementation order: see the note under the table.
 | [0035](0035-shared-space-and-point-to-point-messages.adr) | Shared conversation space and point-to-point messages (temporary; replaces the model-to-model part of 0007) | Accepted |
 | [0037](0037-code-layout.adr) | Code layout: domain, application, adapters, infra | Accepted |
 | [0038](0038-no-panics-in-product-code.adr) | Product code never panics: errors are handled and carry context | Accepted |
-| [0039](0039-dialogues-return-to-depth-0.adr) | Model dialogues run to an answer and return to depth 0 (amends 0035) | Proposed |
+| [0039](0039-dialogues-return-to-depth-0.adr) | Model dialogues run to an answer and return to depth 0 (amends 0035) | Accepted |
 
 Implementation order follows dependencies, not numbers: 0001, 0002, 0010, 0004, 0011,
 0005, 0007, 0008, 0009; 0012 lands with the writer fixes (0010 and 0011 replace earlier numbers that others depend on).
+
+0039 is built (2026-12-02); Codex's side waits for its live round trip (decision 5).
 
 0037 is built (steps 1-6, 2026-12-01): the layer rule runs in CI as `scripts/check-layers.sh`.
 

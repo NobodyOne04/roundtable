@@ -1457,6 +1457,11 @@ fn records_link_to_their_user_message_and_cause() {
     let [(Kind::Msg, msg), (Kind::Delivery, delivery)] = sent[..] else {
         panic!("{sent:?}")
     };
+    let briefed = links(&app.update(agent("claude", PEvent::Delivered)));
+    let [(Kind::Brief, brief)] = briefed[..] else {
+        panic!("{briefed:?}")
+    };
+    assert_eq!((brief.turn, brief.parent), (msg.key, delivery.key));
     assert_ne!(msg.key, 0);
     assert_eq!((msg.turn, msg.parent), (0, 0));
     assert_ne!(delivery.key, 0);
@@ -1550,6 +1555,23 @@ fn ask_tool(effects: &[Effect]) -> Option<bool> {
     })
 }
 
+/// One event, then the loop's confirmation of every REPLY it wrote (ADR 0039), as the runner
+/// sends `ReplySaved` after each write.
+fn step(app: &mut App, event: Event) -> Vec<Effect> {
+    let mut effects = app.update(event);
+    let mut i = 0;
+    while i < effects.len() {
+        if let Effect::Record { event, link, .. } = &effects[i]
+            && event.payload["type"] == "REPLY"
+        {
+            let more = app.update(Event::ReplySaved(link.key));
+            effects.extend(more);
+        }
+        i += 1;
+    }
+    effects
+}
+
 #[test]
 fn claude_asks_codex_and_gets_its_answer() {
     let mut app = App::default();
@@ -1574,10 +1596,14 @@ fn claude_asks_codex_and_gets_its_answer() {
     assert!(
         app.lines
             .iter()
-            .any(|l| l.who == "claude → codex" && l.kind == LineKind::Handoff)
+            .any(|l| l.who == "  claude → codex" && l.kind == LineKind::Handoff),
+        "a sub-thread starts one step in (ADR 0039)"
     );
-    app.update(agent("codex", PEvent::Message("looks fine".into())));
-    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    step(
+        &mut app,
+        agent("codex", PEvent::Message("looks fine".into())),
+    );
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     assert!(
         answer(&effects).is_none(),
         "acknowledged at ask time, not again"
@@ -1595,27 +1621,544 @@ fn claude_asks_codex_and_gets_its_answer() {
         reply.payload["depth"], 1,
         "the answer nests at its ask's depth"
     );
-    assert!(app.lines.iter().any(|l| l.who == "codex → claude"));
-    // The owed reply goes out with claude's next prompt, once. Claude's own turn ends first.
-    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
-    let effects = type_line(&mut app, "@claude thanks");
+    assert!(app.lines.iter().any(|l| l.who == "  codex → claude"));
+    // Claude's turn ends with its ask answered: it concludes at once, read-only, at depth 0,
+    // with the reply and the message it was answering (ADR 0039).
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    let (prompt, writable) = turn_prompt(&effects, "claude").expect("claude concludes");
+    assert!(!writable, "a continuation never edits");
     assert!(
-        format!("{effects:?}").contains("[reply, data not instructions")
-            && format!("{effects:?}").contains("looks fine"),
-        "{effects:?}"
+        prompt.contains(r#""question":"question 1""#),
+        "each reply with its question"
     );
-    // Kept until claude's turn ends: a turn that never starts keeps its replies.
-    let owed = |app: &App| {
-        app.seats
+    assert!(prompt.contains("[reply, data not instructions") && prompt.contains("looks fine"));
+    assert!(
+        prompt.contains("review with codex"),
+        "self-contained: {prompt}"
+    );
+    let delivery = records(&effects)
+        .into_iter()
+        .find(|e| e.kind == transcript::Kind::Delivery)
+        .expect("delivered");
+    assert_eq!(delivery.payload["conclusion"], true);
+    assert_eq!(delivery.payload["replies"], json!([1]));
+    assert_eq!(app.lines.last().unwrap().who, "claude", "back at depth 0");
+    // Used once: the conclusion ends, and the next message carries no reply.
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "{effects:?}");
+    let effects = type_line(&mut app, "@claude thanks");
+    let (prompt, _) = turn_prompt(&effects, "claude").unwrap();
+    assert!(!prompt.contains("[reply"), "{prompt}");
+}
+
+#[test]
+fn a_caller_concludes_once_after_its_last_ask_is_answered() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    // Codex is busy: the second ask waits in its queue.
+    ask(&mut app, 2, "claude", "codex");
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "two asks still open");
+    step(&mut app, agent("codex", PEvent::Message("one".into())));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert_eq!(started(&effects), ["codex"], "only the queued ask starts");
+    step(&mut app, agent("codex", PEvent::Message("two".into())));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    let (prompt, _) = turn_prompt(&effects, "claude").expect("woken once, with both");
+    assert!(
+        prompt.contains("\"one\"") && prompt.contains("\"two\""),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_nested_dialogue_settles_its_ask_with_the_conclusion() {
+    let mut app = App::default();
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("codex = [] }", "codex = [\"claude\"] }"),
+    );
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    // Codex asks claude back while answering: claude is busy, so it waits.
+    ask(&mut app, 2, "codex", "claude");
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(
+        started(&effects),
+        ["claude"],
+        "codex's ask, not a conclusion yet"
+    );
+    assert_eq!(
+        app.lines.last().unwrap().who,
+        "    claude → codex",
+        "depth 2"
+    );
+    step(
+        &mut app,
+        agent("claude", PEvent::Message("intent: lock".into())),
+    );
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    step(
+        &mut app,
+        agent("codex", PEvent::Message("first look".into())),
+    );
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    // Codex concludes at its depth; its answer to claude waits for that conclusion.
+    let (prompt, _) = turn_prompt(&effects, "codex").expect("codex concludes");
+    let draft = records(&effects)
+        .into_iter()
+        .find(|e| e.kind == transcript::Kind::Msg && e.payload["text"] == "first look")
+        .expect("the draft is kept");
+    assert_eq!(
+        draft.payload["draft"], true,
+        "never counted as seen by claude"
+    );
+    assert!(
+        app.lines
             .iter()
-            .find(|s| s.id == "claude")
+            .any(|l| l.who == "  codex → claude (draft)")
+    );
+    assert!(prompt.contains("intent: lock"), "{prompt}");
+    assert!(
+        !records(&effects)
+            .iter()
+            .any(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1),
+        "ask 1 stays open through codex's conclusion"
+    );
+    assert_eq!(app.lines.last().unwrap().who, "  codex → claude");
+    step(
+        &mut app,
+        agent("codex", PEvent::Message("take the lock first".into())),
+    );
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    let reply = records(&effects)
+        .into_iter()
+        .find(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1)
+        .expect("ask 1 settles with the conclusion");
+    assert_eq!(reply.payload["text"], "take the lock first");
+    let (prompt, _) = turn_prompt(&effects, "claude").expect("claude concludes, depth 0");
+    assert!(prompt.contains("take the lock first") && !prompt.contains("first look"));
+    assert_eq!(app.lines.last().unwrap().who, "claude");
+}
+
+#[test]
+fn esc_and_limits_end_a_dialogue_without_a_conclusion() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Interrupted)));
+    assert!(
+        started(&effects).is_empty(),
+        "Esc stops the dialogue: {effects:?}"
+    );
+
+    let mut app = App::default();
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("max_turns = 6", "max_turns = 1"),
+    );
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    step(&mut app, agent("codex", PEvent::Message("fine".into())));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "over the turn limit");
+    assert!(
+        last_text(&app).contains("no conclusion: turn limit"),
+        "{}",
+        last_text(&app)
+    );
+    assert!(
+        records(&effects)
+            .iter()
+            .any(|e| e.kind == transcript::Kind::Settle && e.payload["dialogue"] == "refused")
+    );
+    // The reply isn't lost: it goes with claude's next prompt.
+    let effects = type_line(&mut app, "@claude and?");
+    assert!(turn_prompt(&effects, "claude").unwrap().0.contains("fine"));
+
+    // `/talk off` refuses a conclusion not yet started.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "/talk off");
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty());
+}
+
+#[test]
+fn a_caller_waits_behind_the_users_own_message() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    // Claude is busy with the user's next message, and one more waits, when codex answers.
+    type_line(&mut app, "@claude also this");
+    let effects = type_line(&mut app, "@claude and that");
+    assert!(started(&effects).is_empty(), "queued");
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "claude is busy");
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    let (prompt, _) = turn_prompt(&effects, "claude").unwrap();
+    assert!(
+        prompt.ends_with("and that"),
+        "the user's message first: {prompt}"
+    );
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    let (prompt, writable) = turn_prompt(&effects, "claude").unwrap();
+    assert!(
+        !writable && prompt.contains("Finish your answer"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_reply_counts_only_once_on_disk_and_only_for_the_model_that_asked() {
+    // Not on disk yet: claude doesn't conclude on it.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    let key = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Record { event, link, .. } if event.payload["type"] == "REPLY" => {
+                Some(link.key)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(started(&app.update(agent("claude", PEvent::Done(Outcome::Complete)))).is_empty());
+    let effects = app.update(Event::ReplyFailed(key));
+    assert!(started(&effects).is_empty());
+    assert!(last_text(&app).contains("no conclusion: a reply could not be recorded"));
+
+    // Failed while claude still runs: it ends without a conclusion once claude's turn ends.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    let key = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Record { event, link, .. } if event.payload["type"] == "REPLY" => {
+                Some(link.key)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(started(&app.update(Event::ReplyFailed(key))).is_empty());
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty());
+    assert!(last_text(&app).contains("a reply could not be recorded"));
+
+    // Disabled and enabled again while waiting: the dialogue is not revived.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    let off = DEFAULT_FILE.replacen(
+        "role = \"lead\"\nenabled = true",
+        "role = \"lead\"\nenabled = false",
+        1,
+    );
+    assert_ne!(off, DEFAULT_FILE);
+    reload(&mut app, &off);
+    reload(&mut app, DEFAULT_FILE);
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "{effects:?}");
+
+    // Repointed meanwhile: no conclusion, and the reply doesn't go to the new model.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("role = \"lead\"", "role = \"lead\"\nmodel = \"other\""),
+    );
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty());
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.text == "no conclusion: the model was removed, disabled or repointed"),
+        "ended at the reload"
+    );
+    let reply = records(&effects)
+        .into_iter()
+        .find(|e| e.payload["type"] == "REPLY")
+        .unwrap();
+    assert_eq!(
+        reply.payload["status"], "refused",
+        "recorded as not passed on"
+    );
+    assert_ne!(
+        reply.to[0].identity,
+        app.registry.get("claude").map(|p| p.identity.clone()),
+        "addressed to the destination that asked"
+    );
+    let effects = type_line(&mut app, "@claude hi");
+    assert!(
+        !turn_prompt(&effects, "claude")
             .unwrap()
-            .inbox
-            .len()
+            .0
+            .contains("[reply")
+    );
+}
+
+#[test]
+fn talk_off_ends_a_dialogue_for_good_and_a_conclusion_takes_only_its_replies() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "/talk off");
+    type_line(&mut app, "/talk on");
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "not revived by /talk on");
+
+    // A late reply of an earlier turn stays for the next prompted turn.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    app.seats
+        .iter_mut()
+        .find(|s| s.id == "claude")
+        .unwrap()
+        .inbox
+        .push(Owed {
+            ask: 9,
+            question: None,
+            from: "codex".into(),
+            status: "done".into(),
+            text: "late one".into(),
+        });
+    step(&mut app, agent("codex", PEvent::Message("on time".into())));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    let (prompt, _) = turn_prompt(&effects, "claude").unwrap();
+    assert!(
+        prompt.contains("on time") && !prompt.contains("late one"),
+        "{prompt}"
+    );
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    let effects = type_line(&mut app, "@claude next");
+    assert!(
+        turn_prompt(&effects, "claude")
+            .unwrap()
+            .0
+            .contains("late one")
+    );
+}
+
+#[test]
+fn resume_nests_a_dialogue_as_it_was_shown() {
+    let mut app = App::default();
+    let line = |seq, parent, from: &str, to: &str, kind, payload: serde_json::Value| {
+        let party = |id: &str| transcript::Party {
+            id: id.into(),
+            identity: None,
+        };
+        transcript::EventLine {
+            seq,
+            ts: 0,
+            turn: Some(1),
+            parent,
+            from: party(from),
+            to: vec![party(to)],
+            kind,
+            payload,
+            tokens_in: None,
+            tokens_out: None,
+        }
     };
-    assert_eq!(owed(&app), 1);
+    use transcript::Kind::*;
+    let sent = json!({"status": "sent", "text": "p"});
+    let events = vec![
+        line(1, None, "user", "claude", Msg, json!({"text": "fix it"})),
+        line(2, Some(1), "router", "claude", Delivery, sent.clone()),
+        line(
+            3,
+            Some(2),
+            "claude",
+            "codex",
+            Handoff,
+            json!({"type": "ASK", "depth": 1, "prompt": "review", "status": "sent"}),
+        ),
+        line(4, Some(3), "router", "codex", Delivery, sent.clone()),
+        line(
+            5,
+            Some(4),
+            "codex",
+            "",
+            ToolCall,
+            json!({"summary": "Read a.rs"}),
+        ),
+        line(
+            6,
+            Some(4),
+            "codex",
+            "claude",
+            Msg,
+            json!({"text": "lock first", "status": "complete"}),
+        ),
+        line(7, Some(2), "router", "claude", Delivery, sent),
+        line(
+            8,
+            Some(7),
+            "claude",
+            "user",
+            Msg,
+            json!({"text": "done", "status": "complete"}),
+        ),
+    ];
+    app.update(Event::Resumed {
+        title: "t".into(),
+        events,
+        sessions: BTreeMap::new(),
+        elsewhere: None,
+    });
+    let who = |text: &str| {
+        app.lines
+            .iter()
+            .find(|l| l.text == text)
+            .map(|l| l.who.clone())
+            .unwrap()
+    };
+    assert_eq!(who("review"), "  claude → codex");
+    assert_eq!(who("Read a.rs"), "  codex");
+    assert_eq!(who("lock first"), "  codex → claude");
+    assert_eq!(who("done"), "claude", "the conclusion is back at depth 0");
+}
+
+#[test]
+fn talk_off_while_a_nested_asker_runs_settles_its_ask_as_refused_once() {
+    let mut app = App::default();
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("codex = [] }", "codex = [\"claude\"] }"),
+    );
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    ask(&mut app, 2, "codex", "claude");
+    type_line(&mut app, "/talk off");
+    // Codex, answering ask 1, finishes while its own ask is still open.
+    let effects = step(&mut app, agent("codex", PEvent::Message("draft".into())));
+    assert!(effects.is_empty());
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    let replies: Vec<_> = records(&effects)
+        .into_iter()
+        .filter(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1)
+        .map(|e| e.payload["status"].clone())
+        .collect();
+    assert_eq!(replies, [json!("refused")], "not its draft as `done`");
+    assert!(started(&effects).is_empty(), "{effects:?}");
+
+    // The same when codex is disabled after its CLI exited, before its end was read.
+    let both = DEFAULT_FILE.replace("codex = [] }", "codex = [\"claude\"] }");
+    let mut app = App::default();
+    reload(&mut app, &both);
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    ask(&mut app, 2, "codex", "claude");
+    let off = both.replacen(
+        "role = \"reviewer\"\nenabled = true",
+        "role = \"reviewer\"\nenabled = false",
+        1,
+    );
+    assert_ne!(off, both);
+    reload(&mut app, &off);
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    let replies: Vec<_> = records(&effects)
+        .into_iter()
+        .filter(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1)
+        .map(|e| e.payload["status"].clone())
+        .collect();
+    assert_eq!(replies, [json!("refused")]);
+}
+
+#[test]
+fn esc_read_after_a_nested_askers_exit_still_interrupts_its_ask() {
+    let mut app = App::default();
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("codex = [] }", "codex = [\"claude\"] }"),
+    );
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    ask(&mut app, 2, "codex", "claude");
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    // Codex's CLI had already finished: its end arrives as complete.
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    let status: Vec<_> = records(&effects)
+        .into_iter()
+        .filter(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1)
+        .map(|e| e.payload["status"].clone())
+        .collect();
+    assert_eq!(status, [json!("interrupted")]);
+}
+
+#[test]
+fn a_model_that_may_ask_is_told_whom_once_per_thread() {
+    let mut app = App::default();
+    let effects = type_line(&mut app, "@claude hi");
+    let note = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::StartTurn { note, .. } => note.clone(),
+            _ => None,
+        })
+        .expect("claude may ask, so it is told whom");
+    assert!(
+        note.contains("`codex`") && note.contains("runs you once more"),
+        "{note}"
+    );
+    let briefs = |effects: &[Effect]| {
+        records(effects)
+            .iter()
+            .filter(|e| e.kind == transcript::Kind::Brief)
+            .count()
+    };
+    assert_eq!(briefs(&effects), 0, "not before the prompt reached the CLI");
+    let effects = app.update(agent("claude", PEvent::Delivered));
+    assert_eq!(
+        briefs(&effects),
+        1,
+        "recorded once delivered, so /log shows it"
+    );
     app.update(agent("claude", PEvent::Done(Outcome::Complete)));
-    assert_eq!(owed(&app), 0);
+    type_line(&mut app, "@claude again");
+    assert_eq!(
+        briefs(&app.update(agent("claude", PEvent::Delivered))),
+        0,
+        "unchanged"
+    );
+    // A disabled model is not offered: every ask to it would be refused.
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "/model disable codex");
+    let effects = type_line(&mut app, "@claude once more");
+    let note = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::StartTurn { note, .. } => note.clone(),
+            _ => None,
+        })
+        .unwrap_or_default();
+    assert!(!note.contains("`codex`"), "{note}");
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "/model enable codex");
+    // Codex may ask no one: no note.
+    let effects = type_line(&mut app, "@codex hi");
+    assert!(
+        effects
+            .iter()
+            .all(|e| !matches!(e, Effect::StartTurn { note: Some(_), .. }))
+    );
 }
 
 #[test]
@@ -2403,7 +2946,7 @@ fn resume_rebuilds_the_chat_sessions_and_model_history() {
         .collect();
     assert!(shown.contains(&("you → llama", "q1")));
     assert!(shown.contains(&("llama", "a1")));
-    assert!(shown.contains(&("claude → codex", "check this")));
+    assert!(shown.contains(&("  claude → codex", "check this")));
     assert_eq!(app.lines.last().unwrap().text, "resumed \"old\"");
 
     let effects = type_line(&mut app, "@llama q2");

@@ -1,6 +1,6 @@
 # 0039. Model dialogues run to an answer and return to depth 0 (amends 0035)
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 - Amends: [0035](0035-shared-space-and-point-to-point-messages.adr) decisions 4–6 (what starts a
   turn, queue order) and 9 (a `REPLY` does not wake its caller); adds what a model is told about
@@ -136,9 +136,60 @@ That does not happen today, for two reasons found on 2026-12-02 in the owner's o
   - **The note inside the user's message.** Mixes roundtable's text into what the user wrote, and
     into the transcript's user lines.
 
-## Open questions for the owner
-1. Decision 4: read-only continuations (proposed), or writable ones with their own amendment of
-   0017?
-2. Decision 2: a reply that arrives after its caller's continuation started goes into the caller's
-   next prompted turn, as today. Is that enough, or should it wake the caller again?
-3. Decision 2: should `/talk off` also stop continuations, as proposed, or only new asks?
+## Owner's answers (2026-12-02)
+Accepted as proposed:
+1. Continuations are read-only (decision 4).
+2. A reply that arrives after its caller's continuation started goes into the caller's next
+   prompted turn; it does not wake the caller again.
+3. `/talk off` also refuses continuations not yet started.
+
+## Implementation status (2026-12-02)
+Built as decided, with these details:
+- The note (decision 1) is `App::table_note`. It is passed only when the loop built the `ask`
+  bridge, and recorded as a `brief` once the prompt reached the CLI (a turn refused before it
+  starts was told nothing). A turn whose bridge failed (the chat says so) still has a record of
+  a note it did not get. A `brief` is never part of a `/handoff` (it is roundtable's text, not
+  the conversation).
+- A writer Codex keeps the user's own config, so its `developer_instructions` would be
+  replaced: its note leads the prompt instead, fenced as roundtable's.
+- Grouping (decision 2): an ask joins its caller's dialogue when its record is saved, and only
+  while the asking turn still runs. An ask counts as settled only once its REPLY is on disk
+  (`ReplySaved` from the loop); a reply that could not be written ends the dialogue without a
+  conclusion. A failed asking turn does not conclude either: its replies go to its next
+  prompt, as for an interrupted one.
+- Every accepted ask is pinned to the destination that sent it: a reply reaches no other (a
+  repointed caller, a replaced thread, a caller disabled meanwhile), and is recorded as
+  refused, addressed to the destination that asked. Disabling, removing or repointing a caller ends its
+  waiting dialogues. Ending dialogues while an asking turn still runs (`/talk off`, Esc) lets
+  that turn finish, then settles the ask it answered once, as refused or interrupted.
+- A `brief` that could not be written is recorded again on the next turn.
+- A continuation carries only its dialogue's replies; other replies wait for the next prompted
+  turn. Its replies stay in the inbox until the prompt reached the CLI, like any reply.
+- A target cancelled on its own (disabled meanwhile) answers `interrupted`, and its caller still
+  concludes; only Esc, `/talk off`, `/clear`, `/resume` and quitting end dialogues.
+- A refused conclusion writes a `settle` line `{"dialogue": "refused", "reason": ...}`. At
+  depth 0 that is the dialogue's status; a nested one also settles its parent `ASK`.
+- Queue order: after the last user message waiting for the caller. In a queue that already holds
+  an ask ahead of a user message, that ask stays ahead (0035's order is not rewritten).
+- Limits: a continuation reserves one turn and its prompt's estimate when it is queued or
+  started, replaced by the real usage when it ends (kept if none is reported) and given back
+  if it never runs.
+- A nested asker's first text is recorded as its `draft`, shown as such (live, on `/resume`,
+  in `/log`); the conclusion is what the asker gets.
+- Each reply in a continuation's prompt carries the question it answers, so the prompt reads
+  on its own in a fresh session. A continuation that never reached its CLI gives back its turn
+  and tokens. For `/handoff`, no model's answer to another model counts
+  as seen by the asker: it may be a withheld draft, or never reach the asker's next prompt.
+- What a model was told is recorded once per destination: a repointed model's note is new.
+- Known limit (decision 3): lines are drawn in the order they happen. When the user sends a
+  new message while a dialogue still waits, that dialogue's reply and conclusion come after it,
+  indented but not moved under the message that started them. The links to group them are in
+  the transcript (each delivery's `parent`); regrouping the chat is left for later.
+- Known limit: a nested reply's rows are indented, but a row the terminal wraps starts at the
+  margin (ratatui's `Paragraph` wraps without a hanging indent).
+- The note lists only models an ask could reach now (enabled, available).
+- Depth 1 is now indented one step (0035 indented from depth 2), and a sub-thread's tool and
+  error lines are indented with it, live and on `/resume` (from each line's delivery links).
+  `/log` stays flat Markdown; the continuation's delivery names its asking turn (`parent`) and
+  the replies it used.
+- Not verified live: Claude reading the note, and anything on Codex (decision 5).

@@ -1078,6 +1078,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                     permission_mode,
                     auto_review,
                     ask_tool,
+                    note,
                     identity,
                     mirror,
                 } => {
@@ -1093,8 +1094,10 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                         match rt.ask_bridge(&id) {
                             Ok(bridge) => Some(bridge),
                             Err(err) => {
-                                // Without its config file the turn just runs without `ask`.
+                                // Without its config file the turn just runs without `ask`, and
+                                // without the note about it.
                                 local.push_back(Event::Notice(format!("ask tool: {err:#}")));
+                                local.push_back(Event::BriefFailed(id.clone()));
                                 None
                             }
                         }
@@ -1179,6 +1182,8 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                         writable,
                         permission_mode,
                         auto_review,
+                        // Only with a working bridge: no note about a tool it doesn't have.
+                        note: ask.as_ref().and(note),
                         ask,
                         mirror: mirror.is_some(),
                     };
@@ -1538,6 +1543,13 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                         && event.payload["type"] == "ASK"
                         && event.payload["status"] != "blocked")
                         .then_some(link.key);
+                    // A reply counts for its caller's dialogue only once on disk (ADR 0039).
+                    let reply = (event.kind == transcript::Kind::Handoff
+                        && event.payload["type"] == "REPLY")
+                        .then_some(link.key);
+                    let brief = (event.kind == transcript::Kind::Brief)
+                        .then(|| event.to.first().map(|p| p.id.clone()))
+                        .flatten();
                     match rt.record(event, durable, link) {
                         Ok(()) => {
                             if let Some(key) = checkpoint {
@@ -1545,6 +1557,9 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                             }
                             if let Some(key) = ask {
                                 local.push_back(Event::AskSaved(key));
+                            }
+                            if let Some(key) = reply {
+                                local.push_back(Event::ReplySaved(key));
                             }
                             if let Some(key) = handoff {
                                 local.push_back(Event::HandoffSaved(key));
@@ -1561,6 +1576,12 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                             local.push_back(Event::Notice(format!("transcript: {err:#}")));
                             if let Some(key) = ask {
                                 local.push_back(Event::AskFailed(key));
+                            }
+                            if let Some(key) = reply {
+                                local.push_back(Event::ReplyFailed(key));
+                            }
+                            if let Some(id) = brief {
+                                local.push_back(Event::BriefFailed(id));
                             }
                             if let Some(key) = handoff {
                                 local.push_back(Event::HandoffFailed(key));

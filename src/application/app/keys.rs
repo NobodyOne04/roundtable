@@ -137,7 +137,7 @@ impl App {
     pub(super) fn quit(&mut self) -> Vec<Effect> {
         self.quitting = true;
         // Queued asks are settled, not left open: the session is closing (ADR 0035, 13).
-        let mut effects = vec![];
+        let mut effects = self.end_dialogues("session closing", "refused");
         let ids: Vec<String> = self.seats.iter().map(|s| s.id.clone()).collect();
         for id in ids {
             effects.extend(self.settle_queued(&id, "session closing", "refused"));
