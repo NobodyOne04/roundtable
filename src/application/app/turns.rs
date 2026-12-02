@@ -763,9 +763,7 @@ impl App {
             let Some(seat) = self.seat_mut(id) else {
                 return vec![];
             };
-            // Copies only if a turn still shares it; normally the runner is done with it.
-            std::sync::Arc::make_mut(&mut seat.history).push((prompt, text.clone()));
-            seat.compaction.at.push(At::Key(link.key));
+            seat.remember(prompt, text.clone(), At::Key(link.key));
         }
         let asker = self
             .seats

@@ -681,6 +681,19 @@ impl Seat {
                 .sum::<u64>()
     }
 
+    /// One more exchange in a free model's memory, with where its reply was recorded: the
+    /// two lists stay parallel (ADR 0005, 0021). Copies only if a turn still shares `history`.
+    fn remember(&mut self, prompt: String, reply: String, at: At) {
+        std::sync::Arc::make_mut(&mut self.history).push((prompt, reply));
+        self.compaction.at.push(at);
+    }
+
+    /// Drops the first `covered` exchanges, which a checkpoint now summarizes (ADR 0021).
+    fn drop_covered(&mut self, covered: usize) {
+        std::sync::Arc::make_mut(&mut self.history).drain(..covered);
+        self.compaction.at.drain(..covered);
+    }
+
     /// A fresh start for a free model's memory: no history, no checkpoint (ADR 0005, 0021).
     /// A compaction still running is cancelled: its result would belong to nothing.
     fn forget(&mut self) -> Option<Effect> {
