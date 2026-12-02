@@ -130,15 +130,32 @@ fn is_token(typed: &str, rest: &str, people: &[Person]) -> bool {
     if typed == "all" || typed == "all?" || people.iter().any(|(id, ..)| id == typed) {
         return true;
     }
-    let (word, rest) = (fold(typed), fold(rest));
-    people.iter().any(|(id, ..)| id.eq_ignore_ascii_case(typed))
-        && !people.iter().any(|(_, name, _)| {
-            let name = fold(name);
-            let several = name
-                .strip_prefix(&word)
+    if !people.iter().any(|(id, ..)| id.eq_ignore_ascii_case(typed)) {
+        return false;
+    }
+    // Only as much of the rest as a name could take: linear however long the input.
+    let (word, rest) = (fold(typed), fold(&head(rest, people)));
+    !people.iter().any(|(_, name, _)| {
+        let name = fold(name);
+        let several = name
+            .strip_prefix(&word)
+            .is_some_and(|after| after.starts_with(char::is_whitespace));
+        let fits = name.starts_with(&rest)
+            || rest
+                .strip_prefix(&name)
                 .is_some_and(|after| after.starts_with(char::is_whitespace));
-            several && (name.starts_with(&rest) || rest.starts_with(&name))
-        })
+        several && fits
+    })
+}
+
+/// The start of `text` a display name could cover: one char longer than the longest name.
+pub fn head(text: &str, people: &[Person]) -> String {
+    let longest = people
+        .iter()
+        .map(|(_, n, _)| n.chars().count())
+        .max()
+        .unwrap_or(0);
+    text.chars().take(longest + 1).collect()
 }
 
 /// Where the mention being typed starts, while the input is still in its leading recipient
@@ -219,6 +236,13 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
             .map(|(id, ..)| format!("@{id}"))
             .collect();
     }
+    // A typed broadcast is never folded into a name: Tab must not drop `@all?` (ADR 0017).
+    if mention
+        .split(char::is_whitespace)
+        .any(|w| w == "@all" || w == "@all?")
+    {
+        return vec![];
+    }
     let one_word = first == mention;
     let id_matches = |id: &str| {
         id.to_ascii_lowercase()
@@ -226,12 +250,22 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
     };
     // The id routing would take (any ASCII case), or an exact display name, is that one: no one
     // else is offered in its place, and a disabled one is not offered (names are unique, ADR 0030).
-    let typed = fold(mention);
-    let exact = people.iter().find(|(id, name, _)| {
-        (one_word && id.eq_ignore_ascii_case(mention)) || (!typed.is_empty() && fold(name) == typed)
-    });
-    if let Some((id, _, on)) = exact {
-        return if *on { vec![format!("@{id}")] } else { vec![] };
+    let typed = fold(&head(mention, people));
+    // The id routing would take, or an exact display name, is that one: no one else is offered
+    // in its place, and a disabled one is not offered (two names folding alike are both offered).
+    let exact: Vec<&Person> = people
+        .iter()
+        .filter(|(id, name, _)| {
+            (one_word && id.eq_ignore_ascii_case(mention))
+                || (!typed.is_empty() && fold(name) == typed)
+        })
+        .collect();
+    if !exact.is_empty() {
+        return exact
+            .into_iter()
+            .filter(|(_, _, on)| *on)
+            .map(|(id, ..)| format!("@{id}"))
+            .collect();
     }
     people
         .iter()
@@ -431,6 +465,21 @@ mod tests {
             complete("@", &people).len(),
             5,
             "an empty name hides no one"
+        );
+        let people = roster(&[
+            ("claude", "Codex @all? Review", true),
+            ("codex", "Codex", true),
+            ("cl", "Codex @cl", true),
+            ("claudia", "Claudia", true),
+        ]);
+        assert!(
+            complete("@Codex @all? ", &people).is_empty(),
+            "a typed @all? stays"
+        );
+        assert_eq!(
+            complete("@Codex @clau", &people),
+            ["@claude", "@claudia"],
+            "a name ends at a word"
         );
         let people = roster(&[("osa", "ΟΣΑ", true)]);
         assert_eq!(complete("@ΟΣ", &people), ["@osa"], "folded char by char");

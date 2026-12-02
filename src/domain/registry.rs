@@ -254,15 +254,15 @@ impl Registry {
         }
         // Display names are unique, case-insensitively, and never another model's id (ADR 0030).
         for (i, p) in participants.iter().enumerate() {
-            let name = fold(&p.name);
+            let name = p.name.to_lowercase();
             for (j, q) in participants.iter().enumerate() {
-                if i != j && name == fold(&q.id) {
+                if i != j && name == q.id.to_lowercase() {
                     errors.push(format!(
                         "model `{}`: name `{}` is another model's id",
                         p.id, p.name
                     ));
                 }
-                if i < j && name == fold(&q.name) {
+                if i < j && name == q.name.to_lowercase() {
                     errors.push(format!("model `{}`: name `{}` is used twice", q.id, q.name));
                 }
             }
@@ -675,9 +675,10 @@ pub fn set_default(text: &str, id: &str) -> Result<String, String> {
 }
 
 /// A display name for comparing, case left out: lowercased char by char, and every sigma one
-/// sigma, so a prefix folds like the name it starts and `ΟΣ`, `ος` and `οσ` are one name
-/// (`str::to_lowercase` writes a word-final sigma as `ς`). The uniqueness check, completion
-/// and mention hints all compare names this way (ADR 0030, 0036).
+/// sigma, so a prefix folds like the name it starts (`str::to_lowercase` writes a word-final
+/// sigma as `ς`). Completion and mention hints compare names this way (ADR 0036); the
+/// uniqueness check keeps `to_lowercase`, so files that load today still load, and two names
+/// that fold alike are both offered.
 pub fn fold(text: &str) -> String {
     // shortcut: lowercase plus the two folds people meet in names (final sigma, sharp s), not
     // Unicode's full case folding table; add a crate if names in other scripts need it.
@@ -721,25 +722,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(dup.contains("used twice"), "{dup}");
-        // Compared as completion and hints compare them: folded char by char (`ΟΣ` is `οσ`).
-        let sigma = Registry::parse(
-            "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"ΟΣ\"\n\
-             [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\nname = \"οσ\"\n",
-        )
-        .unwrap_err();
-        assert!(sigma.contains("used twice"), "{sigma}");
-        let sigma = Registry::parse(
-            "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"ΟΣ\"\n\
-             [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\nname = \"ος\"\n",
-        )
-        .unwrap_err();
-        assert!(sigma.contains("used twice"), "a final sigma too: {sigma}");
-        let sharp = Registry::parse(
-            "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"Straße\"\n\
-             [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\nname = \"STRASSE\"\n",
-        )
-        .unwrap_err();
-        assert!(sharp.contains("used twice"), "{sharp}");
         let shadow = Registry::parse(
             "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"b\"\n\
              [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\n",
@@ -1078,5 +1060,14 @@ mod tests {
         assert_eq!(reg.talk.allow["claude"], ["codex"], "others untouched");
         assert_eq!((reg.talk.max_turns, reg.talk.budget_tokens), (3, 999));
         assert!(text.contains("# Model-to-model talk"), "comments kept");
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    #[test]
+    fn folds_case_sigma_and_sharp_s() {
+        assert_eq!(super::fold("ΟΣ"), super::fold("ος"));
+        assert_eq!(super::fold("Straße"), "strasse");
     }
 }

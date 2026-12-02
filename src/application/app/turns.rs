@@ -132,7 +132,7 @@ impl App {
                 // Routing takes the id, never the name (ADR 0030); the name only helps find it:
                 // the longest display name the message starts with, spaces included.
                 let fold = crate::domain::registry::fold;
-                let typed = fold(mention);
+                let typed = fold(&crate::commands::head(mention, &self.people()));
                 let named = self
                     .registry
                     .participants
