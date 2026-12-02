@@ -142,7 +142,10 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
             Kind::Handoff => e.payload["type"] != "REPLY",
             _ => false,
         };
-        let to = if reached {
+        // A nested draft never reached its asker: the conclusion did (ADR 0039).
+        let to = if e.payload["draft"] == true {
+            vec![]
+        } else if reached {
             e.to.iter()
                 .filter(|p| delivered.contains(&(e.seq, p.id.as_str(), p.identity.as_deref())))
                 .cloned()

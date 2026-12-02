@@ -167,8 +167,15 @@ Built as decided, with these details:
   depth 0 that is the dialogue's status; a nested one also settles its parent `ASK`.
 - Queue order: after the last user message waiting for the caller. In a queue that already holds
   an ask ahead of a user message, that ask stays ahead (0035's order is not rewritten).
-- Limits: a continuation reserves one turn, and its prompt's estimate is charged when it
-  starts, replaced by the real usage when it ends (kept if none is reported).
+- Limits: a continuation reserves one turn and its prompt's estimate when it is queued or
+  started, replaced by the real usage when it ends (kept if none is reported) and given back
+  if it never runs.
+- A nested asker's first text is recorded as its `draft`: kept in the transcript, never counted
+  as seen by its asker (`/handoff`); the conclusion is what the asker gets.
+- Known limit (decision 3): lines are drawn in the order they happen. When the user sends a
+  new message while a dialogue still waits, that dialogue's reply and conclusion come after it,
+  indented but not moved under the message that started them. The links to group them are in
+  the transcript (each delivery's `parent`); regrouping the chat is left for later.
 - Depth 1 is now indented one step (0035 indented from depth 2), and a sub-thread's tool and
   error lines are indented with it, live and on `/resume` (from each line's delivery links).
   `/log` stays flat Markdown; the continuation's delivery names its asking turn (`parent`) and

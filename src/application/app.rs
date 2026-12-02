@@ -534,6 +534,8 @@ struct Dialogue {
     /// Why and how the dialogue ends without a conclusion once its turn ends: a reply could not
     /// be written, or the dialogues were ended while that turn still ran.
     failed: Option<(String, String)>,
+    /// Tokens charged for its continuation while it waits in a queue (ADR 0039).
+    reserved: u64,
 }
 
 /// The `ask` a queued message answers: its id, who asked, and how deep it is (ADR 0035).

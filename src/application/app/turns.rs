@@ -752,6 +752,15 @@ impl App {
             .iter()
             .find(|s| s.id == id)
             .and_then(|s| s.asked_by.clone());
+        // An asked turn that asked further: this text is its draft; its asker gets the
+        // conclusion instead, so `/handoff` must not count the draft as seen (ADR 0039, 0020).
+        let draft = outcome == Outcome::Complete
+            && asker.is_some()
+            && self
+                .seats
+                .iter()
+                .find(|s| s.id == id)
+                .is_some_and(|s| !s.cancelled && self.dialogues.contains_key(&s.delivery_key));
         let mut reply = record(
             party,
             vec![asker.map_or_else(user, |a| self.party(&a))],
@@ -766,6 +775,7 @@ impl App {
                 // Usage is grouped by model (ADR 0033): the model the instance runs, if set.
                 "model": self.registry.get(id).and_then(|p| p.model.clone()),
                 "writable": writable,
+                "draft": draft,
             }),
         )
         .durable()

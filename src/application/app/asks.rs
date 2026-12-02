@@ -698,6 +698,7 @@ impl App {
             exited: false,
             answering: None,
             failed: None,
+            reserved: 0,
         };
         self.dialogues
             .entry(turn)
@@ -741,8 +742,12 @@ impl App {
             if let Some(why) = self.conclusion_refusal(&d, &prompt, false) {
                 return self.no_conclusion(d, &why, "refused");
             }
-            // Reserved now: a queued continuation is one of its message's turns.
-            self.origins.entry(d.origin).or_default().0 += 1;
+            // Reserved now: a queued continuation is one of its message's turns, and its tokens.
+            let mut d = d;
+            d.reserved = crate::domain::compaction::estimate(&(fenced(&d.replies) + &prompt));
+            let used = self.origins.entry(d.origin).or_default();
+            used.0 += 1;
+            used.1 += d.reserved;
             let caller = d.caller.clone();
             if let Some(seat) = self.seat_mut(&caller) {
                 let at = user_first.map_or(0, |i| i + 1);
@@ -770,12 +775,13 @@ impl App {
         let talk = &self.registry.talk;
         let entry = self.registry.get(&d.caller);
         let (turns, tokens) = *self.origins.get(&d.origin).unwrap_or(&(0, 0));
-        // A dequeued continuation already counts as one of its message's turns.
+        // A dequeued continuation already counts as one of its message's turns, and its tokens.
         let turns = if dequeued {
             turns.saturating_sub(1)
         } else {
             turns
         };
+        let tokens = tokens.saturating_sub(d.reserved);
         if self.quitting {
             Some("roundtable is quitting".into())
         } else if !self.talk_on {
@@ -820,7 +826,8 @@ impl App {
         // Charged now, so two conclusions of one message can't both pass on the same budget;
         // replaced by the real usage when it ends (`end_ask`).
         let estimate = crate::domain::compaction::estimate(&(fenced(&d.replies) + &prompt));
-        self.origins.entry(d.origin).or_default().1 += estimate;
+        let used = self.origins.entry(d.origin).or_default();
+        used.1 = used.1.saturating_sub(d.reserved) + estimate;
         let replies: Vec<u64> = d.replies.iter().map(|r| r.ask).collect();
         // Only this dialogue's replies go with it: others wait for the next prompted turn.
         let others = self
@@ -874,6 +881,9 @@ impl App {
         why: &str,
         status: &str,
     ) -> Vec<Effect> {
+        // What a queued continuation reserved goes back to its message.
+        let used = self.origins.entry(d.origin).or_default();
+        used.1 = used.1.saturating_sub(std::mem::take(&mut d.reserved));
         self.push(
             &format!("{}{}", indent(d.depth), d.caller),
             format!("no conclusion: {why}"),

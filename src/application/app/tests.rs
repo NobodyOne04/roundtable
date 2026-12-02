@@ -1703,6 +1703,14 @@ fn a_nested_dialogue_settles_its_ask_with_the_conclusion() {
     let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     // Codex concludes at its depth; its answer to claude waits for that conclusion.
     let (prompt, _) = turn_prompt(&effects, "codex").expect("codex concludes");
+    let draft = records(&effects)
+        .into_iter()
+        .find(|e| e.kind == transcript::Kind::Msg && e.payload["text"] == "first look")
+        .expect("the draft is kept");
+    assert_eq!(
+        draft.payload["draft"], true,
+        "never counted as seen by claude"
+    );
     assert!(prompt.contains("intent: lock"), "{prompt}");
     assert!(
         !records(&effects)
