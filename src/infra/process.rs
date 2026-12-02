@@ -139,9 +139,11 @@ async fn run_command(
                 Ok(Some(line)) => {
                     let batch = parse(kind, &line);
                     // A turn ends well only if the line that ends it carries no error.
-                    let batch_failed = batch.iter().any(|e| matches!(e, PEvent::Error(_)));
+                    let batch_failed = batch
+                        .iter()
+                        .any(|e| matches!(e, PEvent::Error(_) | PEvent::Failed(_)));
                     for event in batch {
-                        reported |= matches!(event, PEvent::Error(_));
+                        reported |= matches!(event, PEvent::Error(_) | PEvent::Failed(_));
                         // Claude's `result` (parsed, never by text: its keys come in any
                         // order) ends the turn: close stdin or Claude waits for more. The turn
                         // counts as finished only if no error came with its end event.
@@ -206,9 +208,9 @@ async fn run_command(
     }
     if outcome == Outcome::Failed {
         // Stderr is always shown: an earlier recoverable error must not hide the real reason.
-        let tail = stderr_task.await.unwrap_or_default();
-        if !tail.is_empty() {
-            emit(PEvent::Error(tail)).await;
+        let (text, front_cut) = stderr_task.await.unwrap_or_default();
+        if !text.is_empty() {
+            emit(PEvent::Stderr { text, front_cut }).await;
         } else if ended_early && !reported {
             emit(PEvent::Error(format!(
                 "{} ended before finishing its reply",
@@ -229,23 +231,34 @@ async fn run_command(
 }
 
 /// The last few lines of stderr, read continuously but kept bounded: a noisy CLI must not
-/// grow memory without limit when only the tail is ever shown.
-async fn stderr_tail(mut stderr: tokio::process::ChildStderr) -> String {
+/// grow memory without limit when only the tail is ever shown. The flag says the first line
+/// shown was cut at its front.
+async fn stderr_tail(mut stderr: tokio::process::ChildStderr) -> (String, bool) {
     const KEEP: usize = 4096;
     let mut tail: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
+    // Whether the front was cut inside a line: the byte before the kept tail was no newline.
+    let mut split = false;
     while let Ok(n) = stderr.read(&mut chunk).await {
         if n == 0 {
             break;
         }
         tail.extend_from_slice(&chunk[..n]);
         if tail.len() > KEEP {
-            tail.drain(..tail.len() - KEEP);
+            let cut = tail.len() - KEEP;
+            split = tail[cut - 1] != b'\n';
+            tail.drain(..cut);
         }
     }
+    // A first line cut at its front could begin with the end of a key, which no redaction
+    // matches as such. It is kept and flagged: the loop, which knows every key, strips
+    // whatever there could be the end of one (`transcript::strip_key_end`).
     let text = String::from_utf8_lossy(&tail);
-    let lines: Vec<&str> = text.lines().rev().take(3).collect();
-    lines.into_iter().rev().collect::<Vec<_>>().join("\n")
+    let all: Vec<&str> = text.lines().collect();
+    let kept = &all[all.len().saturating_sub(3)..];
+    // The cut line is the first one, so it is shown only when three or fewer lines remain.
+    let front_cut = split && kept.len() == all.len();
+    (kept.join("\n"), front_cut)
 }
 
 fn signal_group(pgid: Option<u32>, signal: libc::c_int) {

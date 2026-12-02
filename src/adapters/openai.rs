@@ -189,12 +189,26 @@ pub async fn run(id: String, chat: Chat, tx: mpsc::Sender<Event>, cancel: Cancel
             }
         };
         let mut reason = None;
+        // Counted as `fit` counts it: a few tokens per message for the role and separators.
+        let sent: u64 = messages
+            .iter()
+            .map(|m| estimate(m["content"].as_str().unwrap_or_default()) + 4)
+            .sum();
         let attempt = tokio::select! {
             _ = cancel.cancelled() => Attempt::Done(Outcome::Interrupted),
             attempt = request(&client, &chat, key.as_deref(), messages, &emit, &mut reason) => attempt,
         };
         match attempt {
-            Attempt::Done(outcome) => break outcome,
+            Attempt::Done(outcome) => {
+                // Only a confirmed normal stop releases a held piece of a key (fail closed).
+                if matches!(
+                    reason.as_deref(),
+                    Some("stop" | "tool_calls" | "function_call")
+                ) {
+                    emit(PEvent::Stopped).await;
+                }
+                break outcome;
+            }
             Attempt::TooLong(_) if !trimmed && turns > 0 => {
                 // Drop the oldest quarter (at least one) of the turns actually sent.
                 let sent_from = history.len() - turns;
@@ -204,8 +218,11 @@ pub async fn run(id: String, chat: Chat, tx: mpsc::Sender<Event>, cancel: Cancel
                 tracing::info!(id, dropped = drop, "context too long, retrying");
             }
             Attempt::TooLong(why) => {
+                // The sizes, so the user knows what to trim even when the body is withheld.
                 emit(PEvent::Error(format!(
-                    "the model refused the request as too long: {why}"
+                    "the model refused the request as too long (~{sent} tokens sent, window {}, \
+                     {} kept for the reply): {why}",
+                    chat.context_window, chat.max_output
                 )))
                 .await;
                 break Outcome::Failed;
@@ -579,7 +596,6 @@ where
     Attempt::Done(Outcome::Complete)
 }
 
-/// A body, read up to `cap` bytes: a huge page must not fill memory.
 /// A response body read up to a cap. `whole` is false when it was longer or the read broke
 /// off: such a body may be classified, never shown, since its end could be the start of a key
 /// no redaction can match.
@@ -813,6 +829,12 @@ fn without_url(err: &reqwest::Error) -> String {
 /// Resolves a key reference from `models.toml` (ADR 0011): `env:<VAR>` or
 /// `keyring:<name>` (service `roundtable`). Done per request, so a changed key is used at
 /// once. The error names the source, never a value. Blocking: call off the UI loop.
+/// Whitespace is never part of a key (an env var often ends with a newline); trimmed, so no
+/// trimming of text later can split a key either.
+fn trimmed_key(key: String) -> String {
+    key.trim().to_string()
+}
+
 pub fn resolve_key(reference: &str) -> Result<String, String> {
     let key = if let Some(var) = reference.strip_prefix("env:") {
         std::env::var(var).map_err(|_| format!("environment variable {var} is not set"))?
@@ -823,6 +845,7 @@ pub fn resolve_key(reference: &str) -> Result<String, String> {
     } else {
         return Err(format!("`{reference}` is not a key reference"));
     };
+    let key = trimmed_key(key);
     if key.len() < MIN_KEY_LEN {
         return Err(format!(
             "the key from {reference} is shorter than {MIN_KEY_LEN} characters; refused so it \

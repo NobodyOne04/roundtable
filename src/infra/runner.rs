@@ -609,7 +609,12 @@ impl Runtime {
             }
             PEvent::Message(text) => Some(PEvent::Message(clean(text))),
             // Whole: the app tells a model failure from its wording, then clips what it shows.
-            PEvent::Error(text) => Some(PEvent::Error(clean(text))),
+            PEvent::Error(text) => Some(PEvent::Error(clean_error(text, false, secrets))),
+            PEvent::Failed(text) => Some(PEvent::Failed(clean_error(text, false, secrets))),
+            PEvent::Stderr { text, front_cut } => Some(PEvent::Stderr {
+                text: clean_error(text, front_cut, secrets),
+                front_cut,
+            }),
             // Whole after redaction: the expanded line shows it; the collapsed one shows the first line.
             PEvent::Tool(text) => Some(PEvent::Tool(clean(text))),
             // What the card shows is cleaned; the input goes back to Claude as it came.
@@ -619,6 +624,11 @@ impl Runtime {
                 // then, so the card offers no such option.
                 request.rule = request.rule.filter(|rule| clean(rule.clone()) == *rule);
                 Some(PEvent::Approval(request))
+            }
+            // Not shown: it tells the redactor a held piece at the end may be released.
+            PEvent::Stopped => {
+                redactor.stopped();
+                None
             }
             PEvent::Done(outcome) => {
                 // A failed reply's held-back tail may be the start of a key: dropped, not shown.
@@ -1803,6 +1813,22 @@ fn init_logging(root: &Path) -> Result<()> {
 
 /// Hides every known key in `text`, raw and as it appears inside JSON: tool input and
 /// approval text are serialized before they get here, which escapes quotes and backslashes.
+/// An error or stderr text as the app may see it: whole keys redacted first, then, for text
+/// cut at its front (`front_cut`), whatever there could be the end of a key stripped.
+fn clean_error(text: String, front_cut: bool, secrets: &[(String, String)]) -> String {
+    let text = redact_text(text, secrets);
+    if !front_cut {
+        return text;
+    }
+    // A line that starts with a whole key is redacted, not stripped into a piece.
+    let rest = if text.starts_with("[redacted") {
+        text.as_str()
+    } else {
+        crate::domain::transcript::strip_key_end(&text, secrets)
+    };
+    format!("…{rest}")
+}
+
 /// Every known key as it may be written (see `transcript::spellings`).
 fn key_spellings(secrets: &[(String, String)]) -> Vec<String> {
     secrets

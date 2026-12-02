@@ -23,7 +23,19 @@ pub enum PEvent {
         /// Counted by roundtable because the provider didn't report it (ADR 0005).
         estimated: bool,
     },
+    /// An error the turn goes on after (Codex's `error`), or one roundtable noticed itself.
+    /// Shown, never taken as a model rejection: the CLI may have recovered (ADR 0028).
     Error(String),
+    /// The error that ended the turn, as the CLI said it (Claude's error `result`, Codex's
+    /// `turn.failed`): what tells a model rejection (ADR 0028).
+    Failed(String),
+    /// The tail of a failed CLI's stderr, sent once after the process is gone. Shown like an
+    /// error; it tells a model rejection when the terminal error did not. `front_cut`: its first
+    /// line was cut at the front, so it may start with the end of a key (the loop strips that).
+    Stderr {
+        text: String,
+        front_cut: bool,
+    },
     /// The CLI's plan limits (ADR 0014): Claude reports them in its stream, Codex in its
     /// session file, read when the turn ends.
     Limits(Limits),
@@ -35,6 +47,10 @@ pub enum PEvent {
     Unreadable(String),
     /// Always the last event of a turn, sent after the process and its group are gone.
     Done(Outcome),
+    /// The provider confirmed the reply ended normally (`finish_reason` `stop` or a tool call),
+    /// sent before `Done`. Without it (a length cut, a filter, any CLI) a held piece of a key at
+    /// the reply's end is not released: the safe default.
+    Stopped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,8 +135,26 @@ fn failure_phrase(text: &str) -> Option<usize> {
 /// The words that say why the model was rejected, at most `max` characters around the phrase
 /// `is_model_failure` matched: a long CLI error is shown clipped, and this part must stay.
 pub fn model_failure_reason(text: &str, max: usize) -> Option<String> {
-    let line = text.lines().find(|l| is_model_failure(l)).unwrap_or(text);
-    let at = failure_phrase(line)?;
+    // One line must say it, or two adjacent ones (a wrapped message); lines further apart, or
+    // separate messages, are unrelated.
+    let lines: Vec<&str> = text.lines().collect();
+    let wrapped;
+    let line = match lines.iter().find(|l| is_model_failure(l)) {
+        Some(line) => *line,
+        None => {
+            // A wrapped line continues the sentence; a new message (`DNS record not found`)
+            // starts with a capital. Classified joined by a space, shown with its line break:
+            // joining could rebuild a key that has a space in it.
+            wrapped = lines
+                .windows(2)
+                .filter(|pair| !pair[1].trim_start().starts_with(char::is_uppercase))
+                .find(|pair| is_model_failure(&format!("{} {}", pair[0], pair[1])))
+                .map(|pair| format!("{}\n{}", pair[0], pair[1]))?;
+            wrapped.as_str()
+        }
+    };
+    // Offsets are the same with a space or a line break between the two lines.
+    let at = failure_phrase(&line.replace('\n', " "))?;
     let around = line[..at].chars().count().saturating_sub(max / 2);
     let reason: String = line.chars().skip(around).take(max).collect();
     Some(reason.trim().to_string())
@@ -146,6 +180,23 @@ mod tests {
             Some("error: model gpt-x does not exist")
         );
         assert_eq!(model_failure_reason("request timed out", 300), None);
+        assert_eq!(
+            model_failure_reason("Retrying model request\nDNS record not found", 300),
+            None,
+            "two unrelated lines"
+        );
+        assert!(
+            model_failure_reason("The model gpt-x\nis not supported for this account", 300)
+                .is_some(),
+            "a wrapped message"
+        );
+        assert!(
+            model_failure_reason("The requested model\n'gpt-x' is not supported", 300).is_some(),
+            "a wrapped message that goes on with a quote"
+        );
+        // Shown as written: a space join could rebuild a key that has a space in it.
+        let wrapped = model_failure_reason("The model gpt-x\nis not supported", 300).unwrap();
+        assert_eq!(wrapped, "The model gpt-x\nis not supported");
         // Characters that lower-case into more bytes do not shift the excerpt.
         let wide = format!("{} model not found: gpt-x", "İ".repeat(500));
         assert!(

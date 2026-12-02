@@ -107,7 +107,13 @@ async fn runner_reports_failure_with_stderr() {
     let events = run_fake("echo boom >&2; exit 3", CancellationToken::new()).await;
     assert_eq!(
         events,
-        [PEvent::Error("boom".into()), PEvent::Done(Outcome::Failed)]
+        [
+            PEvent::Stderr {
+                text: "boom".into(),
+                front_cut: false,
+            },
+            PEvent::Done(Outcome::Failed)
+        ]
     );
 }
 
@@ -133,8 +139,11 @@ async fn an_explicit_failure_is_shown_with_its_stderr() {
     assert_eq!(
         events,
         [
-            PEvent::Error("usage limit".into()),
-            PEvent::Error("noise".into()),
+            PEvent::Failed("usage limit".into()),
+            PEvent::Stderr {
+                text: "noise".into(),
+                front_cut: false,
+            },
             PEvent::Done(Outcome::Failed)
         ]
     );
@@ -211,7 +220,10 @@ async fn only_the_tail_of_noisy_stderr_is_kept() {
     assert_eq!(
         events,
         [
-            PEvent::Error("noise 19998\nnoise 19999\nlast".into()),
+            PEvent::Stderr {
+                text: "noise 19998\nnoise 19999\nlast".into(),
+                front_cut: false,
+            },
             PEvent::Done(Outcome::Failed)
         ]
     );
@@ -254,4 +266,47 @@ fn running(pid: libc::pid_t) -> bool {
         Ok(stat) => !stat.contains(") Z "),
         Err(_) => true,
     }
+}
+
+#[tokio::test]
+async fn a_stderr_line_cut_at_its_front_is_marked() {
+    // More than the kept 4 KiB: the first kept line was cut at its front.
+    let script = r#"head -c 5000 /dev/zero | tr '\0' 'k'; printf '\nreal cause\n' >&2; exit 1"#;
+    let script = script.replace("tr '\\0' 'k';", "tr '\\0' 'k' >&2;");
+    let events = run_fake(&script, CancellationToken::new()).await;
+    let error = events
+        .iter()
+        .find_map(|e| match e {
+            PEvent::Stderr { text, front_cut } => Some((text.clone(), *front_cut)),
+            _ => None,
+        })
+        .unwrap();
+    let (text, front_cut) = error;
+    assert!(front_cut, "a cut front is flagged for the loop to strip");
+    assert!(text.ends_with("real cause"), "{text}");
+}
+
+#[tokio::test]
+async fn a_stderr_line_cut_exactly_at_its_start_is_kept() {
+    // 4096 bytes kept: the first kept line starts right after a newline, so it is whole.
+    let script = r#"{ head -c 999 /dev/zero | tr '\0' 'a'; echo; printf 'model gpt-x not found\n'; head -c 4074 /dev/zero | tr '\0' 'b'; } >&2; exit 1"#;
+    let events = run_fake(script, CancellationToken::new()).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, PEvent::Stderr { text, front_cut: false } if text.contains("model gpt-x not found"))),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn one_over_long_stderr_line_is_kept_and_marked() {
+    let script = r#"{ head -c 5000 /dev/zero | tr '\0' 'z'; echo; } >&2; exit 1"#;
+    let events = run_fake(script, CancellationToken::new()).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, PEvent::Stderr { text, front_cut: true } if text.ends_with('z'))),
+        "{events:?}"
+    );
 }

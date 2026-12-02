@@ -2174,7 +2174,7 @@ fn a_model_error_makes_the_instance_unavailable_until_its_model_changes() {
     type_line(&mut app, "@codex go");
     app.update(agent(
         "codex",
-        PEvent::Error("model not found: gpt-x".into()),
+        PEvent::Failed("model not found: gpt-x".into()),
     ));
     app.update(agent("codex", PEvent::Done(Outcome::Failed)));
     let effects = type_line(&mut app, "@codex again");
@@ -2197,7 +2197,7 @@ fn a_model_error_makes_the_instance_unavailable_until_its_model_changes() {
     assert_eq!(started(&effects), ["codex"], "{effects:?}");
 
     // A transient failure does not make the instance unavailable.
-    app.update(agent("codex", PEvent::Error("request timed out".into())));
+    app.update(agent("codex", PEvent::Failed("request timed out".into())));
     app.update(agent("codex", PEvent::Done(Outcome::Failed)));
     let effects = type_line(&mut app, "@codex once more");
     assert_eq!(started(&effects), ["codex"], "a timeout is retried");
@@ -3083,7 +3083,7 @@ fn a_model_failure_worded_past_the_shown_cut_is_still_recognised() {
     type_line(&mut app, "@codex go");
     // One long line: the decisive words come after what the chat shows of it.
     let long = format!("{} model not found: gpt-x", "x".repeat(1_500));
-    app.update(agent("codex", PEvent::Error(long)));
+    app.update(agent("codex", PEvent::Failed(long)));
     let shown = app
         .lines
         .iter()
@@ -3120,5 +3120,69 @@ fn an_http_models_failure_never_makes_it_unavailable_whatever_its_wording() {
             .iter()
             .any(|e| matches!(e, Effect::StartChat { id, .. } if id == "llama")),
         "{effects:?}"
+    );
+}
+
+#[test]
+fn a_later_stderr_note_does_not_hide_an_earlier_model_rejection() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "@codex go");
+    app.update(agent(
+        "codex",
+        PEvent::Failed("model not found: gpt-x".into()),
+    ));
+    app.update(agent(
+        "codex",
+        PEvent::Stderr {
+            text: "(the last stderr line was too long to show)".into(),
+            front_cut: false,
+        },
+    ));
+    app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+    let effects = type_line(&mut app, "@codex again");
+    assert!(
+        started(&effects).is_empty(),
+        "still recognised as a model failure"
+    );
+}
+
+#[test]
+fn a_transient_last_error_wins_over_an_earlier_recoverable_one() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "@codex go");
+    // Recoverable, worded like a rejection; then the turn's real, transient failure.
+    app.update(agent(
+        "codex",
+        PEvent::Error("model cache file not found".into()),
+    ));
+    app.update(agent("codex", PEvent::Failed("request timed out".into())));
+    app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+    let effects = type_line(&mut app, "@codex again");
+    assert_eq!(
+        started(&effects),
+        ["codex"],
+        "a timeout leaves it available"
+    );
+}
+
+#[test]
+fn stderr_decides_only_when_the_turn_reported_no_error() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "@codex go");
+    app.update(agent(
+        "codex",
+        PEvent::Stderr {
+            text: "error: model gpt-x not found".into(),
+            front_cut: false,
+        },
+    ));
+    app.update(agent("codex", PEvent::Done(Outcome::Failed)));
+    let effects = type_line(&mut app, "@codex again");
+    assert!(
+        started(&effects).is_empty(),
+        "stderr alone tells a rejection"
     );
 }

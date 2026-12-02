@@ -185,6 +185,9 @@ pub fn redact_str(text: &str, secrets: &[(String, String)]) -> String {
 #[derive(Debug, Default)]
 pub struct StreamRedactor {
     pending: String,
+    /// The provider confirmed a normal stop (`PEvent::Stopped`): only then is a held piece of a
+    /// key at the reply's end released.
+    stopped: bool,
 }
 
 impl StreamRedactor {
@@ -216,10 +219,61 @@ impl StreamRedactor {
     /// Whatever is held back, at the end of a turn (finished or not), with every whole key in
     /// it redacted; a piece of a key stays a piece, and the loop drops it unless the turn
     /// completed.
+    /// The provider confirmed the reply ended normally.
+    pub fn stopped(&mut self) {
+        self.stopped = true;
+    }
+
     pub fn flush(&mut self, secrets: &[(String, String)]) -> String {
-        redact_str(&std::mem::take(&mut self.pending), secrets)
+        let held = std::mem::take(&mut self.pending);
+        let stopped = std::mem::take(&mut self.stopped);
+        // Unless the provider confirmed a normal stop, the reply may have been cut and end in
+        // the start of a key: a held piece that long is not released (fail closed). A reply
+        // that stopped normally keeps its words.
+        let start_of_a_key = !stopped
+            && secrets
+                .iter()
+                .any(|(key, _)| held.len() >= HELD_KEY_PIECE && key.starts_with(held.as_str()));
+        if start_of_a_key {
+            return "[redacted]".into();
+        }
+        redact_str(&held, secrets)
     }
 }
+
+/// `text` (cut at its front) without its longest start that could be the end of a known key
+/// in any spelling: the counterpart of holding back a possible start of one.
+pub fn strip_key_end<'a>(text: &'a str, secrets: &[(String, String)]) -> &'a str {
+    let longest = secrets
+        .iter()
+        .filter(|(key, _)| !key.is_empty())
+        .flat_map(|(key, _)| spellings(key))
+        .map(|spelling| {
+            (1..=spelling.len().min(text.len()))
+                .rev()
+                .find(|&n| {
+                    text.is_char_boundary(n)
+                        && spelling.is_char_boundary(spelling.len() - n)
+                        && spelling.ends_with(&text[..n])
+                })
+                .unwrap_or(0)
+        })
+        .max()
+        .unwrap_or(0);
+    // shortcut: fewer than 4 characters are kept (at most 3 of a key's last characters may show):
+    // stripping them would mangle intact text (`…odel not found` when a key ends in `m`).
+    // Upgrade by keeping more context before the cut if this ever matters.
+    if longest < STRIPPED_MIN {
+        return text;
+    }
+    &text[longest..]
+}
+
+/// The shortest start `strip_key_end` removes.
+const STRIPPED_MIN: usize = 4;
+
+/// A held piece of a key at least this long is never released (`StreamRedactor::flush`).
+const HELD_KEY_PIECE: usize = 8;
 
 /// Length of the longest suffix of `text` that is a proper prefix of `key`.
 fn held_prefix(text: &str, key: &str) -> usize {
@@ -319,6 +373,21 @@ mod tests {
             "SECR",
             "a cut-off turn still keeps its text"
         );
+        // A reply that ends in eight or more characters of a key: not released.
+        let long = vec![("sk-live-0123456789".to_string(), "env:K".to_string())];
+        let mut r = StreamRedactor::default();
+        assert_eq!(r.push("the end sk-live-01", &long), "the end ");
+        assert_eq!(r.flush(&long), "[redacted]", "no confirmed stop: withheld");
+        // The same ending in a reply that stopped normally: ordinary words, kept.
+        let word = vec![("password-0123456789".to_string(), "env:P".to_string())];
+        let mut r = StreamRedactor::default();
+        assert_eq!(r.push("type your password", &word), "type your ");
+        r.stopped();
+        assert_eq!(
+            r.flush(&word),
+            "password",
+            "a confirmed normal stop keeps it"
+        );
         // A key that starts a longer one, split right after it: held, then the longer matches.
         let both = vec![
             ("sk-abc".to_string(), "env:S".to_string()),
@@ -405,6 +474,21 @@ mod tests {
         assert_eq!(
             redact_str("key sk-name-0001", &[self_named]),
             "key [redacted]"
+        );
+    }
+
+    #[test]
+    fn a_cut_front_loses_whatever_could_end_a_key() {
+        let keys = vec![("sk-live-0123456789".to_string(), "env:K".to_string())];
+        assert_eq!(
+            strip_key_end("456789 model not found", &keys),
+            " model not found"
+        );
+        assert_eq!(strip_key_end("unrelated text", &keys), "unrelated text");
+        assert_eq!(
+            strip_key_end("9 model not found", &keys),
+            "9 model not found",
+            "too short to strip"
         );
     }
 

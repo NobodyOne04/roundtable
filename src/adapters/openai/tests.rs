@@ -403,6 +403,7 @@ async fn streams_deltas_and_reported_usage() {
                 cost_usd: None,
                 estimated: false
             },
+            PEvent::Stopped,
             PEvent::Done(Outcome::Complete)
         ]
     );
@@ -664,4 +665,33 @@ fn errors_with_escaped_or_nested_text_are_not_shown() {
         }),
         "model gpt-x not found"
     );
+}
+
+#[test]
+fn whitespace_around_a_key_is_not_part_of_it() {
+    assert_eq!(trimmed_key("  sk-spaced-0001\n".into()), "sk-spaced-0001");
+}
+
+#[tokio::test]
+async fn a_final_too_long_refusal_says_how_big_the_request_was() {
+    let refusal = || {
+        status(
+            400,
+            &format!("maximum context length exceeded {}", "x".repeat(70 * 1024)),
+        )
+    };
+    let (url, server) = fake(vec![refusal(), refusal()]).await;
+    let history = (0..4)
+        .map(|i| (format!("question {i}"), format!("answer {i}")))
+        .collect::<Vec<_>>();
+    let mut c = chat(vec![], 1000);
+    c.history = Arc::new(history);
+    c.base_url = url;
+    let events = run_chat(c).await;
+    assert!(
+        events.iter().any(|e| matches!(e, PEvent::Error(t)
+            if t.contains("tokens sent") && t.contains("window 1000") && t.contains("not shown"))),
+        "{events:?}"
+    );
+    let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
 }
