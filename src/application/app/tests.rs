@@ -146,6 +146,21 @@ fn mentions_ignore_case_and_a_display_name_points_to_the_id() {
         type_line(&mut app, "@ALL hi").is_empty(),
         "broadcasts stay exact"
     );
+    app.input.clear();
+    // `@Codex` is `codex` by case, but these words are another's name: the user picks.
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replacen(
+            "id = \"claude\"",
+            "id = \"claude\"\nname = \"Codex Reviewer\"",
+            1,
+        ),
+    );
+    assert!(type_line(&mut app, "@Codex Reviewer check this").is_empty());
+    assert_eq!(
+        last_text(&app),
+        "@Codex is unclear: @codex or Codex Reviewer (@claude)"
+    );
 }
 
 #[test]

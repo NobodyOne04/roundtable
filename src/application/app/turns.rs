@@ -125,28 +125,36 @@ impl App {
             if name == "all" || name == "all?" {
                 read_only |= name == "all?";
                 targets.extend(self.everyone());
-            } else if let Some(p) = self.registry.get(&name.to_lowercase()) {
-                // Ids are lowercase (ADR 0027): `@Haiku` is `@haiku`.
-                targets.push(p.id.clone());
             } else {
-                // Routing takes the id, never the name (ADR 0030); the name only helps find it.
-                // The longest display name the mention starts with, spaces included.
-                let typed = mention.to_lowercase();
+                // Routing takes the id, never the name (ADR 0030); the name only helps find it:
+                // the longest display name the message starts with, spaces included.
+                let typed = crate::commands::fold(mention);
                 let named = self
                     .registry
                     .participants
                     .iter()
                     .filter(|p| {
-                        let shown = p.name.to_lowercase();
+                        let shown = crate::commands::fold(&p.name);
                         typed.strip_prefix(&shown).is_some_and(|after| {
                             after.is_empty() || after.starts_with(char::is_whitespace)
                         })
                     })
                     .max_by_key(|p| p.name.len());
-                return Err(match named {
-                    Some(p) => format!("no one called @{name}: {} is @{}", p.name, p.id),
-                    None => format!("no one called @{name}"),
-                });
+                // Ids are lowercase (ADR 0027): `@Haiku` is `@haiku`, unless the words are
+                // another participant's name (`@Claude Reviewer`): then the user picks.
+                match (self.registry.get(&name.to_lowercase()), named) {
+                    (Some(p), Some(n)) if n.id != p.id => {
+                        return Err(format!(
+                            "@{name} is unclear: @{} or {} (@{})",
+                            p.id, n.name, n.id
+                        ));
+                    }
+                    (Some(p), _) => targets.push(p.id.clone()),
+                    (None, Some(n)) => {
+                        return Err(format!("no one called @{name}: {} is @{}", n.name, n.id));
+                    }
+                    (None, None) => return Err(format!("no one called @{name}")),
+                }
             }
             rest = mention[end..].trim_start();
         }
