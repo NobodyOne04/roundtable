@@ -430,6 +430,33 @@ fn a_nested_reply_wraps_inside_its_indent() {
         plain(&hang(exact, 24))[0],
         format!("    {}", "w".repeat(20))
     );
+    // Leading spaces (indented code) are no break, and no blank row is made.
+    let code = Line::from(vec![
+        Span::raw("    "),
+        Span::raw(format!("    {}", "x".repeat(40))),
+    ]);
+    assert!(plain(&hang(code, 24)).iter().all(|r| !r.trim().is_empty()));
+    let trailing = Line::from(vec![
+        Span::raw("    "),
+        Span::raw(format!("{} ", "w".repeat(20))),
+    ]);
+    assert_eq!(plain(&hang(trailing, 24)).len(), 1);
+    // An expanded tool body wraps under itself, not under the `⎿`.
+    let tool = ChatLine {
+        who: "  codex".into(),
+        text: "y".repeat(60),
+        kind: LineKind::Tool,
+        expanded: true,
+    };
+    let rows: Vec<Line> = chat_lines(&tool, false, &|w| w.to_string(), &|_| Color::Blue)
+        .into_iter()
+        .flat_map(|l| hang(l, 24))
+        .collect();
+    assert!(
+        plain(&rows)[1..].iter().all(|r| r.starts_with("      y")),
+        "{:?}",
+        plain(&rows)
+    );
     // A row at the margin (yours) is left to the pane.
     let yours = Line::from("you › a long message that the pane wraps by itself as before");
     assert_eq!(hang(yours.clone(), 10), [yours]);

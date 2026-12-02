@@ -497,7 +497,7 @@ pub fn chat_lines(
             _ => (format!("⎿ {} ", label(name)), "handoff"),
         };
         let arrow = if line.expanded { "▾" } else { "▸" };
-        let mut out = vec![Line::from(vec![
+        let out = vec![Line::from(vec![
             Span::styled(head, who),
             Span::styled(format!("[{marker} {arrow}] "), dim),
             Span::styled(
@@ -509,14 +509,17 @@ pub fn chat_lines(
                 dim,
             ),
         ])];
+        let mut out: Vec<Line<'static>> = out.into_iter().map(indented).collect();
         if line.expanded {
-            out.extend(
-                line.text
-                    .lines()
-                    .map(|row| Line::styled(format!("    {row}"), Style::new())),
-            );
+            // The body's own step is part of the indent, so a wrapped row stays under it.
+            out.extend(line.text.lines().map(|row| {
+                Line::from(vec![
+                    Span::raw(format!("{pad}    ")),
+                    Span::raw(row.to_string()),
+                ])
+            }));
         }
-        return out.into_iter().map(indented).collect();
+        return out;
     }
     let body = match line.kind {
         LineKind::Error => Style::new().fg(Color::Red),
@@ -552,8 +555,10 @@ pub fn chat_lines(
 }
 
 /// An indented row (its first span only spaces) wider than `width`, wrapped inside its indent:
-/// every piece starts with the indent, so a nested reply stays one block (ADR 0039). Breaks
-/// after the last space that fits, else inside a word. Any other row is left to the pane.
+/// every piece starts with the indent, so a nested reply stays one block (ADR 0039). Breaks at
+/// a space where it can, else inside a word. Widths are ratatui's own (`Span::width`), as the
+/// pane's wrap counts them, and only one row is buffered at a time. Any other row is left to
+/// the pane.
 fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
     let pad = match line.spans.first() {
         Some(s) if !s.content.is_empty() && s.content.chars().all(|c| c == ' ') => {
@@ -565,55 +570,55 @@ fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
         return vec![line];
     }
     let room = (width as usize).saturating_sub(pad.len()).max(1);
-    // Borrowed graphemes: a long reply is wrapped on every redraw, so nothing is copied per
-    // grapheme; only the finished spans are.
-    let cells: Vec<(&str, Style)> = line.spans[1..]
-        .iter()
-        .flat_map(|s| s.content.graphemes(true).map(move |g| (g, s.style)))
-        .collect();
-    let mut rows: Vec<Vec<(&str, Style)>> = vec![];
-    let mut row: Vec<(&str, Style)> = vec![];
-    let mut used = 0;
-    for cell in cells {
-        let w = cell.0.width();
-        if used + w > room && used > 0 {
-            if cell.0 == " " {
-                // The separator overflows: the row ends here, and the space goes.
-                rows.push(std::mem::take(&mut row));
-                used = 0;
-                continue;
-            }
-            // Back to the last space, if there is one: the word moves down whole.
-            let cut = row
-                .iter()
-                .rposition(|(g, _)| *g == " ")
-                .map_or(row.len(), |i| i + 1);
-            let carry = row.split_off(cut);
-            rows.push(std::mem::replace(&mut row, carry));
-            used = row.iter().map(|(g, _)| g.width()).sum();
-            // Still too wide with this grapheme: the carried piece is a row of its own.
-            if used + w > room && used > 0 {
-                rows.push(std::mem::take(&mut row));
-                used = 0;
+    let cell = |g: &str| Span::raw(g).width();
+    let finish = |row: Vec<(&str, Style)>| {
+        let mut spans = vec![Span::raw(pad.clone())];
+        for (g, style) in row {
+            let joins = spans.len() > 1 && spans.last().is_some_and(|l| l.style == style);
+            match spans.last_mut() {
+                Some(last) if joins => last.content.to_mut().push_str(g),
+                _ => spans.push(Span::styled(g.to_string(), style)),
             }
         }
-        used += w;
-        row.push(cell);
-    }
-    rows.push(row);
-    rows.into_iter()
-        .map(|row| {
-            let mut spans = vec![Span::raw(pad.clone())];
-            for (g, style) in row {
-                let joins = spans.len() > 1 && spans.last().is_some_and(|l| l.style == style);
-                match spans.last_mut() {
-                    Some(last) if joins => last.content.to_mut().push_str(g),
-                    _ => spans.push(Span::styled(g.to_string(), style)),
+        Line::from(spans).style(line.style)
+    };
+    let mut out = vec![];
+    let mut row: Vec<(&str, Style)> = vec![];
+    let mut used = 0;
+    for span in &line.spans[1..] {
+        for g in span.content.graphemes(true) {
+            let w = cell(g);
+            if used + w > room && used > 0 {
+                if g == " " {
+                    // The separator overflows: the row ends here, and the space goes.
+                    out.push(finish(std::mem::take(&mut row)));
+                    used = 0;
+                    continue;
+                }
+                // Back to the last space after some text: the word moves down whole. Leading
+                // spaces (indented code) are not a break.
+                let cut = row
+                    .iter()
+                    .rposition(|(c, _)| *c == " ")
+                    .filter(|&i| row[..i].iter().any(|(c, _)| *c != " "))
+                    .map_or(row.len(), |i| i + 1);
+                let carry = row.split_off(cut);
+                out.push(finish(std::mem::replace(&mut row, carry)));
+                used = row.iter().map(|(c, _)| cell(c)).sum();
+                // Still too wide with this grapheme: the carried piece is a row of its own.
+                if used + w > room && used > 0 {
+                    out.push(finish(std::mem::take(&mut row)));
+                    used = 0;
                 }
             }
-            Line::from(spans).style(line.style)
-        })
-        .collect()
+            used += w;
+            row.push((g, span.style));
+        }
+    }
+    if !row.is_empty() || out.is_empty() {
+        out.push(finish(row));
+    }
+    out
 }
 
 /// A small Markdown renderer for replies: headings and strong text bold, emphasis italic,
