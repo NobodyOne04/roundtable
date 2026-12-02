@@ -162,12 +162,14 @@ pub fn folded_head(text: &str, people: &[Person]) -> String {
         .map(|(_, n, _)| fold(n).chars().count())
         .max()
         .unwrap_or(0);
-    let mut head = String::new();
+    let (mut head, mut count) = (String::new(), 0);
     for c in text.chars() {
-        if head.chars().count() > longest {
+        if count > longest {
             break;
         }
-        head.push_str(&fold(&c.to_string()));
+        let folded = fold(&c.to_string());
+        count += folded.chars().count();
+        head.push_str(&folded);
     }
     head
 }
@@ -250,13 +252,19 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
             .map(|(id, ..)| format!("@{id}"))
             .collect();
     }
-    // A complete mention typed later (`@all?`, `@claude`) is never folded into a name: Tab must
-    // not drop a recipient or the read-only marker (ADR 0008, 0017).
-    if mention.split(char::is_whitespace).skip(1).any(|w| {
-        w.strip_prefix('@').is_some_and(|w| {
-            w == "all" || w == "all?" || people.iter().any(|(id, ..)| id.eq_ignore_ascii_case(w))
+    // After a first word that routes (an id in another case), a complete mention typed later
+    // (`@all?`, `@claude`) is a recipient of its own, never folded into a name: Tab must not
+    // drop it or the read-only marker (ADR 0008, 0017).
+    let first_routes = people.iter().any(|(id, ..)| id.eq_ignore_ascii_case(first));
+    if first_routes
+        && mention.split(char::is_whitespace).skip(1).any(|w| {
+            w.strip_prefix('@').is_some_and(|w| {
+                w == "all"
+                    || w == "all?"
+                    || people.iter().any(|(id, ..)| id.eq_ignore_ascii_case(w))
+            })
         })
-    }) {
+    {
         return vec![];
     }
     let one_word = first == mention;
@@ -278,23 +286,24 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
         .collect();
     // The name exactly as written is that participant, as routing's hint takes it: disabled,
     // it is not offered, and no look-alike is offered in its place.
-    if let Some((id, _, on)) = exact.iter().find(|(_, name, _)| name == mention) {
-        return if *on { vec![format!("@{id}")] } else { vec![] };
+    let literal = exact.iter().find(|(_, name, _)| name == mention);
+    if let Some((id, _, true)) = literal {
+        return vec![format!("@{id}")];
     }
-    if !exact.is_empty() {
+    let disabled_literal = literal.is_some();
+    let mut exact: Vec<&Person> = exact.into_iter().filter(|(_, _, on)| *on).collect();
+    if !disabled_literal && !exact.is_empty() {
         // An id that differs only in ASCII case first: Enter would take it (ADR 0027).
-        let mut exact = exact;
         exact.sort_by_key(|(id, ..)| !id.eq_ignore_ascii_case(mention));
-        return exact
-            .into_iter()
-            .filter(|(_, _, on)| *on)
-            .map(|(id, ..)| format!("@{id}"))
-            .collect();
+        return exact.into_iter().map(|(id, ..)| format!("@{id}")).collect();
     }
+    // Id and name prefixes, and the broadcasts; a disabled name typed exactly keeps ids and
+    // broadcasts but offers no other name in its place.
     people
         .iter()
         .filter(|(id, name, on)| {
-            *on && ((one_word && id_matches(id)) || fold(name).starts_with(&typed))
+            *on && ((one_word && id_matches(id))
+                || (!disabled_literal && fold(name).starts_with(&typed)))
         })
         .map(|(id, ..)| format!("@{id}"))
         .chain(
@@ -523,6 +532,18 @@ mod tests {
         assert!(
             complete("@Straße", &streets).is_empty(),
             "disabled: no look-alike"
+        );
+        let hidden = roster(&[("codex", "Codex", true), ("old", "Cod", false)]);
+        assert_eq!(
+            complete("@cod", &hidden),
+            ["@codex"],
+            "a disabled name hides no id"
+        );
+        let home = roster(&[("r", "Research @Home", true), ("home", "Home", true)]);
+        assert_eq!(
+            complete("@Research @Home", &home),
+            ["@r"],
+            "@Home is part of the name"
         );
         let streets = roster(&[("strasse", "Strasse", true), ("a", "Straße", true)]);
         assert_eq!(
