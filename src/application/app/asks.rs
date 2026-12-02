@@ -457,10 +457,11 @@ impl App {
                 self.unsaved.insert(link.key, (d.key, asked.record));
             }
             None => {
-                // Only the destination that asked gets it: a repointed caller is another model.
-                let asker = self.askers.get(&asked.record).cloned();
+                // Only the destination that asked gets it: a repointed caller is another model,
+                // and an ask of a replaced thread has no pin left.
+                let asker = self.askers.get(&asked.record).cloned().flatten();
                 let current = self.registry.get(caller).map(|p| p.identity.clone());
-                if asker.is_none_or(|a| a == current)
+                if asker.is_some_and(|a| Some(a) == current)
                     && let Some(seat) = self.seat_mut(caller)
                 {
                     seat.inbox.push(owed);
@@ -498,7 +499,7 @@ impl App {
         };
         if let Some(d) = self.dialogues.get_mut(&dialogue) {
             d.open.remove(&ask);
-            d.failed = Some("a reply could not be recorded".into());
+            d.failed = Some(("a reply could not be recorded".into(), "failed".into()));
         }
         self.wake(dialogue)
     }
@@ -619,20 +620,22 @@ impl App {
     ) -> Vec<Effect> {
         let mut effects = vec![];
         let record = self.seat_mut(id).map_or(0, |s| s.answering_record);
-        let (origin, answering, asked_by, depth, turn, cancelled) = match self.seat_mut(id) {
-            Some(seat) => (
-                seat.origin,
-                seat.answering.take(),
-                seat.asked_by.take(),
-                seat.depth,
-                seat.delivery_key,
-                seat.cancelled,
-            ),
-            None => return effects,
-        };
-        if let Some(tokens) = tokens {
-            self.origins.entry(origin).or_default().1 += tokens;
-        }
+        let (origin, answering, asked_by, depth, turn, cancelled, reserved) =
+            match self.seat_mut(id) {
+                Some(seat) => (
+                    seat.origin,
+                    seat.answering.take(),
+                    seat.asked_by.take(),
+                    seat.depth,
+                    seat.delivery_key,
+                    seat.cancelled,
+                    std::mem::take(&mut seat.reserved),
+                ),
+                None => return effects,
+            };
+        // A continuation's estimate gives way to its real usage; with none reported, it stays.
+        let used = self.origins.entry(origin).or_default();
+        used.1 = used.1.saturating_sub(reserved) + tokens.unwrap_or(reserved);
         // A turn that asked concludes once its asks are answered (ADR 0039); an ask it was
         // answering itself waits for that conclusion. A failed or interrupted turn does not
         // conclude: its replies go to its next prompt, as before.
@@ -716,8 +719,8 @@ impl App {
         let Some(d) = self.dialogues.remove(&key) else {
             return vec![];
         };
-        if let Some(why) = d.failed.clone() {
-            return self.no_conclusion(d, &why, "failed");
+        if let Some((why, status)) = d.failed.clone() {
+            return self.no_conclusion(d, &why, &status);
         }
         // The replies go in front through the inbox, so a turn that never reaches the CLI keeps
         // them (ADR 0035).
@@ -814,6 +817,10 @@ impl App {
         if !dequeued {
             self.origins.entry(d.origin).or_default().0 += 1;
         }
+        // Charged now, so two conclusions of one message can't both pass on the same budget;
+        // replaced by the real usage when it ends (`end_ask`).
+        let estimate = crate::domain::compaction::estimate(&(fenced(&d.replies) + &prompt));
+        self.origins.entry(d.origin).or_default().1 += estimate;
         let replies: Vec<u64> = d.replies.iter().map(|r| r.ask).collect();
         // Only this dialogue's replies go with it: others wait for the next prompted turn.
         let others = self
@@ -826,6 +833,7 @@ impl App {
             seat.inbox.extend(others);
             // Asking again from here repeats the original message, not this wrapper.
             seat.message = d.prompt.clone();
+            seat.reserved = estimate;
         }
         for e in &mut effects {
             if let Effect::Record { event, .. } = e
@@ -901,20 +909,16 @@ impl App {
     pub(super) fn end_dialogues(&mut self, why: &str, status: &str) -> Vec<Effect> {
         let all = std::mem::take(&mut self.dialogues);
         self.unsaved.clear();
-        self.askers.clear();
         let mut effects = vec![];
-        for mut d in all.into_values() {
-            self.keep_replies(&mut d);
-            if let Some(a) = d.answering {
-                let caller = d.caller.clone();
-                effects.extend(self.owe_reply(
-                    &caller,
-                    format!("{status}: {why}"),
-                    true,
-                    status,
-                    &a,
-                    d.origin,
-                ));
+        for (key, mut d) in all {
+            if d.exited {
+                effects.extend(self.no_conclusion(d, why, status));
+            } else {
+                // Its turn still runs: it ends when that turn does, so an ask the turn answers
+                // settles through the same refusal, once (`wake`).
+                d.open.clear();
+                d.failed = Some((why.into(), status.into()));
+                self.dialogues.insert(key, d);
             }
         }
         effects

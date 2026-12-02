@@ -107,6 +107,8 @@ pub enum Event {
     /// (ADR 0039).
     ReplySaved(u64),
     ReplyFailed(u64),
+    /// A participant's `brief` record could not be written: it is recorded again next time.
+    BriefFailed(String),
     /// `/worktrees` finished: the loop frees the mirrors it reserved, then shows the report.
     WorktreesDone {
         ids: Vec<String>,
@@ -529,8 +531,9 @@ struct Dialogue {
     exited: bool,
     /// The ask the asking turn was itself answering: settled with the conclusion, not before.
     answering: Option<AskFrom>,
-    /// A reply could not be written: the dialogue ends without a conclusion, once its turn ends.
-    failed: Option<String>,
+    /// Why and how the dialogue ends without a conclusion once its turn ends: a reply could not
+    /// be written, or the dialogues were ended while that turn still ran.
+    failed: Option<(String, String)>,
 }
 
 /// The `ask` a queued message answers: its id, who asked, and how deep it is (ADR 0035).
@@ -649,6 +652,8 @@ struct Seat {
     /// The message the running turn answers, without the replies put in front of it: what a
     /// continuation repeats (ADR 0039).
     message: String,
+    /// Tokens charged to its message for this continuation before it reports usage (ADR 0039).
+    reserved: u64,
     /// The identity the running turn was sent to. Its events belong to that destination,
     /// even if the registry changed meanwhile (ADR 0011).
     turn_identity: Option<String>,
@@ -1072,6 +1077,10 @@ impl App {
             Event::AskFailed(key) => self.ask_failed(key),
             Event::ReplySaved(key) => self.reply_saved(key),
             Event::ReplyFailed(key) => self.reply_failed(key),
+            Event::BriefFailed(id) => {
+                self.briefed.remove(&id);
+                vec![]
+            }
             Event::Report(text)
             | Event::Tested(text)
             | Event::WorktreesDone { report: text, .. } => {

@@ -1545,6 +1545,9 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                     let reply = (event.kind == transcript::Kind::Handoff
                         && event.payload["type"] == "REPLY")
                         .then_some(link.key);
+                    let brief = (event.kind == transcript::Kind::Brief)
+                        .then(|| event.to.first().map(|p| p.id.clone()))
+                        .flatten();
                     match rt.record(event, durable, link) {
                         Ok(()) => {
                             if let Some(key) = checkpoint {
@@ -1574,6 +1577,9 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                             }
                             if let Some(key) = reply {
                                 local.push_back(Event::ReplyFailed(key));
+                            }
+                            if let Some(id) = brief {
+                                local.push_back(Event::BriefFailed(id));
                             }
                             if let Some(key) = handoff {
                                 local.push_back(Event::HandoffFailed(key));

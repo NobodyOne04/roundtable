@@ -154,7 +154,11 @@ Built as decided, with these details:
   (`ReplySaved` from the loop); a reply that could not be written ends the dialogue without a
   conclusion. A failed asking turn does not conclude either: its replies go to its next
   prompt, as for an interrupted one.
-- Replies go back to a caller's inbox only while it points to the destination that asked.
+- Every accepted ask is pinned to the destination that sent it: a reply reaches no other (a
+  repointed caller, a replaced thread). Disabling, removing or repointing a caller ends its
+  waiting dialogues. Ending dialogues while an asking turn still runs (`/talk off`, Esc) lets
+  that turn finish, then settles the ask it answered once, as refused or interrupted.
+- A `brief` that could not be written is recorded again on the next turn.
 - A continuation carries only its dialogue's replies; other replies wait for the next prompted
   turn. Its replies stay in the inbox until the prompt reached the CLI, like any reply.
 - A target cancelled on its own (disabled meanwhile) answers `interrupted`, and its caller still
@@ -163,8 +167,8 @@ Built as decided, with these details:
   depth 0 that is the dialogue's status; a nested one also settles its parent `ASK`.
 - Queue order: after the last user message waiting for the caller. In a queue that already holds
   an ask ahead of a user message, that ask stays ahead (0035's order is not rewritten).
-- Limits: one turn is reserved; tokens are checked (used so far, plus the estimate of the
-  continuation's prompt and replies) but not reserved, as for asks.
+- Limits: a continuation reserves one turn, and its prompt's estimate is charged when it
+  starts, replaced by the real usage when it ends (kept if none is reported).
 - Depth 1 is now indented one step (0035 indented from depth 2), and a sub-thread's tool and
   error lines are indented with it, live and on `/resume` (from each line's delivery links).
   `/log` stays flat Markdown; the continuation's delivery names its asking turn (`parent`) and

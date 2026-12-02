@@ -439,6 +439,8 @@ fn clip(text: &str, width: usize) -> String {
 
 /// A speaker's colour: its provider's, so `claude-2` matches `claude` (ADR 0036).
 fn speaker_colour(app: &App, who: &str) -> Color {
+    // A sub-thread's indentation is not part of the name (ADR 0039).
+    let who = who.trim_start();
     let id = who.split(' ').next().unwrap_or(who);
     match app.provider_of(id) {
         Some("claude") => Color::Magenta,

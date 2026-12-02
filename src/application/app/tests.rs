@@ -2007,6 +2007,30 @@ fn resume_nests_a_dialogue_as_it_was_shown() {
 }
 
 #[test]
+fn talk_off_while_a_nested_asker_runs_settles_its_ask_as_refused_once() {
+    let mut app = App::default();
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("codex = [] }", "codex = [\"claude\"] }"),
+    );
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    ask(&mut app, 2, "codex", "claude");
+    type_line(&mut app, "/talk off");
+    // Codex, answering ask 1, finishes while its own ask is still open.
+    let effects = step(&mut app, agent("codex", PEvent::Message("draft".into())));
+    assert!(effects.is_empty());
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    let replies: Vec<_> = records(&effects)
+        .into_iter()
+        .filter(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1)
+        .map(|e| e.payload["status"].clone())
+        .collect();
+    assert_eq!(replies, [json!("refused")], "not its draft as `done`");
+    assert!(started(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
 fn a_model_that_may_ask_is_told_whom_once_per_thread() {
     let mut app = App::default();
     let effects = type_line(&mut app, "@claude hi");

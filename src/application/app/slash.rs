@@ -184,6 +184,8 @@ impl App {
                 Some((to, e.payload["text"].as_str()?.to_string()))
             })
             .collect();
+        // Replies to asks of the old thread reach no one in the new one.
+        self.askers.clear();
         for seat in &mut self.seats {
             seat.session = None;
             cancels.extend(seat.forget());
@@ -413,6 +415,7 @@ impl App {
         self.briefed.clear();
         // Settled in the old thread, before it closes (ADR 0039).
         let mut effects = self.end_dialogues("the thread was cleared", "refused");
+        self.askers.clear();
         effects.push(Effect::NewThread);
         for seat in &mut self.seats {
             seat.session = None;

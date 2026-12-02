@@ -656,6 +656,7 @@ impl App {
                     history: Default::default(),
                     prompt: None,
                     message: String::new(),
+                    reserved: 0,
                     turn_identity: None,
                     thread_tokens: (0, 0),
                     compaction: Compaction::default(),
