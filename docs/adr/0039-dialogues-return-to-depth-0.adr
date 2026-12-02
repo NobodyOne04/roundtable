@@ -1,6 +1,6 @@
 # 0039. Model dialogues run to an answer and return to depth 0 (amends 0035)
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-02
 - Amends: [0035](0035-shared-space-and-point-to-point-messages.adr) decisions 4–6 (what starts a
   turn, queue order) and 9 (a `REPLY` does not wake its caller); adds what a model is told about
@@ -136,9 +136,9 @@ That does not happen today, for two reasons found on 2026-12-02 in the owner's o
   - **The note inside the user's message.** Mixes roundtable's text into what the user wrote, and
     into the transcript's user lines.
 
-## Open questions for the owner
-1. Decision 4: read-only continuations (proposed), or writable ones with their own amendment of
-   0017?
-2. Decision 2: a reply that arrives after its caller's continuation started goes into the caller's
-   next prompted turn, as today. Is that enough, or should it wake the caller again?
-3. Decision 2: should `/talk off` also stop continuations, as proposed, or only new asks?
+## Owner's answers (2026-12-02)
+Accepted as proposed:
+1. Continuations are read-only (decision 4).
+2. A reply that arrives after its caller's continuation started goes into the caller's next
+   prompted turn; it does not wake the caller again.
+3. `/talk off` also refuses continuations not yet started.
