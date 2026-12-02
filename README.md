@@ -290,6 +290,7 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 | 31 | [0036](docs/adr/0036-instance-presentation.adr) | Instances shown by name | done |
 | 32 | [0037](docs/adr/0037-code-layout.adr) | Code layout: domain, application, adapters, infra; the layer rule checked in CI | done |
 | 33 | [0038](docs/adr/0038-no-panics-in-product-code.adr) | Product code never panics: clippy denies `unwrap`, `expect`, `panic!` | done |
+| 34 | [0039](docs/adr/0039-dialogues-return-to-depth-0.adr) | Model dialogues run to an answer and return to depth 0 | next |
 
 ### Waiting
 
