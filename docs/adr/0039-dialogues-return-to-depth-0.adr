@@ -1,0 +1,144 @@
+# 0039. Model dialogues run to an answer and return to depth 0 (amends 0035)
+
+- Status: Proposed
+- Date: 2026-12-02
+- Amends: [0035](0035-shared-space-and-point-to-point-messages.adr) decisions 4–6 (what starts a
+  turn, queue order) and 9 (a `REPLY` does not wake its caller); adds what a model is told about
+  the table.
+
+The owner wants to see the models talk to each other: when one asks another, that exchange
+appears in the chat as one nested sub-thread at depth 1 (deeper if they nest), and once their
+dialogue is finished the conversation is back at depth 0, with the answer to the user.
+
+That does not happen today, for two reasons found on 2026-12-02 in the owner's own threads
+(none of the six most recent has a single `ASK`):
+
+1. **A model is never told who is at the table.** A CLI turn's prompt is the user's message
+   only. The `ask` tool says "ask another participant… e.g. codex", but nothing names the
+   participants this model may ask, or says that asking them is welcome. Claude asks only when
+   the user tells it to. (Free models get a one-line system prompt about the group chat, but
+   they may not ask, [0035](0035-shared-space-and-point-to-point-messages.adr) decision 8.)
+2. **A dialogue never returns to depth 0 by itself.** An `ASK` returns at once (`queued`), the
+   caller's turn ends, the reply is shown nested, and then nothing happens: 0035 decision 9 puts
+   the `REPLY` into the caller's *next prompted* turn, which comes only when the user types.
+   The user sees a question and an answer between models, and no conclusion.
+
+## Decisions
+
+1. **A model that may ask is told who it may ask.** Every turn that gets the `ask` tool
+   (`App::may_ask`, and only once its bridge is set up) carries a short note:
+   - who it is (`claude`) and that it sits at a roundtable with the user and other models;
+   - the participants it may ask, from `[talk].allow`, by id and display name, each with its
+     role from `models.toml`, written as quoted data, not as instructions;
+   - that an `ASK` is answered later, and that it will be woken with the replies to finish its
+     answer (decision 2), so it should not wait or poll.
+
+   How it is passed:
+   - Claude: `--append-system-prompt`, with `--system-prompt-snapshot off`. Claude 2.1.333
+     records the system prompt once per conversation by default and reuses it on resume, which
+     would keep a stale list.
+   - Codex: `-c developer_instructions=<TOML string>`. The key is in 0.172.0's config schema.
+     Whether it changes or drops on `exec resume` is checked live with decision 5.
+
+   The note is roundtable's own text and names no keys. A turn without the `ask` tool gets
+   none, and neither does a handoff turn, which stays read-only and has no `ask`
+   ([0020](0020-handoff.adr)). The note is not a chat line. It is recorded in the transcript
+   when it first goes to a participant in a thread, and again when it changes, as its own kind,
+   so `/log` shows it (`/log` skips plain status lines today).
+
+2. **A dialogue runs to its answer.** One **continuation turn** of the caller runs when its
+   dialogue is complete, with the replies as its prompt. This replaces 0035 decision 9 ("does
+   not wake the caller") and adds a turn trigger to 0035 decisions 5 and 6. The details:
+   - **Grouped by the asking turn.** The `ASK`s a dialogue waits on are those one delivery of
+     the caller (one turn) sent and that were acknowledged `queued`. A refusal at ask time, and
+     a retried call deduplicated by 0035 decision 11, add nothing to wait for. Replies of other
+     turns stay in the inbox as today.
+   - **When.** After that turn has exited and every one of its asks has settled, durably
+     (`done`, `failed` or `refused`, on disk). The caller wakes once, with all the answers, not
+     once per reply.
+   - **Nested asks settle with the final answer.** When an asked model asks further, the parent
+     `ASK` stays open through its own continuation. It settles once, with the asked model's
+     final answer (or failure). Today `end_ask` settles it when the recipient's first turn
+     exits, so it carries the first turn's text, not the conclusion.
+   - **Pinned, and rechecked.** A continuation is pinned to the caller's id and destination
+     identity, and to the thread it belongs to. It is checked when queued and again when it
+     starts. A caller that was disabled, removed or repointed, or a thread that was replaced
+     (`/clear`, `/resume`) or archived, gets no continuation. Its replies are settled visibly in
+     the old thread as `refused: caller gone`. Nothing is replayed on resume.
+   - **Cancelling.** Esc in Insert mode and `x` in Normal mode cancel the whole dialogue:
+     running turns, waiting asks and waiting continuations, including one woken late. Esc on an
+     approval card only leaves the card. `/talk off` also refuses continuations not yet
+     started.
+   - **Its prompt.** The continuation prompt holds the original message it answers, the
+     replies fenced as data (0035's format), and one line saying these answer its questions and
+     it should now finish its answer. The prompt is self-contained, so it still works when the
+     caller's native session moved on or was lost. It resumes the session when there is one.
+   - **Queue order.** It is queued behind messages the user already sent to that caller (the
+     user's newer intent comes first) and ahead of asks from other models.
+   - **Limits.** A continuation is a turn of the root message's dialogue. Before it is queued,
+     one turn of `max_turns` and an estimate of its prompt against `budget_tokens` are reserved.
+     When a limit refuses it, the parent `ASK` (or, at depth 0, the dialogue) settles as
+     `refused: limit`, and the chat says so. A continuation may `ASK` again, up to `max_depth`.
+
+3. **Depth follows the dialogue.** A continuation runs at its caller's depth. The caller that
+   answered the user (depth 0) answers again at depth 0, and that line closes the sub-thread.
+   The chat draws the sub-thread as one block under the message that started it:
+   ```text
+   you       › fix the login bug                                   (depth 0)
+     claude ASK codex  "review the diff"                             (depth 1)
+       codex  › looks right, but take the lock first                 (depth 1, its reply)
+   claude    › I'll take the lock first; done.                      (depth 0, the continuation)
+   ```
+   A nested `ASK` (codex asking claude while answering) indents one more level, as in 0035's
+   example. Lines of the asked model's turn (its tool lines, its errors) are indented with its
+   reply. Indentation stays capped at three levels (0035 decision 7). Two dialogues at once can
+   interleave, so depth alone can't rebuild the blocks: each continuation's delivery records its
+   root, its parent `ASK` and the replies it used up. The live chat, `/resume` and `/log` then
+   draw the same blocks.
+
+4. **Continuations are read-only.** A continuation's prompt carries another model's reply. Even
+   fenced as data, that text would steer an edit the user did not type, and Claude's
+   `acceptEdits` or Codex's `workspace-write` would apply it without asking. So a continuation
+   gets the read-only flags, like any asked turn (0035 decision 10). Edits still happen the way
+   [0017](0017-writer-edits-from-any-message.adr) allows: the user reads the conclusion and tells
+   the writer to go ahead. A writable continuation would need its own amendment of 0017, and a
+   rule for [0018](0018-approvals-in-the-chat.adr)'s approvals and grants and
+   [0012](0012-checkout-writer-lock.adr)'s fresh lock at dispatch. It is not decided here.
+
+5. **Codex may ask once it is allowed.** Whether Codex may ask is still `[talk].allow` and its
+   `ask` flag (0035 decision 8). Before relying on Codex in a dialogue, run the live round
+   trips: [0007](0007-model-to-model-communication.adr) asks for one with a fresh config on
+   `exec` and on `exec resume`, plus this ADR's note. Claude's flow can ship without them.
+
+## Consequences
+- The user sees the dialogue they asked for: the question, the other model's work and reply
+  nested, then the asking model's conclusion back at depth 0, without typing again.
+- Each dialogue costs at least one more turn of the caller. The per-message limits bound it,
+  reserved before the turn runs. A dialogue that hits them says so instead of stopping silently.
+- The note makes models ask more often. That is the point; the limits and `/talk off` remain
+  the controls.
+- A conclusion never edits by itself. Turning advice into edits takes one message from the user.
+
+## Technologies and alternatives
+- Involved: `App::may_ask`, `asked`, `owe_reply`, `end_ask`, `with_replies`, `finish_turn` and
+  the seat queue in `application/app/{asks,turns}.rs`; Claude's `--append-system-prompt` and
+  `--system-prompt-snapshot` and Codex's `-c` in `adapters/agent.rs`; delivery links
+  ([0010](0010-filesystem-event-log.adr)); `domain/log.rs` for `/log`; the chat's indentation in
+  `adapters/ui.rs`; `[talk]` limits.
+- Alternatives:
+  - **Keep 0035 decision 9 (no wake).** Cheapest, but the dialogue ends with no conclusion until
+    the user types, which is what the owner does not want.
+  - **Wake the caller on every reply.** Simpler bookkeeping, but a caller that asked two models
+    runs twice and answers twice.
+  - **Writable continuations.** The writer applies the advice at once. Rejected for now (decision 4).
+  - **A blocking `ask` (0007's original design).** The caller waits inside its turn. Rejected
+    again: it ties up the caller's process, and a recipient that asks back deadlocks.
+  - **The note inside the user's message.** Mixes roundtable's text into what the user wrote, and
+    into the transcript's user lines.
+
+## Open questions for the owner
+1. Decision 4: read-only continuations (proposed), or writable ones with their own amendment of
+   0017?
+2. Decision 2: a reply that arrives after its caller's continuation started goes into the caller's
+   next prompted turn, as today. Is that enough, or should it wake the caller again?
+3. Decision 2: should `/talk off` also stop continuations, as proposed, or only new asks?
