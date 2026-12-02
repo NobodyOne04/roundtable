@@ -23,13 +23,11 @@ Codex's `CLAUDE.md` fallback, so it only adds what Codex needs. Global rules:
 ## Pending for Codex
 Checked 2026-12-01 against `main`: the older items (ADR 0007-0009, 0017, `/resume`, the
 `bug/model-add-review-fixes` pass) are fixed on main and were dropped from this list.
-- Open findings from Codex's 2026-12-01 review, not fixed yet:
-  - `src/adapters/openai.rs`: HTTP error text is cut to 300 characters after masking only the
-    current provider's key, so a different known key across the cut leaks a prefix.
-  - `src/infra/worktree.rs`: cleanup runs before an intent-to-add `.gitignore` is restored.
-    Codex's claim; not reproduced.
-  - ADR 0018 grant replay on resume and the ADR 0020 handoff disclosure gap (`ab99e21`):
-    Codex's claims, not verified.
+- Fixed since your 2026-12-01 review: the provider error cut that could leak another key
+  (#72, with follow-ups in #73), and the intent-to-add `.gitignore` the mirror cleaned before
+  restoring (reproduced and fixed in #74).
+- Still open from that review, Codex's claims: ADR 0018 grant replay on resume and the ADR 0020
+  handoff disclosure gap (`ab99e21`). Claude is verifying them.
 - Record a real two-turn Codex fixture (first turn plus `exec resume`) for 0.172.0, the
   installed version: `tests/fixtures/codex-0.171.0-turn1.jsonl` was cut from one turn, and
   resume was never recorded. Sanitize as CLAUDE.md says, and hand it to Claude to commit.
