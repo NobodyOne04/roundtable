@@ -126,6 +126,9 @@ use crate::domain::registry::fold;
 /// written, enabled or not, the broadcasts, and an id in another ASCII case unless the text
 /// from it on (`rest`) may be a display name of several words that starts with it (then the
 /// user may be typing that name, and routing would ask which one).
+// shortcut: a display name that itself holds another participant's `@id` (`Codex @Claude
+// Review`) can make the popup offer that name over the separate mentions; Enter still routes
+// right. Refusing `@` in names (an ADR 0030 change) would remove the case.
 fn is_token(typed: &str, rest: &str, people: &[Person]) -> bool {
     if typed == "all" || typed == "all?" || people.iter().any(|(id, ..)| id == typed) {
         return true;
@@ -135,11 +138,14 @@ fn is_token(typed: &str, rest: &str, people: &[Person]) -> bool {
     }
     // Only as much of the rest as a name could take: linear however long the input.
     let (word, rest) = (fold(typed), folded_head(rest, people));
-    !people.iter().any(|(_, name, _)| {
+    !people.iter().any(|(id, name, _)| {
         let name = fold(name);
-        let several = name
-            .strip_prefix(&word)
-            .is_some_and(|after| after.starts_with(char::is_whitespace));
+        // Another's name that is this word (another spelling of it), or any name that starts
+        // with it and goes on.
+        let several = (name == word && !id.eq_ignore_ascii_case(typed))
+            || name
+                .strip_prefix(&word)
+                .is_some_and(|after| after.starts_with(char::is_whitespace));
         let fits = name.starts_with(&rest)
             || rest
                 .strip_prefix(&name)
@@ -270,10 +276,15 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
                 || (!typed.is_empty() && fold(name) == typed)
         })
         .collect();
+    // The name exactly as written is that participant, as routing's hint takes it: disabled,
+    // it is not offered, and no look-alike is offered in its place.
+    if let Some((id, _, on)) = exact.iter().find(|(_, name, _)| name == mention) {
+        return if *on { vec![format!("@{id}")] } else { vec![] };
+    }
     if !exact.is_empty() {
-        // The spelling typed first, when names that fold alike differ (`Straße`, `Strasse`).
+        // An id that differs only in ASCII case first: Enter would take it (ADR 0027).
         let mut exact = exact;
-        exact.sort_by_key(|(_, name, _)| name.to_lowercase() != mention.to_lowercase());
+        exact.sort_by_key(|(id, ..)| !id.eq_ignore_ascii_case(mention));
         return exact
             .into_iter()
             .filter(|(_, _, on)| *on)
@@ -505,8 +516,19 @@ mod tests {
         let streets = roster(&[("b", "Strasse", true), ("a", "Straße", true)]);
         assert_eq!(
             complete("@Straße", &streets),
-            ["@a", "@b"],
-            "the spelling typed first"
+            ["@a"],
+            "the spelling typed is that one"
+        );
+        let streets = roster(&[("b", "Strasse", true), ("a", "Straße", false)]);
+        assert!(
+            complete("@Straße", &streets).is_empty(),
+            "disabled: no look-alike"
+        );
+        let streets = roster(&[("strasse", "Strasse", true), ("a", "Straße", true)]);
+        assert_eq!(
+            complete("@STRASSE", &streets),
+            ["@strasse", "@a"],
+            "both, the id first"
         );
         assert_eq!(
             complete("@Codex @clau", &people),
