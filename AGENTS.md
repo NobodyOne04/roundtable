@@ -26,8 +26,9 @@ Checked 2026-12-01 against `main`: the older items (ADR 0007-0009, 0017, `/resum
 - Fixed since your 2026-12-01 review: the provider error cut that could leak another key
   (#72, with follow-ups in #73), and the intent-to-add `.gitignore` the mirror cleaned before
   restoring (reproduced and fixed in #74).
-- Still open from that review, Codex's claims: ADR 0018 grant replay on resume and the ADR 0020
-  handoff disclosure gap (`ab99e21`). Claude is verifying them.
+- Fixed too: ADR 0018 grant replay on resume and the ADR 0020 handoff disclosure gap (#76).
+- ADR 0039 (dialogues conclude at depth 0): Codex's note goes in `-c developer_instructions=...`.
+  Check live on 0.172.0 that it reaches the model, and that it changes or drops on `exec resume`.
 - Record a real two-turn Codex fixture (first turn plus `exec resume`) for 0.172.0, the
   installed version: `tests/fixtures/codex-0.171.0-turn1.jsonl` was cut from one turn, and
   resume was never recorded. Sanitize as CLAUDE.md says, and hand it to Claude to commit.

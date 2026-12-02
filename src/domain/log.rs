@@ -115,6 +115,15 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
                 message = false;
                 out += &format!("\n> ! {}: {}\n", e.from.id, text("text"));
             }
+            // What a model was told about the table (ADR 0039).
+            Kind::Brief => {
+                message = false;
+                out += &format!(
+                    "\n> roundtable → {} (what it was told) · {when}\n>\n{}",
+                    to.join(", "),
+                    quote(&text("text"))
+                );
+            }
             // Bookkeeping lines: deliveries, settles, approvals, registry notes.
             _ => continue,
         }

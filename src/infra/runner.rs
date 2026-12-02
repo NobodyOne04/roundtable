@@ -1078,6 +1078,7 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                     permission_mode,
                     auto_review,
                     ask_tool,
+                    note,
                     identity,
                     mirror,
                 } => {
@@ -1179,6 +1180,8 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                         writable,
                         permission_mode,
                         auto_review,
+                        // Only with a working bridge: no note about a tool it doesn't have.
+                        note: ask.as_ref().and(note),
                         ask,
                         mirror: mirror.is_some(),
                     };

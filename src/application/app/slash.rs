@@ -169,8 +169,11 @@ impl App {
         });
         // Retries only match calls of the thread in progress.
         self.requests.clear();
-        // Queued asks of the old thread get a status before the thread is replaced.
-        let mut cancels = self.settle_all_queued("the thread was replaced", "refused");
+        // Queued asks of the old thread get a status before the thread is replaced; no
+        // dialogue of it concludes in the new one (ADR 0039).
+        let mut cancels = self.end_dialogues("the thread was replaced", "refused");
+        cancels.extend(self.settle_all_queued("the thread was replaced", "refused"));
+        self.briefed.clear();
         for seat in &mut self.seats {
             seat.session = None;
             cancels.extend(seat.forget());
@@ -370,7 +373,10 @@ impl App {
         self.requests.clear();
         self.handoff = None;
         self.grants.clear();
-        let mut effects = vec![Effect::NewThread];
+        self.briefed.clear();
+        // Settled in the old thread, before it closes (ADR 0039).
+        let mut effects = self.end_dialogues("the thread was cleared", "refused");
+        effects.push(Effect::NewThread);
         for seat in &mut self.seats {
             seat.session = None;
             effects.extend(seat.forget());

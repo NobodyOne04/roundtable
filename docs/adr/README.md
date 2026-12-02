@@ -48,6 +48,8 @@ Implementation order: see the note under the table.
 Implementation order follows dependencies, not numbers: 0001, 0002, 0010, 0004, 0011,
 0005, 0007, 0008, 0009; 0012 lands with the writer fixes (0010 and 0011 replace earlier numbers that others depend on).
 
+0039 is built (2026-12-02); Codex's side waits for its live round trip (decision 5).
+
 0037 is built (steps 1-6, 2026-12-01): the layer rule runs in CI as `scripts/check-layers.sh`.
 
 0014, 0015, 0016, 0017, 0018, 0020, 0021, 0022 and 0024 are built (0019 waits for a recorded

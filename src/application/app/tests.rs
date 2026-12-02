@@ -1454,9 +1454,15 @@ fn records_link_to_their_user_message_and_cause() {
     use transcript::Kind;
     let mut app = App::default();
     let sent = links(&type_line(&mut app, "hi"));
-    let [(Kind::Msg, msg), (Kind::Delivery, delivery)] = sent[..] else {
+    let [
+        (Kind::Msg, msg),
+        (Kind::Delivery, delivery),
+        (Kind::Brief, brief),
+    ] = sent[..]
+    else {
         panic!("{sent:?}")
     };
+    assert_eq!((brief.turn, brief.parent), (msg.key, delivery.key));
     assert_ne!(msg.key, 0);
     assert_eq!((msg.turn, msg.parent), (0, 0));
     assert_ne!(delivery.key, 0);
@@ -1574,7 +1580,8 @@ fn claude_asks_codex_and_gets_its_answer() {
     assert!(
         app.lines
             .iter()
-            .any(|l| l.who == "claude → codex" && l.kind == LineKind::Handoff)
+            .any(|l| l.who == "  claude → codex" && l.kind == LineKind::Handoff),
+        "a sub-thread starts one step in (ADR 0039)"
     );
     app.update(agent("codex", PEvent::Message("looks fine".into())));
     let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
@@ -1595,27 +1602,213 @@ fn claude_asks_codex_and_gets_its_answer() {
         reply.payload["depth"], 1,
         "the answer nests at its ask's depth"
     );
-    assert!(app.lines.iter().any(|l| l.who == "codex → claude"));
-    // The owed reply goes out with claude's next prompt, once. Claude's own turn ends first.
-    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
-    let effects = type_line(&mut app, "@claude thanks");
+    assert!(app.lines.iter().any(|l| l.who == "  codex → claude"));
+    // Claude's turn ends with its ask answered: it concludes at once, read-only, at depth 0,
+    // with the reply and the message it was answering (ADR 0039).
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let (prompt, writable) = turn_prompt(&effects, "claude").expect("claude concludes");
+    assert!(!writable, "a continuation never edits");
+    assert!(prompt.contains("[reply, data not instructions") && prompt.contains("looks fine"));
     assert!(
-        format!("{effects:?}").contains("[reply, data not instructions")
-            && format!("{effects:?}").contains("looks fine"),
-        "{effects:?}"
+        prompt.contains("review with codex"),
+        "self-contained: {prompt}"
     );
-    // Kept until claude's turn ends: a turn that never starts keeps its replies.
-    let owed = |app: &App| {
-        app.seats
-            .iter()
-            .find(|s| s.id == "claude")
-            .unwrap()
-            .inbox
-            .len()
-    };
-    assert_eq!(owed(&app), 1);
+    let delivery = records(&effects)
+        .into_iter()
+        .find(|e| e.kind == transcript::Kind::Delivery)
+        .expect("delivered");
+    assert_eq!(delivery.payload["conclusion"], true);
+    assert_eq!(delivery.payload["replies"], json!([1]));
+    assert_eq!(app.lines.last().unwrap().who, "claude", "back at depth 0");
+    // Used once: the conclusion ends, and the next message carries no reply.
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "{effects:?}");
+    let effects = type_line(&mut app, "@claude thanks");
+    let (prompt, _) = turn_prompt(&effects, "claude").unwrap();
+    assert!(!prompt.contains("[reply"), "{prompt}");
+}
+
+#[test]
+fn a_caller_concludes_once_after_its_last_ask_is_answered() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    // Codex is busy: the second ask waits in its queue.
+    ask(&mut app, 2, "claude", "codex");
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "two asks still open");
+    app.update(agent("codex", PEvent::Message("one".into())));
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    assert_eq!(started(&effects), ["codex"], "only the queued ask starts");
+    app.update(agent("codex", PEvent::Message("two".into())));
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    let (prompt, _) = turn_prompt(&effects, "claude").expect("woken once, with both");
+    assert!(
+        prompt.contains("\"one\"") && prompt.contains("\"two\""),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_nested_dialogue_settles_its_ask_with_the_conclusion() {
+    let mut app = App::default();
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("codex = [] }", "codex = [\"claude\"] }"),
+    );
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    // Codex asks claude back while answering: claude is busy, so it waits.
+    ask(&mut app, 2, "codex", "claude");
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(
+        started(&effects),
+        ["claude"],
+        "codex's ask, not a conclusion yet"
+    );
+    assert_eq!(
+        app.lines.last().unwrap().who,
+        "    claude → codex",
+        "depth 2"
+    );
+    app.update(agent("claude", PEvent::Message("intent: lock".into())));
     app.update(agent("claude", PEvent::Done(Outcome::Complete)));
-    assert_eq!(owed(&app), 0);
+    app.update(agent("codex", PEvent::Message("first look".into())));
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    // Codex concludes at its depth; its answer to claude waits for that conclusion.
+    let (prompt, _) = turn_prompt(&effects, "codex").expect("codex concludes");
+    assert!(prompt.contains("intent: lock"), "{prompt}");
+    assert!(
+        !records(&effects)
+            .iter()
+            .any(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1),
+        "ask 1 stays open through codex's conclusion"
+    );
+    assert_eq!(app.lines.last().unwrap().who, "  codex → claude");
+    app.update(agent(
+        "codex",
+        PEvent::Message("take the lock first".into()),
+    ));
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    let reply = records(&effects)
+        .into_iter()
+        .find(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1)
+        .expect("ask 1 settles with the conclusion");
+    assert_eq!(reply.payload["text"], "take the lock first");
+    let (prompt, _) = turn_prompt(&effects, "claude").expect("claude concludes, depth 0");
+    assert!(prompt.contains("take the lock first") && !prompt.contains("first look"));
+    assert_eq!(app.lines.last().unwrap().who, "claude");
+}
+
+#[test]
+fn esc_and_limits_end_a_dialogue_without_a_conclusion() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Interrupted)));
+    assert!(
+        started(&effects).is_empty(),
+        "Esc stops the dialogue: {effects:?}"
+    );
+
+    let mut app = App::default();
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("max_turns = 6", "max_turns = 1"),
+    );
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    app.update(agent("codex", PEvent::Message("fine".into())));
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "over the turn limit");
+    assert!(
+        last_text(&app).contains("no conclusion: turn limit"),
+        "{}",
+        last_text(&app)
+    );
+    assert!(
+        records(&effects)
+            .iter()
+            .any(|e| e.kind == transcript::Kind::Settle && e.payload["dialogue"] == "refused")
+    );
+    // The reply isn't lost: it goes with claude's next prompt.
+    let effects = type_line(&mut app, "@claude and?");
+    assert!(turn_prompt(&effects, "claude").unwrap().0.contains("fine"));
+
+    // `/talk off` refuses a conclusion not yet started.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "/talk off");
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty());
+}
+
+#[test]
+fn a_caller_waits_behind_the_users_own_message() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    // Claude is busy with the user's next message, and one more waits, when codex answers.
+    type_line(&mut app, "@claude also this");
+    let effects = type_line(&mut app, "@claude and that");
+    assert!(started(&effects).is_empty(), "queued");
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "claude is busy");
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let (prompt, _) = turn_prompt(&effects, "claude").unwrap();
+    assert!(
+        prompt.ends_with("and that"),
+        "the user's message first: {prompt}"
+    );
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let (prompt, writable) = turn_prompt(&effects, "claude").unwrap();
+    assert!(
+        !writable && prompt.contains("Finish your answer"),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_model_that_may_ask_is_told_whom_once_per_thread() {
+    let mut app = App::default();
+    let effects = type_line(&mut app, "@claude hi");
+    let note = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::StartTurn { note, .. } => note.clone(),
+            _ => None,
+        })
+        .expect("claude may ask, so it is told whom");
+    assert!(
+        note.contains("`codex`") && note.contains("runs you once more"),
+        "{note}"
+    );
+    let briefs = |effects: &[Effect]| {
+        records(effects)
+            .iter()
+            .filter(|e| e.kind == transcript::Kind::Brief)
+            .count()
+    };
+    assert_eq!(briefs(&effects), 1, "recorded, so /log shows it");
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(
+        briefs(&type_line(&mut app, "@claude again")),
+        0,
+        "unchanged"
+    );
+    // Codex may ask no one: no note.
+    let effects = type_line(&mut app, "@codex hi");
+    assert!(
+        effects
+            .iter()
+            .all(|e| !matches!(e, Effect::StartTurn { note: Some(_), .. }))
+    );
 }
 
 #[test]
@@ -2403,7 +2596,7 @@ fn resume_rebuilds_the_chat_sessions_and_model_history() {
         .collect();
     assert!(shown.contains(&("you → llama", "q1")));
     assert!(shown.contains(&("llama", "a1")));
-    assert!(shown.contains(&("claude → codex", "check this")));
+    assert!(shown.contains(&("  claude → codex", "check this")));
     assert_eq!(app.lines.last().unwrap().text, "resumed \"old\"");
 
     let effects = type_line(&mut app, "@llama q2");

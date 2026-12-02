@@ -1,14 +1,14 @@
 ---
-source: src/main.rs
+source: src/adapters/ui/tests.rs
 expression: "render(&app, 130, 14)"
 ---
 "╭ threads ───────────────╮╭ roundtable ────────────────────────────────────────────────────────────╮╭ context ───────────────────╮"
 "│fix the login bug       ││you → claude (may edit) › check with codex                              ││claude streaming            │"
 "│review in another repo  ││claude ›  …                                                             ││  @claude                   │"
-"│                        ││  ⎿ claude → codex [handoff ▾]                                          ││  ?  0↑ 0↓                  │"
+"│                        ││  ⎿   claude → codex [handoff ▾]                                        ││  ?  0↑ 0↓                  │"
 "│                        ││      is the **fix** right?                                             ││  lead                      │"
 "│                        ││      line two                                                          ││codex streaming             │"
-"│                        ││codex → claude › Yes, ok. …                                             ││  @codex                    │"
+"│                        ││  codex → claude › Yes, ok. …                                           ││  @codex                    │"
 "│                        ││                                                                        ││  ?  0↑ 0↓                  │"
 "│                        ││                                                                        ││  reviewer                  │"
 "╰────────────────────────╯╰────────────────────────────────────────────────────────────────────────╯╰────────────────────────────╯"

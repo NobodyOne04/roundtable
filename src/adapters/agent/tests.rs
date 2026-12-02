@@ -187,6 +187,7 @@ fn commands_are_read_only_and_resume() {
         writable: false,
         permission_mode: Some("acceptEdits".into()),
         ask: None,
+        note: None,
         auto_review: false,
     };
     let args = |kind| {
@@ -224,6 +225,7 @@ fn the_writer_turn_drops_read_only_flags_and_uses_its_mode() {
         writable: true,
         permission_mode: Some("acceptEdits".into()),
         ask: None,
+        note: None,
         auto_review: false,
     };
     let args = |kind, turn: &Turn| {
@@ -280,6 +282,7 @@ fn codex_gets_the_ask_server_through_config_and_env_not_argv() {
         writable: false,
         permission_mode: None,
         ask: None,
+        note: None,
         auto_review: false,
     };
     let (plain, _) = command(Kind::Codex, &turn);
@@ -356,6 +359,7 @@ fn a_caller_gets_only_the_roundtable_server_and_only_the_ask_tool() {
             token: "T1".into(),
             config_file: "/data/mcp/turn.json".into(),
         }),
+        note: Some("you may ask \"codex\"".into()),
         auto_review: false,
     };
     let (cmd, _) = command(Kind::Claude, &turn);
@@ -387,6 +391,38 @@ fn a_caller_gets_only_the_roundtable_server_and_only_the_ask_tool() {
     );
     let allowed = &args[args.iter().position(|a| a == "--allowedTools").unwrap() + 1];
     assert_eq!(allowed, "mcp__roundtable__ask");
+    // Who it may ask, as a system note, never kept from a first snapshot (ADR 0039).
+    let at = args
+        .iter()
+        .position(|a| a == "--append-system-prompt")
+        .unwrap();
+    assert_eq!(args[at + 1], "you may ask \"codex\"");
+    let at = args
+        .iter()
+        .position(|a| a == "--system-prompt-snapshot")
+        .unwrap();
+    assert_eq!(args[at + 1], "off");
+    // Codex gets it as `developer_instructions`, a TOML string.
+    let (cmd, _) = command(Kind::Codex, &turn);
+    let args: Vec<String> = cmd
+        .as_std()
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let note = args
+        .iter()
+        .find_map(|a| a.strip_prefix("developer_instructions="))
+        .unwrap();
+    let parsed: toml::Value = toml::from_str(&format!("v = {note}")).unwrap();
+    assert_eq!(parsed["v"].as_str(), Some("you may ask \"codex\""));
+    // No bridge, no note: it would describe a tool the turn lacks.
+    let bare = Turn { ask: None, ..turn };
+    let (cmd, _) = command(Kind::Claude, &bare);
+    assert!(
+        !cmd.as_std()
+            .get_args()
+            .any(|a| a == "--append-system-prompt")
+    );
 }
 
 #[test]

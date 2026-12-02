@@ -70,7 +70,11 @@ impl App {
     /// A chat label such as `claude → codex (may edit)` with each speaker's label
     /// (ADR 0036); the rest of the text is kept.
     pub fn display_who(&self, who: &str) -> String {
-        who.split(" → ")
+        // A sub-thread's indentation stays in front of the names (ADR 0039).
+        let names = who.trim_start();
+        let pad = &who[..who.len() - names.len()];
+        let shown = names
+            .split(" → ")
             .map(|part| {
                 let (word, rest) = part.split_once(' ').map_or((part, ""), |(w, r)| (w, r));
                 let label = self.label_of(word);
@@ -81,7 +85,8 @@ impl App {
                 }
             })
             .collect::<Vec<_>>()
-            .join(" → ")
+            .join(" → ");
+        format!("{pad}{shown}")
     }
 
     /// The removed identities saved by an earlier run (the loop reads `removed.json` at start).

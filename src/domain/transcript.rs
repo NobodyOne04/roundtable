@@ -24,6 +24,8 @@ pub enum Kind {
     Approval,
     Error,
     Status,
+    /// What a participant was told about the table (ADR 0039).
+    Brief,
 }
 
 /// An event before it is written; the thread assigns `seq` and `ts`.

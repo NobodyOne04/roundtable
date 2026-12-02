@@ -264,6 +264,8 @@ pub enum Effect {
         auto_review: bool,
         /// Give this turn the `ask` tool (ADR 0007); the loop builds the bridge.
         ask_tool: bool,
+        /// Who it may ask (ADR 0039): passed only with a working bridge.
+        note: Option<String>,
         /// The identity the turn runs with: native sessions are keyed by it (and the folder).
         identity: String,
         /// Not the writer: runs in its own synced worktree, inside git (ADR 0016).
@@ -500,6 +502,29 @@ struct Queued {
     writable: bool,
     origin: u64,
     ask: Option<AskFrom>,
+    /// A caller's continuation, waiting for its seat (ADR 0039).
+    conclusion: Option<Box<Dialogue>>,
+}
+
+/// The asks one turn sent, waited on until every one settles; then its caller concludes
+/// (ADR 0039). Keyed in `App::dialogues` by that turn's delivery key.
+#[derive(Debug, Clone)]
+struct Dialogue {
+    key: u64,
+    caller: String,
+    /// The destination the asking turn ran with: a repointed caller gets no continuation.
+    identity: Option<String>,
+    origin: u64,
+    depth: u32,
+    /// The asking turn's prompt: the continuation's prompt repeats it, self-contained.
+    prompt: String,
+    /// Record keys of the accepted asks still waiting for their reply.
+    open: std::collections::BTreeSet<u64>,
+    replies: Vec<Owed>,
+    /// The asking turn completed; until then more asks may join.
+    exited: bool,
+    /// The ask the asking turn was itself answering: settled with the conclusion, not before.
+    answering: Option<AskFrom>,
 }
 
 /// The `ask` a queued message answers: its id, who asked, and how deep it is (ADR 0035).
@@ -512,9 +537,10 @@ struct AskFrom {
     record: u64,
 }
 
-/// Nested asks indent by depth in the chat (ADR 0035, decision 7).
+/// Nested asks indent by depth in the chat (ADR 0035, decision 7): a sub-thread starts at
+/// depth 1, one step in; depth 0 is the conversation with the user (ADR 0039).
 fn indent(depth: u32) -> String {
-    "  ".repeat(depth.saturating_sub(1).min(3) as usize)
+    "  ".repeat(depth.min(3) as usize)
 }
 
 /// Points a turn's delivery at the record that caused it (ADR 0035).
@@ -543,6 +569,8 @@ fn under_record(effects: Vec<Effect>, record: u64) -> Vec<Effect> {
 #[derive(Debug, Clone)]
 struct PendingAsk {
     ask: u64,
+    /// The delivery key of the caller's turn that asked: its dialogue (ADR 0039).
+    turn: u64,
     caller: String,
     to: String,
     prompt: String,
@@ -774,6 +802,10 @@ pub struct App {
     origins: BTreeMap<u64, (u32, u64)>,
     /// Accepted asks whose record is not on disk yet, by their record key (ADR 0035).
     pending_asks: BTreeMap<u64, PendingAsk>,
+    /// Turns waiting for their asks' replies, to conclude (ADR 0039).
+    dialogues: BTreeMap<u64, Dialogue>,
+    /// The note each participant was last given about the table, recorded on change (ADR 0039).
+    briefed: BTreeMap<String, String>,
     /// Accepted asks by their call (turn token and request id): a retry is the same ask.
     requests: BTreeMap<String, u64>,
     /// The thread restarted with asks still open: no new message is accepted (decision 13).
@@ -846,6 +878,8 @@ impl App {
             talk_on: true,
             origins: BTreeMap::new(),
             pending_asks: BTreeMap::new(),
+            dialogues: BTreeMap::new(),
+            briefed: BTreeMap::new(),
             requests: BTreeMap::new(),
             archived: false,
             run: ulid::Ulid::generate().to_string(),

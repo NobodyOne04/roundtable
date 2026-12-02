@@ -220,7 +220,8 @@ to the new writer waits until the old one is done instead of editing alongside i
 - macOS or Linux.
 - The agent CLIs, installed and logged in. Tested with Claude Code 2.1.331 and 2.1.332, and
   codex-cli 0.171.0 (0.172.0 for the plan-limit reader; its two-turn recording is pending).
-  Their JSON output changes between versions, so others may misbehave.
+  Their JSON output changes between versions, so others may misbehave. A model that may ask
+  is told whom with `--system-prompt-snapshot off`, which needs Claude Code 2.1.333 or later.
 - Start it inside a git repo; outside one, Codex is unavailable unless you pass
   `--outside-repo`. Codex is also unavailable in a project that has its own
   `.codex/config.toml` (here or in a parent folder): such a config can start MCP servers
@@ -290,7 +291,7 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 | 31 | [0036](docs/adr/0036-instance-presentation.adr) | Instances shown by name | done |
 | 32 | [0037](docs/adr/0037-code-layout.adr) | Code layout: domain, application, adapters, infra; the layer rule checked in CI | done |
 | 33 | [0038](docs/adr/0038-no-panics-in-product-code.adr) | Product code never panics: clippy denies `unwrap`, `expect`, `panic!` | done |
-| 34 | [0039](docs/adr/0039-dialogues-return-to-depth-0.adr) | Model dialogues run to an answer and return to depth 0 | next |
+| 34 | [0039](docs/adr/0039-dialogues-return-to-depth-0.adr) | Model dialogues run to an answer and return to depth 0 | done |
 
 ### Waiting
 

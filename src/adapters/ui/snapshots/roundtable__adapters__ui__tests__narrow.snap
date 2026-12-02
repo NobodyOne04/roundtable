@@ -1,14 +1,14 @@
 ---
-source: src/main.rs
+source: src/adapters/ui/tests.rs
 expression: "render(&app, 80, 14)"
 ---
 "╭ roundtable ──────────────────────────────────────────────────────────────────╮"
 "│you → claude (may edit) › check with codex                                    │"
 "│claude ›  …                                                                   │"
-"│  ⎿ claude → codex [handoff ▾]                                                │"
+"│  ⎿   claude → codex [handoff ▾]                                              │"
 "│      is the **fix** right?                                                   │"
 "│      line two                                                                │"
-"│codex → claude › Yes, ok. …                                                   │"
+"│  codex → claude › Yes, ok. …                                                 │"
 "│                                                                              │"
 "│                                                                              │"
 "╰──────────────────────────────────────────────────────────────────────────────╯"

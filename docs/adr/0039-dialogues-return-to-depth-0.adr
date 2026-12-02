@@ -142,3 +142,20 @@ Accepted as proposed:
 2. A reply that arrives after its caller's continuation started goes into the caller's next
    prompted turn; it does not wake the caller again.
 3. `/talk off` also refuses continuations not yet started.
+
+## Implementation status (2026-12-02)
+Built as decided, with these details:
+- The note (decision 1) is `App::table_note`. It is passed only when the loop built the `ask`
+  bridge; the `brief` record is written when the app decides to send it, so a turn whose
+  bridge failed (the chat says so) has a record of a note it did not get.
+- Grouping (decision 2): an ask joins its caller's dialogue when its record is saved, and only
+  while the asking turn still runs. A failed asking turn does not conclude either: its
+  replies go to its next prompt, as for an interrupted one.
+- A refused conclusion writes a `settle` line `{"dialogue": "refused", "reason": ...}`. At
+  depth 0 that is the dialogue's status; a nested one also settles its parent `ASK`.
+- The token check (decision 2, limits) compares the tokens used so far plus the
+  continuation prompt's estimate with `budget_tokens`; only the turn is reserved.
+- Depth 1 is now indented one step (0035 indented from depth 2), and a sub-thread's tool and
+  error lines are indented with it. `/log` stays flat Markdown; the continuation's delivery
+  names its asking turn (`parent`) and the replies it used.
+- Not verified live: Claude reading the note, and anything on Codex (decision 5).

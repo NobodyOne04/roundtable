@@ -41,6 +41,8 @@ pub struct Turn {
     pub writable: bool,
     /// Gives the turn the `ask` tool (ADR 0007): Claude only for now.
     pub ask: Option<AskBridge>,
+    /// Who it may ask (ADR 0039), used only with `ask`: a system note, not the prompt.
+    pub note: Option<String>,
     /// The writer's configured mode; `None` means a safe explicit default, never whatever
     /// the user's own CLI config says (it could be bypass). The registry refuses bypass and
     /// full-access modes.
@@ -145,6 +147,15 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
                 // this tool; who may ask whom is the router's decision (ADR 0007).
                 cmd.args(["--allowedTools", "mcp__roundtable__ask"]);
                 cmd.env("MCP_TOOL_TIMEOUT", ASK_TIMEOUT_MS);
+                if let Some(note) = &turn.note {
+                    // Snapshot off: a resumed session would keep the first note (ADR 0039).
+                    cmd.args([
+                        "--append-system-prompt",
+                        note,
+                        "--system-prompt-snapshot",
+                        "off",
+                    ]);
+                }
             }
             if let Some(session) = &turn.session {
                 cmd.args(["--resume", session]);
@@ -187,6 +198,10 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
                     "-c",
                     r#"mcp_servers.roundtable.tools.ask.approval_mode="approve""#,
                 ]);
+                if let Some(note) = &turn.note {
+                    // A JSON string is a valid TOML basic string (ADR 0039).
+                    cmd.args(["-c", &format!("developer_instructions={}", json!(note))]);
+                }
                 cmd.env(crate::domain::ask::ENV_SOCKET, &bridge.socket)
                     .env(crate::domain::ask::ENV_CALLER, &bridge.caller)
                     .env(crate::domain::ask::ENV_TOKEN, &bridge.token);
