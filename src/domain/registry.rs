@@ -674,6 +674,25 @@ pub fn set_default(text: &str, id: &str) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
+/// A display name for comparing, case left out: lowercased char by char, and every sigma one
+/// sigma, so a prefix folds like the name it starts (`str::to_lowercase` writes a word-final
+/// sigma as `ς`). Completion and mention hints compare names this way (ADR 0036); the
+/// uniqueness check keeps `to_lowercase`, so files that load today still load, and two names
+/// that fold alike are both offered.
+pub fn fold(text: &str) -> String {
+    // shortcut: lowercase plus the two folds people meet in names (final sigma, sharp s), not
+    // Unicode's full case folding table; add a crate if names in other scripts need it.
+    let mut folded = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        match c {
+            'ς' => folded.push('σ'),
+            'ß' => folded.push_str("ss"),
+            c => folded.push(c),
+        }
+    }
+    folded
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1041,5 +1060,14 @@ mod tests {
         assert_eq!(reg.talk.allow["claude"], ["codex"], "others untouched");
         assert_eq!((reg.talk.max_turns, reg.talk.budget_tokens), (3, 999));
         assert!(text.contains("# Model-to-model talk"), "comments kept");
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    #[test]
+    fn folds_case_sigma_and_sharp_s() {
+        assert_eq!(super::fold("ΟΣ"), super::fold("ος"));
+        assert_eq!(super::fold("Straße"), "strasse");
     }
 }

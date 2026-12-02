@@ -126,9 +126,56 @@ impl App {
                 read_only |= name == "all?";
                 targets.extend(self.everyone());
             } else if self.registry.get(name).is_some() {
+                // An id as written always routes.
                 targets.push(name.into());
             } else {
-                return Err(format!("no one called @{name}"));
+                // Routing takes the id, never the name (ADR 0030); the name only helps find it:
+                // the longest display name the message starts with, spaces included.
+                let fold = crate::domain::registry::fold;
+                // A name never spans a line: the next line is the message.
+                let line = mention.split(['\n', '\r']).next().unwrap_or_default();
+                let typed = crate::commands::folded_head(line, &self.people());
+                let fits: Vec<&Participant> = self
+                    .registry
+                    .participants
+                    .iter()
+                    .filter(|p| {
+                        typed.strip_prefix(&fold(&p.name)).is_some_and(|after| {
+                            after.is_empty() || after.starts_with(char::is_whitespace)
+                        })
+                    })
+                    .collect();
+                // The longest name, the one typed as written first; names that fold alike and
+                // tie are all named.
+                let rank = |p: &&Participant| (fold(&p.name).len(), mention.starts_with(&p.name));
+                let best = fits.iter().map(rank).max();
+                let named: Vec<&Participant> =
+                    fits.into_iter().filter(|p| Some(rank(p)) == best).collect();
+                let names = |named: &[&Participant], each: fn(&Participant) -> String| {
+                    named.iter().map(|n| each(n)).collect::<Vec<_>>().join(", ")
+                };
+                // Ids are lowercase ASCII (ADR 0027): `@Haiku` is `@haiku`, unless the words
+                // are another participant's name (`@Codex Reviewer`): then the user picks.
+                let by_case = self
+                    .registry
+                    .participants
+                    .iter()
+                    .find(|p| p.id.eq_ignore_ascii_case(name));
+                match by_case {
+                    Some(p) if named.iter().any(|n| n.id != p.id) => {
+                        return Err(format!(
+                            "@{name} is unclear: @{} or {}",
+                            p.id,
+                            names(&named, |n| format!("{} (@{})", n.name, n.id))
+                        ));
+                    }
+                    Some(p) => targets.push(p.id.clone()),
+                    None if named.is_empty() => return Err(format!("no one called @{name}")),
+                    None => {
+                        let each = |n: &Participant| format!("{} is @{}", n.name, n.id);
+                        return Err(format!("no one called @{name}: {}", names(&named, each)));
+                    }
+                }
             }
             rest = mention[end..].trim_start();
         }
