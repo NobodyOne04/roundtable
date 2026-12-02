@@ -175,7 +175,15 @@ impl App {
         // dialogue of it concludes in the new one (ADR 0039).
         let mut cancels = self.end_dialogues("the thread was replaced", "refused");
         cancels.extend(self.settle_all_queued("the thread was replaced", "refused"));
-        self.briefed.clear();
+        // What each model was last told in that thread: unchanged, it isn't recorded again.
+        self.briefed = events
+            .iter()
+            .filter(|e| e.kind == transcript::Kind::Brief)
+            .filter_map(|e| {
+                let to = e.to.first()?.id.clone();
+                Some((to, e.payload["text"].as_str()?.to_string()))
+            })
+            .collect();
         for seat in &mut self.seats {
             seat.session = None;
             cancels.extend(seat.forget());
@@ -325,6 +333,16 @@ impl App {
                     } else {
                         self.push(&who, text("prompt"), LineKind::Handoff);
                     }
+                }
+                // A dialogue that ended without its conclusion says why (ADR 0039).
+                transcript::Kind::Settle if e.payload.get("dialogue").is_some() => {
+                    let caller = e.to.first().map(|p| p.id.as_str()).unwrap_or("?");
+                    let who = format!("{}{caller}", indent(depth));
+                    self.push(
+                        &who,
+                        format!("no conclusion: {}", text("reason")),
+                        LineKind::Info,
+                    );
                 }
                 transcript::Kind::ToolCall => {
                     let who = format!("{}{}", indent(depth), e.from.id);

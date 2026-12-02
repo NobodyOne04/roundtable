@@ -357,6 +357,12 @@ impl App {
             ];
         }
         self.origins.entry(origin).or_default().0 += 1;
+        let identity = self
+            .seats
+            .iter()
+            .find(|s| s.id == caller)
+            .and_then(|s| s.turn_identity.clone());
+        self.askers.insert(key, identity);
         self.join_dialogue(turn, &caller, key);
         let acked = Effect::Answer {
             ask,
@@ -451,11 +457,17 @@ impl App {
                 self.unsaved.insert(link.key, (d.key, asked.record));
             }
             None => {
-                if let Some(seat) = self.seat_mut(caller) {
+                // Only the destination that asked gets it: a repointed caller is another model.
+                let asker = self.askers.get(&asked.record).cloned();
+                let current = self.registry.get(caller).map(|p| p.identity.clone());
+                if asker.is_none_or(|a| a == current)
+                    && let Some(seat) = self.seat_mut(caller)
+                {
                     seat.inbox.push(owed);
                 }
             }
         }
+        self.askers.remove(&asked.record);
         let (from_party, to_party) = (self.party(from), self.party(caller));
         vec![record(
             from_party,
@@ -478,15 +490,17 @@ impl App {
         self.wake(dialogue)
     }
 
-    /// A reply could not be written: its dialogue does not conclude on it.
+    /// A reply could not be written: its dialogue does not conclude on it. It stays until its
+    /// turn ends, so an ask that turn was answering settles as failed too.
     pub(super) fn reply_failed(&mut self, key: u64) -> Vec<Effect> {
-        let Some((dialogue, _)) = self.unsaved.remove(&key) else {
+        let Some((dialogue, ask)) = self.unsaved.remove(&key) else {
             return vec![];
         };
-        match self.dialogues.remove(&dialogue) {
-            Some(d) => self.no_conclusion(d, "a reply could not be recorded", "failed"),
-            None => vec![],
+        if let Some(d) = self.dialogues.get_mut(&dialogue) {
+            d.open.remove(&ask);
+            d.failed = Some("a reply could not be recorded".into());
         }
+        self.wake(dialogue)
     }
 
     /// Gives `d`'s replies back to its caller for its next prompt, unless the caller now
@@ -675,11 +689,12 @@ impl App {
             identity: seat.turn_identity.clone(),
             origin: seat.origin,
             depth: seat.depth,
-            prompt: seat.prompt.clone().unwrap_or_default(),
+            prompt: seat.message.clone(),
             open: Default::default(),
             replies: vec![],
             exited: false,
             answering: None,
+            failed: None,
         };
         self.dialogues
             .entry(turn)
@@ -701,6 +716,9 @@ impl App {
         let Some(d) = self.dialogues.remove(&key) else {
             return vec![];
         };
+        if let Some(why) = d.failed.clone() {
+            return self.no_conclusion(d, &why, "failed");
+        }
         // The replies go in front through the inbox, so a turn that never reaches the CLI keeps
         // them (ADR 0035).
         let prompt = format!(
@@ -770,12 +788,7 @@ impl App {
                 "turn limit reached ({} model-to-model turns per message)",
                 talk.max_turns
             ))
-        } else if tokens
-            + crate::domain::compaction::estimate(prompt)
-            + d.replies
-                .iter()
-                .map(|r| crate::domain::compaction::estimate(&r.text))
-                .sum::<u64>()
+        } else if tokens + crate::domain::compaction::estimate(&(fenced(&d.replies) + prompt))
             >= talk.budget_tokens
         {
             Some(format!(
@@ -811,6 +824,8 @@ impl App {
         let mut effects = under_record(self.start(p, prompt, false, d.origin), d.key);
         if let Some(seat) = self.seat_mut(&p.id) {
             seat.inbox.extend(others);
+            // Asking again from here repeats the original message, not this wrapper.
+            seat.message = d.prompt.clone();
         }
         for e in &mut effects {
             if let Effect::Record { event, .. } = e
@@ -886,6 +901,7 @@ impl App {
     pub(super) fn end_dialogues(&mut self, why: &str, status: &str) -> Vec<Effect> {
         let all = std::mem::take(&mut self.dialogues);
         self.unsaved.clear();
+        self.askers.clear();
         let mut effects = vec![];
         for mut d in all.into_values() {
             self.keep_replies(&mut d);

@@ -1821,6 +1821,41 @@ fn a_reply_counts_only_once_on_disk_and_only_for_the_model_that_asked() {
     assert!(started(&effects).is_empty());
     assert!(last_text(&app).contains("no conclusion: a reply could not be recorded"));
 
+    // Failed while claude still runs: it ends without a conclusion once claude's turn ends.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    let key = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Record { event, link, .. } if event.payload["type"] == "REPLY" => {
+                Some(link.key)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(started(&app.update(Event::ReplyFailed(key))).is_empty());
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty());
+    assert!(last_text(&app).contains("a reply could not be recorded"));
+
+    // Disabled and enabled again while waiting: the dialogue is not revived.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    let off = DEFAULT_FILE.replacen(
+        "role = \"lead\"\nenabled = true",
+        "role = \"lead\"\nenabled = false",
+        1,
+    );
+    assert_ne!(off, DEFAULT_FILE);
+    reload(&mut app, &off);
+    reload(&mut app, DEFAULT_FILE);
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "{effects:?}");
+
     // Repointed meanwhile: no conclusion, and the reply doesn't go to the new model.
     let mut app = App::default();
     type_line(&mut app, "@claude go");
@@ -1833,9 +1868,10 @@ fn a_reply_counts_only_once_on_disk_and_only_for_the_model_that_asked() {
     let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     assert!(started(&effects).is_empty());
     assert!(
-        last_text(&app).contains("points to another model"),
-        "{}",
-        last_text(&app)
+        app.lines
+            .iter()
+            .any(|l| l.text == "no conclusion: the model was removed, disabled or repointed"),
+        "ended at the reload"
     );
     let effects = type_line(&mut app, "@claude hi");
     assert!(

@@ -655,6 +655,7 @@ impl App {
                     usage: None,
                     history: Default::default(),
                     prompt: None,
+                    message: String::new(),
                     turn_identity: None,
                     thread_tokens: (0, 0),
                     compaction: Compaction::default(),
@@ -685,6 +686,22 @@ impl App {
     /// Stops what a participant is doing: its running turn and its queue.
     pub(super) fn unseat(&mut self, id: &str) -> Vec<Effect> {
         let mut effects = self.settle_queued(id, "the model was removed or disabled", "refused");
+        // Its waiting dialogues end too: re-enabling it later must not revive them (ADR 0039).
+        let waiting: Vec<u64> = self
+            .dialogues
+            .values()
+            .filter(|d| d.caller == id)
+            .map(|d| d.key)
+            .collect();
+        for key in waiting {
+            if let Some(d) = self.dialogues.remove(&key) {
+                effects.extend(self.no_conclusion(
+                    d,
+                    "the model was removed, disabled or repointed",
+                    "refused",
+                ));
+            }
+        }
         let Some(seat) = self.seat_mut(id) else {
             return effects;
         };

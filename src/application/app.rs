@@ -529,6 +529,8 @@ struct Dialogue {
     exited: bool,
     /// The ask the asking turn was itself answering: settled with the conclusion, not before.
     answering: Option<AskFrom>,
+    /// A reply could not be written: the dialogue ends without a conclusion, once its turn ends.
+    failed: Option<String>,
 }
 
 /// The `ask` a queued message answers: its id, who asked, and how deep it is (ADR 0035).
@@ -644,6 +646,9 @@ struct Seat {
     history: std::sync::Arc<Vec<(String, String)>>,
     /// The running turn's prompt, added to `history` when the reply completes.
     prompt: Option<String>,
+    /// The message the running turn answers, without the replies put in front of it: what a
+    /// continuation repeats (ADR 0039).
+    message: String,
     /// The identity the running turn was sent to. Its events belong to that destination,
     /// even if the registry changed meanwhile (ADR 0011).
     turn_identity: Option<String>,
@@ -810,6 +815,9 @@ pub struct App {
     dialogues: BTreeMap<u64, Dialogue>,
     /// REPLY records not yet on disk, by record key: their dialogue and the ask they answer.
     unsaved: BTreeMap<u64, (u64, u64)>,
+    /// The destination that sent each accepted ask, by its record key: its reply goes to no
+    /// other (ADR 0039).
+    askers: BTreeMap<u64, Option<String>>,
     /// The note each participant was last given about the table, recorded on change (ADR 0039).
     briefed: BTreeMap<String, String>,
     /// Accepted asks by their call (turn token and request id): a retry is the same ask.
@@ -886,6 +894,7 @@ impl App {
             pending_asks: BTreeMap::new(),
             dialogues: BTreeMap::new(),
             unsaved: BTreeMap::new(),
+            askers: BTreeMap::new(),
             briefed: BTreeMap::new(),
             requests: BTreeMap::new(),
             archived: false,

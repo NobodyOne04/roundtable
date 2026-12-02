@@ -241,6 +241,7 @@ impl App {
             );
             return vec![];
         }
+        let message = prompt.clone();
         // Replies owed to this seat go out with its next prompt (ADR 0035), after the early
         // returns above, so a held turn keeps them.
         let prompt = self.with_replies(&p.id, prompt);
@@ -268,6 +269,7 @@ impl App {
         seat.reply = Some(index);
         seat.usage = None;
         seat.prompt = Some(prompt.clone());
+        seat.message = message;
         let session = seat.session.clone();
         let history = seat.history.clone();
         let key = self.next_key();
