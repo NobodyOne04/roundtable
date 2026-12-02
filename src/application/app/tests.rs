@@ -2435,8 +2435,8 @@ fn a_busy_target_queues_the_ask_and_starts_it_when_free() {
         "the queued ask started: {effects:?}"
     );
     let seat = app.seats.iter().find(|s| s.id == "codex").unwrap();
-    assert_eq!(seat.answering, Some(7));
-    assert_eq!(seat.asked_by.as_deref(), Some("claude"));
+    let asked = seat.answering.as_ref().expect("answering the ask");
+    assert_eq!((asked.ask, asked.caller.as_str()), (7, "claude"));
     assert_eq!(seat.depth, 1);
 }
 

@@ -615,11 +615,8 @@ struct Seat {
     origin: u64,
     /// The key of the running turn's delivery: the `parent` of what the turn records.
     delivery_key: u64,
-    /// The `ask` this turn answers, and who asked.
-    answering: Option<u64>,
-    /// The record key of that ask: the reply descends from it.
-    answering_record: u64,
-    asked_by: Option<String>,
+    /// The `ask` this turn answers: its id, who asked and the record its reply descends from.
+    answering: Option<AskFrom>,
     /// How deep the `ask` this turn answers is: 0 for a user message (ADR 0035).
     depth: u32,
     /// Replies owed to this seat, delivered with its next prompt (ADR 0035).

@@ -260,7 +260,6 @@ impl App {
         seat.turn_identity = Some(p.identity.clone());
         seat.origin = origin;
         seat.answering = None;
-        seat.asked_by = None;
         seat.depth = 0;
         seat.heard = false;
         seat.cancelled = false;
@@ -673,7 +672,7 @@ impl App {
         // An asked turn Esc cancelled after its CLI exited is interrupted, as its whole dialogue
         // is (ADR 0039), everywhere it is shown.
         let outcome = match self.seats.iter().find(|s| s.id == id) {
-            Some(s) if s.cancelled && s.asked_by.is_some() && outcome == Outcome::Complete => {
+            Some(s) if s.cancelled && s.answering.is_some() && outcome == Outcome::Complete => {
                 Outcome::Interrupted
             }
             _ => outcome,
@@ -772,7 +771,7 @@ impl App {
             .seats
             .iter()
             .find(|s| s.id == id)
-            .and_then(|s| s.asked_by.clone());
+            .and_then(|s| s.answering.as_ref().map(|a| a.caller.clone()));
         // An asked turn that asked further: this text is its draft; its asker gets the
         // conclusion instead, so `/handoff` must not count the draft as seen (ADR 0039, 0020).
         let draft = outcome == Outcome::Complete

@@ -395,15 +395,7 @@ impl App {
         // An asked turn never writes, whoever it is (ADR 0004). Its delivery was caused by the
         // handoff, which is `key`, not by the user message.
         let mut effects = under_record(self.start(&target, prompt, false, origin), key);
-        if let Some(seat) = self.seat_mut(&to) {
-            seat.answering = Some(ask);
-            seat.answering_record = key;
-            seat.asked_by = Some(caller.clone());
-            seat.depth = depth;
-        }
-        if let Some(i) = self.seats.iter().find(|s| s.id == to).and_then(|s| s.reply) {
-            self.lines[i].who = format!("{}{to} → {caller}", indent(depth));
-        }
+        self.mark_asked(&to, depth, Some(asked));
         effects.insert(0, acked);
         effects
     }
@@ -607,23 +599,26 @@ impl App {
                 q.origin,
             );
         }
-        let caller = ask.caller.clone();
         let effects = under_record(self.start(p, q.prompt, false, q.origin), ask.record);
-        if let Some(seat) = self.seat_mut(&p.id) {
-            seat.answering = Some(ask.ask);
-            seat.answering_record = ask.record;
-            seat.asked_by = Some(ask.caller);
-            seat.depth = ask.depth;
-        }
-        if let Some(i) = self
-            .seats
-            .iter()
-            .find(|s| s.id == p.id)
-            .and_then(|s| s.reply)
-        {
-            self.lines[i].who = format!("{}{} → {caller}", indent(ask.depth), p.id);
-        }
+        self.mark_asked(&p.id, ask.depth, Some(ask));
         effects
+    }
+
+    /// The turn `id` just started runs at `depth`, answering `from` if it is an ask (ADR 0035,
+    /// 0039): the seat remembers it and the reply line is labelled and indented to match.
+    fn mark_asked(&mut self, id: &str, depth: u32, from: Option<AskFrom>) {
+        let who = match &from {
+            Some(a) => format!("{}{id} → {}", indent(depth), a.caller),
+            None => format!("{}{id}", indent(depth)),
+        };
+        let Some(seat) = self.seat_mut(id) else {
+            return;
+        };
+        seat.depth = depth;
+        seat.answering = from;
+        if let Some(i) = seat.reply {
+            self.lines[i].who = who;
+        }
     }
 
     /// A turn ended: if it answered an `ask`, the reply is owed to its caller; count its
@@ -636,21 +631,17 @@ impl App {
         tokens: Option<u64>,
     ) -> Vec<Effect> {
         let mut effects = vec![];
-        let record = self.seat_mut(id).map_or(0, |s| s.answering_record);
-        let (origin, answering, asked_by, depth, turn, cancelled, reserved, heard) =
-            match self.seat_mut(id) {
-                Some(seat) => (
-                    seat.origin,
-                    seat.answering.take(),
-                    seat.asked_by.take(),
-                    seat.depth,
-                    seat.delivery_key,
-                    seat.cancelled,
-                    std::mem::take(&mut seat.reserved),
-                    seat.heard,
-                ),
-                None => return effects,
-            };
+        let (origin, answering, turn, cancelled, reserved, heard) = match self.seat_mut(id) {
+            Some(seat) => (
+                seat.origin,
+                seat.answering.take(),
+                seat.delivery_key,
+                seat.cancelled,
+                std::mem::take(&mut seat.reserved),
+                seat.heard,
+            ),
+            None => return effects,
+        };
         // The talk budget counts model-to-model turns only (ADR 0007): an asked turn or a
         // continuation (which always reserved its estimate), never the reply to the user.
         let talk = answering.is_some() || reserved > 0;
@@ -669,20 +660,13 @@ impl App {
         if let Some(mut d) = self.dialogues.remove(&turn) {
             if outcome == Outcome::Complete && !cancelled {
                 d.exited = true;
-                d.answering = answering
-                    .zip(asked_by.clone())
-                    .map(|(ask, caller)| AskFrom {
-                        ask,
-                        caller,
-                        depth,
-                        record,
-                    });
+                d.answering = answering;
                 self.dialogues.insert(turn, d);
                 return self.wake(turn);
             }
             self.keep_replies(&mut d);
         }
-        if let (Some(ask), Some(caller)) = (answering, asked_by) {
+        if let Some(asked) = answering {
             // Esc that came after the CLI exited but before its end was read still interrupts.
             let outcome = if cancelled && outcome == Outcome::Complete {
                 Outcome::Interrupted
@@ -697,12 +681,6 @@ impl App {
                     "interrupted",
                 ),
                 Outcome::Failed => (format!("failed; partial answer: {text}"), true, "failed"),
-            };
-            let asked = AskFrom {
-                ask,
-                caller,
-                depth,
-                record,
             };
             effects.extend(self.owe_reply(id, text, refused, status, &asked, origin));
         }
@@ -886,26 +864,7 @@ impl App {
                 event.payload["replies"] = json!(replies);
             }
         }
-        let who = match &d.answering {
-            Some(a) => format!("{}{} → {}", indent(d.depth), p.id, a.caller),
-            None => format!("{}{}", indent(d.depth), p.id),
-        };
-        if let Some(seat) = self.seat_mut(&p.id) {
-            seat.depth = d.depth;
-            if let Some(a) = &d.answering {
-                seat.answering = Some(a.ask);
-                seat.answering_record = a.record;
-                seat.asked_by = Some(a.caller.clone());
-            }
-        }
-        if let Some(i) = self
-            .seats
-            .iter()
-            .find(|s| s.id == p.id)
-            .and_then(|s| s.reply)
-        {
-            self.lines[i].who = who;
-        }
+        self.mark_asked(&p.id, d.depth, d.answering);
         effects
     }
 
