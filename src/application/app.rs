@@ -548,10 +548,11 @@ struct AskFrom {
     record: u64,
 }
 
-/// Nested asks indent by depth in the chat (ADR 0035, decision 7): a sub-thread starts at
-/// depth 1, one step in; depth 0 is the conversation with the user (ADR 0039).
+/// A model's lines indent like a threaded discussion (ADR 0039, amended): your message at the
+/// margin, an answer to it one step in (depth 0), an exchange between models one step deeper
+/// per level. Capped, so a deep chain stays on screen.
 fn indent(depth: u32) -> String {
-    "  ".repeat(depth.min(3) as usize)
+    "  ".repeat((depth + 1).min(4) as usize)
 }
 
 /// Points a turn's delivery at the record that caused it (ADR 0035).

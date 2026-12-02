@@ -247,7 +247,7 @@ impl App {
         let prompt = self.with_replies(&p.id, prompt);
         let index = self.lines.len();
         self.lines.push(ChatLine {
-            who: p.id.clone(),
+            who: format!("{}{}", indent(0), p.id),
             text: String::new(),
             kind: LineKind::Streaming,
             expanded: false,
@@ -738,7 +738,7 @@ impl App {
                     && *key == origin
                 {
                     self.lines[i].kind = LineKind::Handoff;
-                    self.lines[i].who = who.clone();
+                    self.lines[i].who = format!("{}{who}", indent(0));
                 }
                 self.lines[i].text.clone()
             }

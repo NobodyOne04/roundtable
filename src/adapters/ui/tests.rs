@@ -387,3 +387,33 @@ fn a_tall_prompt_shows_its_last_rows() {
     insta::assert_snapshot!("tall_input", screen);
     assert_eq!(cursor, (8, 13));
 }
+
+#[test]
+fn a_nested_reply_wraps_inside_its_indent() {
+    let line = ChatLine {
+        who: "    codex → claude".into(),
+        text: "take the lock first, then refresh the token and retry once".into(),
+        kind: LineKind::Reply(Outcome::Complete),
+        expanded: false,
+    };
+    let rows: Vec<Line> = chat_lines(&line, false, &|w| w.to_string(), &|_| Color::Blue)
+        .into_iter()
+        .flat_map(|l| hang(l, 24))
+        .collect();
+    let shown = plain(&rows);
+    assert!(shown.len() > 2, "{shown:?}");
+    for row in &shown {
+        assert!(row.starts_with("    ") && row.width() <= 24, "{row:?}");
+    }
+    // Words move down whole, and nothing is lost.
+    assert!(
+        shown
+            .iter()
+            .any(|r| r.trim_start().starts_with("take") || r.contains("› take"))
+    );
+    let words: String = shown.iter().map(|r| r.trim()).collect::<Vec<_>>().join(" ");
+    assert!(words.ends_with("and retry once"), "{words}");
+    // A row at the margin (yours) is left to the pane.
+    let yours = Line::from("you › a long message that the pane wraps by itself as before");
+    assert_eq!(hang(yours.clone(), 10), [yours]);
+}

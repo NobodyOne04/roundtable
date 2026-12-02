@@ -1,12 +1,12 @@
 ---
-source: src/main.rs
+source: src/adapters/ui/tests.rs
 expression: "render(&app, 60, 10)"
 ---
 "╭ roundtable ──────────────────────────────────────────────╮"
-"│claude › Two notes:                                       │"
-"│1. a …                                                    │"
+"│  claude › Two notes:                                     │"
+"│  1. a …                                                  │"
 "│  ⎿ codex ran [tool ▸] cat CLAUDE.md                      │"
-"│codex › Looks fine.                                       │"
+"│  codex › Looks fine.                                     │"
 "╰──────────────────────────────────────────────────────────╯"
 "╭──────────────────────────────────────────────────────────╮"
 "│>                                                         │"

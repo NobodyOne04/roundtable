@@ -212,6 +212,7 @@ fn draw_chat(frame: &mut Frame, app: &App, area: Rect) -> usize {
             &|who| speaker_colour(app, who),
         )
         .into_iter()
+        .flat_map(|l| hang(l, width))
         .flat_map(|l| split_tall(l, width))
         {
             let rows = Paragraph::new(l.clone())
@@ -479,11 +480,21 @@ pub fn chat_lines(
         who = who.add_modifier(Modifier::REVERSED);
     }
     let dim = Style::new().add_modifier(Modifier::DIM);
+    // Its place in the thread (ADR 0039): the indent is every row's own first span, so the
+    // pane wraps a row inside it (`hang`).
+    let name = line.who.trim_start();
+    let pad = &line.who[..line.who.len() - name.len()];
+    let indented = |mut row: Line<'static>| {
+        if !pad.is_empty() {
+            row.spans.insert(0, Span::raw(pad.to_string()));
+        }
+        row
+    };
     // Tool and handoff lines: one row until expanded (ADR 0009).
     if line.expandable() {
         let (head, marker) = match line.kind {
-            LineKind::Tool => (format!("  ⎿ {} ran ", label(&line.who)), "tool"),
-            _ => (format!("  ⎿ {} ", label(&line.who)), "handoff"),
+            LineKind::Tool => (format!("⎿ {} ran ", label(name)), "tool"),
+            _ => (format!("⎿ {} ", label(name)), "handoff"),
         };
         let arrow = if line.expanded { "▾" } else { "▸" };
         let mut out = vec![Line::from(vec![
@@ -502,10 +513,10 @@ pub fn chat_lines(
             out.extend(
                 line.text
                     .lines()
-                    .map(|row| Line::styled(format!("      {row}"), Style::new())),
+                    .map(|row| Line::styled(format!("    {row}"), Style::new())),
             );
         }
-        return out;
+        return out.into_iter().map(indented).collect();
     }
     let body = match line.kind {
         LineKind::Error => Style::new().fg(Color::Red),
@@ -520,7 +531,7 @@ pub fn chat_lines(
         LineKind::Reply(Outcome::Failed) => " [failed]",
         _ => "",
     };
-    let head = Span::styled(format!("{} › ", label(&line.who)), who);
+    let head = Span::styled(format!("{} › ", label(name)), who);
     // Replies are Markdown (ADR 0009); everything else is plain text.
     let mut rows = if matches!(line.kind, LineKind::Reply(_) | LineKind::Streaming) {
         markdown(&line.text)
@@ -533,19 +544,68 @@ pub fn chat_lines(
     if rows.is_empty() {
         rows.push(Line::default());
     }
-    // A sub-thread's reply stays one nested block (ADR 0039): its rows under its name.
-    let names = line.who.trim_start();
-    let pad = &line.who[..line.who.len() - names.len()];
-    if !pad.is_empty() {
-        for row in rows.iter_mut().skip(1) {
-            row.spans.insert(0, Span::raw(pad.to_string()));
-        }
-    }
     rows[0].spans.insert(0, head);
     if let Some(last) = rows.last_mut() {
         last.push_span(Span::styled(suffix, dim));
     }
-    rows
+    rows.into_iter().map(indented).collect()
+}
+
+/// An indented row (its first span only spaces) wider than `width`, wrapped inside its indent:
+/// every piece starts with the indent, so a nested reply stays one block (ADR 0039). Breaks
+/// after the last space that fits, else inside a word. Any other row is left to the pane.
+fn hang(line: Line<'static>, width: u16) -> Vec<Line<'static>> {
+    let pad = match line.spans.first() {
+        Some(s) if !s.content.is_empty() && s.content.chars().all(|c| c == ' ') => {
+            s.content.to_string()
+        }
+        _ => return vec![line],
+    };
+    if line.width() <= width as usize {
+        return vec![line];
+    }
+    let room = (width as usize).saturating_sub(pad.len()).max(1);
+    let cells: Vec<(String, Style)> = line.spans[1..]
+        .iter()
+        .flat_map(|s| {
+            s.content
+                .graphemes(true)
+                .map(|g| (g.to_string(), s.style))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut rows: Vec<Vec<(String, Style)>> = vec![];
+    let mut row: Vec<(String, Style)> = vec![];
+    let mut used = 0;
+    for cell in cells {
+        let w = cell.0.width();
+        if used + w > room && used > 0 {
+            // Back to the last space, if there is one: the word moves down whole.
+            let cut = row
+                .iter()
+                .rposition(|(g, _)| g == " ")
+                .map_or(row.len(), |i| i + 1);
+            let carry = row.split_off(cut);
+            rows.push(std::mem::replace(&mut row, carry));
+            used = row.iter().map(|(g, _)| g.width()).sum();
+        }
+        used += w;
+        row.push(cell);
+    }
+    rows.push(row);
+    rows.into_iter()
+        .map(|row| {
+            let mut spans = vec![Span::raw(pad.clone())];
+            for (g, style) in row {
+                let joins = spans.len() > 1 && spans.last().is_some_and(|l| l.style == style);
+                match spans.last_mut() {
+                    Some(last) if joins => last.content.to_mut().push_str(&g),
+                    _ => spans.push(Span::styled(g, style)),
+                }
+            }
+            Line::from(spans).style(line.style)
+        })
+        .collect()
 }
 
 /// A small Markdown renderer for replies: headings and strong text bold, emphasis italic,
