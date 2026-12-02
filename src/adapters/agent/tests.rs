@@ -359,7 +359,7 @@ fn a_caller_gets_only_the_roundtable_server_and_only_the_ask_tool() {
             token: "T1".into(),
             config_file: "/data/mcp/turn.json".into(),
         }),
-        note: Some("you may ask \"codex\"".into()),
+        note: Some("you may ask \"codex\"\u{7f}\nnext".into()),
         auto_review: false,
     };
     let (cmd, _) = command(Kind::Claude, &turn);
@@ -396,7 +396,7 @@ fn a_caller_gets_only_the_roundtable_server_and_only_the_ask_tool() {
         .iter()
         .position(|a| a == "--append-system-prompt")
         .unwrap();
-    assert_eq!(args[at + 1], "you may ask \"codex\"");
+    assert_eq!(args[at + 1], "you may ask \"codex\"\u{7f}\nnext");
     let at = args
         .iter()
         .position(|a| a == "--system-prompt-snapshot")
@@ -414,7 +414,10 @@ fn a_caller_gets_only_the_roundtable_server_and_only_the_ask_tool() {
         .find_map(|a| a.strip_prefix("developer_instructions="))
         .unwrap();
     let parsed: toml::Value = toml::from_str(&format!("v = {note}")).unwrap();
-    assert_eq!(parsed["v"].as_str(), Some("you may ask \"codex\""));
+    assert_eq!(
+        parsed["v"].as_str(),
+        Some("you may ask \"codex\"\u{7f}\nnext")
+    );
     // No bridge, no note: it would describe a tool the turn lacks.
     let bare = Turn { ask: None, ..turn };
     let (cmd, _) = command(Kind::Claude, &bare);

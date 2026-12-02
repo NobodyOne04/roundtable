@@ -199,8 +199,9 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
                     r#"mcp_servers.roundtable.tools.ask.approval_mode="approve""#,
                 ]);
                 if let Some(note) = &turn.note {
-                    // A JSON string is a valid TOML basic string (ADR 0039).
-                    cmd.args(["-c", &format!("developer_instructions={}", json!(note))]);
+                    // Encoded as TOML, which `-c` parses (ADR 0039).
+                    let value = toml::Value::String(note.clone());
+                    cmd.args(["-c", &format!("developer_instructions={value}")]);
                 }
                 cmd.env(crate::domain::ask::ENV_SOCKET, &bridge.socket)
                     .env(crate::domain::ask::ENV_CALLER, &bridge.caller)

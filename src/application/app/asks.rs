@@ -854,8 +854,9 @@ impl App {
         let mut effects = under_record(self.start(p, prompt, false, d.origin), d.key);
         if let Some(seat) = self.seat_mut(&p.id) {
             seat.inbox.extend(others);
-            // Asking again from here repeats the original message, not this wrapper.
-            seat.message = d.prompt.clone();
+            // Asking again from here repeats the message and this round's replies, not the
+            // wrapper: a later round in a fresh session still has them.
+            seat.message = fenced(&d.replies) + &d.prompt;
             seat.reserved = estimate;
         }
         for e in &mut effects {
@@ -937,10 +938,28 @@ impl App {
     /// Ends every dialogue (Esc, a new thread, quitting): nothing concludes; an ask a caller
     /// was answering settles with `status` (ADR 0039).
     pub(super) fn end_dialogues(&mut self, why: &str, status: &str) -> Vec<Effect> {
-        let all = std::mem::take(&mut self.dialogues);
         self.unsaved.clear();
+        self.end_dialogues_of(None, why, status)
+    }
+
+    /// Ends the dialogues of `caller` (all of them for `None`), as `end_dialogues` does.
+    pub(super) fn end_dialogues_of(
+        &mut self,
+        caller: Option<&str>,
+        why: &str,
+        status: &str,
+    ) -> Vec<Effect> {
+        let keys: Vec<u64> = self
+            .dialogues
+            .values()
+            .filter(|d| caller.is_none_or(|c| d.caller == c))
+            .map(|d| d.key)
+            .collect();
         let mut effects = vec![];
-        for (key, mut d) in all {
+        for key in keys {
+            let Some(mut d) = self.dialogues.remove(&key) else {
+                continue;
+            };
             if d.exited {
                 effects.extend(self.no_conclusion(d, why, status));
             } else {

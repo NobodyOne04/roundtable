@@ -2046,6 +2046,28 @@ fn talk_off_while_a_nested_asker_runs_settles_its_ask_as_refused_once() {
         .collect();
     assert_eq!(replies, [json!("refused")], "not its draft as `done`");
     assert!(started(&effects).is_empty(), "{effects:?}");
+
+    // The same when codex is disabled after its CLI exited, before its end was read.
+    let both = DEFAULT_FILE.replace("codex = [] }", "codex = [\"claude\"] }");
+    let mut app = App::default();
+    reload(&mut app, &both);
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    ask(&mut app, 2, "codex", "claude");
+    let off = both.replacen(
+        "role = \"reviewer\"\nenabled = true",
+        "role = \"reviewer\"\nenabled = false",
+        1,
+    );
+    assert_ne!(off, both);
+    reload(&mut app, &off);
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    let replies: Vec<_> = records(&effects)
+        .into_iter()
+        .filter(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1)
+        .map(|e| e.payload["status"].clone())
+        .collect();
+    assert_eq!(replies, [json!("refused")]);
 }
 
 #[test]
