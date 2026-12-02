@@ -117,11 +117,29 @@ pub fn help() -> String {
     lines.join("\n")
 }
 
+/// One participant as completion sees it: its id, display name and whether it is enabled.
+pub type Person = (String, String, bool);
+
+/// Where the mention being typed starts: the last of the leading `@` words. A display name may
+/// have spaces (`@Opus 2`), so the words after it can still be part of it.
+pub fn mention_start(input: &str) -> Option<usize> {
+    let mut start = None;
+    let mut at = 0;
+    for word in input.split(' ') {
+        if !word.starts_with('@') {
+            break;
+        }
+        start = Some(at);
+        at += word.len() + 1;
+    }
+    start
+}
+
 /// Completions for what is typed: a command name at the start, a participant id after a
-/// command that takes one, or a mention (`@`) among the leading mentions. `people` are
-/// (id, display name): a participant is found by either, case-insensitively, and always
-/// completes to its id, which is what routes (ADR 0030, 0036).
-pub fn complete(input: &str, people: &[(String, String)]) -> Vec<String> {
+/// command that takes one, or a mention (`@`) among the leading mentions. A participant is
+/// found by its id or display name, case-insensitively, and always completes to its id, which is
+/// what routes (ADR 0030, 0036); only enabled ones are offered (ADR 0008).
+pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
     let words: Vec<&str> = input.split(' ').collect();
     let last = *words.last().unwrap_or(&"");
     if words.len() == 1 && last.starts_with('/') {
@@ -140,68 +158,85 @@ pub fn complete(input: &str, people: &[(String, String)]) -> Vec<String> {
                 _
             ]
     );
+    // What routing takes as a complete mention: any id in any case, enabled or not, and the
+    // broadcasts exactly. Tab never swaps one for someone else, only fixes its spelling.
     let is_token = |typed: &str| {
-        let lower = typed.to_lowercase();
-        lower == "all" || lower == "all?" || people.iter().any(|(id, _)| *id == lower)
+        typed == "all"
+            || typed == "all?"
+            || people.iter().any(|(id, ..)| *id == typed.to_lowercase())
     };
-    // A participant by id or display name, any case; it always completes to its id. A complete
-    // routing token (an id in any case, `all`, `all?`) is never swapped for someone else: only
-    // its own spelling is fixed (ADR 0017, 0030).
+    // Enabled participants whose id or name starts with `typed`; an exact name first, so Tab on
+    // a full name never picks a longer one (names are unique, ADR 0030).
+    let matching = |typed: &str, by_id: bool| -> Vec<String> {
+        let typed = typed.to_lowercase();
+        let mut found: Vec<(bool, String)> = people
+            .iter()
+            .filter(|(_, _, enabled)| *enabled)
+            .filter_map(|(id, name, _)| {
+                let name = name.to_lowercase();
+                let hit = (by_id && id.starts_with(&typed)) || name.starts_with(&typed);
+                hit.then(|| (name != typed, id.clone()))
+            })
+            .collect();
+        found.sort_by_key(|(inexact, _)| *inexact);
+        found.into_iter().map(|(_, id)| id).collect()
+    };
     let found = |typed: &str| -> Vec<String> {
-        let lower = typed.to_lowercase();
         if is_token(typed) {
+            let lower = typed.to_lowercase();
             return people
                 .iter()
-                .filter(|(id, _)| *id == lower && id != typed)
-                .map(|(id, _)| id.clone())
+                .filter(|(id, _, enabled)| *enabled && *id == lower && id != typed)
+                .map(|(id, ..)| id.clone())
                 .collect();
         }
-        people
-            .iter()
-            .filter(|(id, name)| id.starts_with(&lower) || name.to_lowercase().starts_with(&lower))
-            .map(|(id, _)| id.clone())
-            .collect()
+        matching(typed, true)
     };
     if takes_id {
         return found(last);
     }
-    let leading = words.iter().take_while(|w| w.starts_with('@')).count();
-    if leading == words.len()
-        && let Some(partial) = last.strip_prefix('@')
-    {
+    let Some(start) = mention_start(input) else {
+        return vec![];
+    };
+    let mention = &input[start + 1..];
+    if !mention.contains(' ') {
         // `@all?`: everyone, nobody edits (ADR 0017).
         let all = ["all", "all?"]
             .into_iter()
-            .filter(|all| all.starts_with(partial) && *all != partial)
+            .filter(|all| all.starts_with(mention) && *all != mention)
             .map(String::from);
-        return found(partial)
+        return found(mention)
             .into_iter()
             .chain(all)
             .map(|id| format!("@{id}"))
             .collect();
     }
-    // A display name with spaces (`@Opus 2`): the words after the last leading `@` are part of
-    // it, unless that mention is already complete, and then they are the message.
-    if leading > 0 && !is_token(words[leading - 1].trim_start_matches('@')) {
-        let typed = words[leading - 1..].join(" ").to_lowercase();
-        let typed = typed.trim_start_matches('@');
-        return people
-            .iter()
-            .filter(|(_, name)| name.to_lowercase().starts_with(typed))
-            .map(|(id, _)| format!("@{id}"))
-            .collect();
+    // A display name with spaces, unless its first word is already a complete mention: then
+    // the words after it are the message.
+    let first = mention.split(' ').next().unwrap_or_default();
+    if is_token(first) {
+        return vec![];
     }
-    vec![]
+    matching(mention, false)
+        .into_iter()
+        .map(|id| format!("@{id}"))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn ids() -> Vec<(String, String)> {
+    fn ids() -> Vec<Person> {
         ["claude", "codex", "llama"]
-            .map(|id| (id.to_string(), id.to_string()))
+            .map(|id| (id.to_string(), id.to_string(), true))
             .to_vec()
+    }
+
+    fn roster(list: &[(&str, &str, bool)]) -> Vec<Person> {
+        list.iter()
+            .map(|(id, name, on)| (id.to_string(), name.to_string(), *on))
+            .collect()
     }
 
     #[test]
@@ -229,11 +264,17 @@ mod tests {
 
     #[test]
     fn completes_by_display_name_to_the_id() {
-        let people: Vec<(String, String)> =
-            [("claude", "Opus"), ("opus2", "Opus 2"), ("haiku", "Haiku")]
-                .map(|(id, name)| (id.to_string(), name.to_string()))
-                .to_vec();
-        assert_eq!(complete("@Op", &people), ["@claude", "@opus2"]);
+        let people = roster(&[
+            ("opus2", "Opus 2", true),
+            ("claude", "Opus", true),
+            ("haiku", "Haiku", true),
+        ]);
+        assert_eq!(complete("@Op", &people), ["@opus2", "@claude"]);
+        assert_eq!(
+            complete("@Opus", &people),
+            ["@claude", "@opus2"],
+            "the exact name first"
+        );
         assert_eq!(
             complete("@opus2", &people),
             Vec::<String>::new(),
@@ -260,17 +301,16 @@ mod tests {
 
     #[test]
     fn a_complete_mention_is_never_swapped_for_another_participant() {
-        let people: Vec<(String, String)> = [("claude", "All? Reviewer"), ("codex", "Reviewer")]
-            .map(|(id, name)| (id.to_string(), name.to_string()))
-            .to_vec();
+        let people = roster(&[
+            ("claude", "All? Reviewer", true),
+            ("codex", "Reviewer", true),
+        ]);
         assert!(
             complete("@all?", &people).is_empty(),
             "the read-only broadcast stays"
         );
         assert_eq!(complete("@all", &people), ["@all?"]);
-        let people: Vec<(String, String)> = [("codex", "Codex"), ("helper", "Codex Helper")]
-            .map(|(id, name)| (id.to_string(), name.to_string()))
-            .to_vec();
+        let people = roster(&[("codex", "Codex", true), ("helper", "Codex Helper", true)]);
         assert!(complete("@codex", &people).is_empty(), "an exact id stays");
         assert!(
             complete("@codex h", &people).is_empty(),

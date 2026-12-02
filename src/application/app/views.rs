@@ -106,12 +106,11 @@ impl App {
     }
 
     pub fn completions(&self) -> Vec<String> {
-        let people: Vec<(String, String)> = self
+        let people: Vec<crate::commands::Person> = self
             .registry
             .participants
             .iter()
-            .filter(|p| p.enabled)
-            .map(|p| (p.id.clone(), p.name.clone()))
+            .map(|p| (p.id.clone(), p.name.clone(), p.enabled))
             .collect();
         crate::commands::complete(&self.input, &people)
     }

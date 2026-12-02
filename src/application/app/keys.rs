@@ -123,7 +123,7 @@ impl App {
                 if let Some(first) = self.completions().into_iter().next() {
                     // A mention replaces everything from its `@`: a name may have spaces.
                     let keep = match first.starts_with('@') {
-                        true => self.input.rfind('@'),
+                        true => crate::commands::mention_start(&self.input),
                         false => self.input.rfind(' ').map(|i| i + 1),
                     }
                     .unwrap_or(0);
