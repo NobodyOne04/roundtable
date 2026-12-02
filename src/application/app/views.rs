@@ -105,13 +105,16 @@ impl App {
             .filter(|name| *name != id)
     }
 
-    pub fn completions(&self) -> Vec<String> {
-        let people: Vec<crate::commands::Person> = self
-            .registry
+    /// Every participant as completion sees it: id, display name, enabled.
+    pub(super) fn people(&self) -> Vec<crate::commands::Person> {
+        self.registry
             .participants
             .iter()
             .map(|p| (p.id.clone(), p.name.clone(), p.enabled))
-            .collect();
-        crate::commands::complete(&self.input, &people)
+            .collect()
+    }
+
+    pub fn completions(&self) -> Vec<String> {
+        crate::commands::complete(&self.input, &self.people())
     }
 }
