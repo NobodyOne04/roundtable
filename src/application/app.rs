@@ -658,6 +658,8 @@ struct Seat {
     message: String,
     /// Tokens charged to its message for this continuation before it reports usage (ADR 0039).
     reserved: u64,
+    /// A note about the table not yet recorded: written once the prompt reaches the CLI.
+    brief: Option<String>,
     /// The identity the running turn was sent to. Its events belong to that destination,
     /// even if the registry changed meanwhile (ADR 0011).
     turn_identity: Option<String>,
@@ -826,7 +828,7 @@ pub struct App {
     unsaved: BTreeMap<u64, (u64, u64)>,
     /// The destination that sent each accepted ask, by its record key: its reply goes to no
     /// other (ADR 0039).
-    askers: BTreeMap<u64, Option<String>>,
+    askers: BTreeMap<u64, (String, Option<String>)>,
     /// The note each participant was last given about the table, recorded on change (ADR 0039).
     /// Keyed by id, with the destination it went to: a repointed model is told afresh.
     briefed: BTreeMap<String, (String, String)>,

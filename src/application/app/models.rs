@@ -657,6 +657,7 @@ impl App {
                     prompt: None,
                     message: String::new(),
                     reserved: 0,
+                    brief: None,
                     turn_identity: None,
                     thread_tokens: (0, 0),
                     compaction: Compaction::default(),
@@ -687,6 +688,9 @@ impl App {
     /// Stops what a participant is doing: its running turn and its queue.
     pub(super) fn unseat(&mut self, id: &str) -> Vec<Effect> {
         let mut effects = self.settle_queued(id, "the model was removed or disabled", "refused");
+        // Its asks are void: a late answer is recorded as not passed on, and never waits in its
+        // inbox for after it is enabled again (ADR 0039).
+        self.askers.retain(|_, (caller, _)| caller != id);
         // Its dialogues end too: re-enabling it later must not revive them, and a turn still
         // finishing settles its ask as refused, not with its draft (ADR 0039).
         effects.extend(self.end_dialogues_of(

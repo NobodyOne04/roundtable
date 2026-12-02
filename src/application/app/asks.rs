@@ -362,7 +362,7 @@ impl App {
             .iter()
             .find(|s| s.id == caller)
             .and_then(|s| s.turn_identity.clone());
-        self.askers.insert(key, identity);
+        self.askers.insert(key, (caller.clone(), identity));
         self.join_dialogue(turn, &caller, key, &prompt);
         let acked = Effect::Answer {
             ask,
@@ -464,7 +464,7 @@ impl App {
                 self.unsaved.insert(link.key, (d.key, asked.record));
             }
             None => {
-                let asker = self.askers.get(&asked.record).cloned().flatten();
+                let asker = self.askers.get(&asked.record).and_then(|(_, i)| i.clone());
                 passed = asker.is_some() && asker == to_party.identity;
                 if passed {
                     if let Some(seat) = self.seat_mut(caller) {
@@ -766,12 +766,9 @@ impl App {
             .iter()
             .rposition(|q| q.ask.is_none() && q.conclusion.is_none());
         // Behind the user's messages and the continuations already waiting: first come first.
-        let at = seat
-            .queue
-            .iter()
-            .rposition(|q| q.ask.is_none())
-            .map_or(0, |i| i + 1);
-        if seat.busy || seat.held || user_first.is_some() {
+        let behind = seat.queue.iter().rposition(|q| q.ask.is_none());
+        let at = behind.map_or(0, |i| i + 1);
+        if seat.busy || seat.held || user_first.is_some() || behind.is_some() {
             if let Some(why) = self.conclusion_refusal(&d, &prompt, false) {
                 return self.no_conclusion(d, &why, "refused");
             }

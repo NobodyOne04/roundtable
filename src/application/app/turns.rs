@@ -293,26 +293,13 @@ impl App {
         let ask_tool =
             self.may_ask(&p.id) && !self.handoff.as_ref().is_some_and(|h| h.key == origin);
         let note = ask_tool.then(|| self.table_note(&p.id));
-        let mut brief = None;
-        if let Some(note) = &note
-            && self.briefed.get(&p.id) != Some(&(p.identity.clone(), note.clone()))
-        {
-            self.briefed
-                .insert(p.id.clone(), (p.identity.clone(), note.clone()));
-            let link = Link {
-                key: self.next_key(),
-                turn: origin,
-                parent: key,
-            };
-            brief = Some(
-                record(
-                    router(),
-                    vec![self.party(&p.id)],
-                    transcript::Kind::Brief,
-                    json!({ "text": note }),
-                )
-                .linked(link),
-            );
+        // Recorded once the prompt reaches the CLI (`agent_event`): a turn refused before it
+        // starts was told nothing.
+        let fresh = note
+            .clone()
+            .filter(|n| self.briefed.get(&p.id) != Some(&(p.identity.clone(), n.clone())));
+        if let Some(seat) = self.seat_mut(&p.id) {
+            seat.brief = fresh;
         }
         let Adapter::Cli(kind) = p.adapter else {
             let role = p
@@ -374,7 +361,6 @@ impl App {
             ];
         };
         let mut effects = vec![delivery];
-        effects.extend(brief);
         effects.push(Effect::StartTurn {
             id: p.id.clone(),
             kind,
@@ -484,8 +470,28 @@ impl App {
             parent: seat.delivery_key,
         };
         match event {
-            // The flag is set above; nothing to show.
-            PEvent::Delivered => vec![],
+            // The flag is set above. A note about the table rode with this prompt: now it was
+            // told (ADR 0039).
+            PEvent::Delivered => {
+                let Some(note) = seat.brief.take() else {
+                    return vec![];
+                };
+                let identity = seat.turn_identity.clone().unwrap_or_default();
+                self.briefed.insert(id.into(), (identity, note.clone()));
+                let link = Link {
+                    key: self.next_key(),
+                    ..link
+                };
+                vec![
+                    record(
+                        router(),
+                        vec![party],
+                        transcript::Kind::Brief,
+                        json!({ "text": note }),
+                    )
+                    .linked(link),
+                ]
+            }
             PEvent::Session(session) => {
                 // Saved under the identity the turn went to; it becomes the seat's session
                 // only if that is still the participant's destination.

@@ -146,16 +146,20 @@ Accepted as proposed:
 ## Implementation status (2026-12-02)
 Built as decided, with these details:
 - The note (decision 1) is `App::table_note`. It is passed only when the loop built the `ask`
-  bridge; the `brief` record is written when the app decides to send it, so a turn whose
-  bridge failed (the chat says so) has a record of a note it did not get. A `brief` is never
-  part of a `/handoff` (it is roundtable's text, not the conversation).
+  bridge, and recorded as a `brief` once the prompt reached the CLI (a turn refused before it
+  starts was told nothing). A turn whose bridge failed (the chat says so) still has a record of
+  a note it did not get. A `brief` is never part of a `/handoff` (it is roundtable's text, not
+  the conversation).
+- A writer Codex keeps the user's own config, so its `developer_instructions` would be
+  replaced: its note leads the prompt instead, fenced as roundtable's.
 - Grouping (decision 2): an ask joins its caller's dialogue when its record is saved, and only
   while the asking turn still runs. An ask counts as settled only once its REPLY is on disk
   (`ReplySaved` from the loop); a reply that could not be written ends the dialogue without a
   conclusion. A failed asking turn does not conclude either: its replies go to its next
   prompt, as for an interrupted one.
 - Every accepted ask is pinned to the destination that sent it: a reply reaches no other (a
-  repointed caller, a replaced thread). Disabling, removing or repointing a caller ends its
+  repointed caller, a replaced thread, a caller disabled meanwhile), and is recorded as
+  refused, addressed to the destination that asked. Disabling, removing or repointing a caller ends its
   waiting dialogues. Ending dialogues while an asking turn still runs (`/talk off`, Esc) lets
   that turn finish, then settles the ask it answered once, as refused or interrupted.
 - A `brief` that could not be written is recorded again on the next turn.

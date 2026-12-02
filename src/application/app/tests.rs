@@ -1454,13 +1454,12 @@ fn records_link_to_their_user_message_and_cause() {
     use transcript::Kind;
     let mut app = App::default();
     let sent = links(&type_line(&mut app, "hi"));
-    let [
-        (Kind::Msg, msg),
-        (Kind::Delivery, delivery),
-        (Kind::Brief, brief),
-    ] = sent[..]
-    else {
+    let [(Kind::Msg, msg), (Kind::Delivery, delivery)] = sent[..] else {
         panic!("{sent:?}")
+    };
+    let briefed = links(&app.update(agent("claude", PEvent::Delivered)));
+    let [(Kind::Brief, brief)] = briefed[..] else {
+        panic!("{briefed:?}")
     };
     assert_eq!((brief.turn, brief.parent), (msg.key, delivery.key));
     assert_ne!(msg.key, 0);
@@ -2125,10 +2124,17 @@ fn a_model_that_may_ask_is_told_whom_once_per_thread() {
             .filter(|e| e.kind == transcript::Kind::Brief)
             .count()
     };
-    assert_eq!(briefs(&effects), 1, "recorded, so /log shows it");
-    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(briefs(&effects), 0, "not before the prompt reached the CLI");
+    let effects = app.update(agent("claude", PEvent::Delivered));
     assert_eq!(
-        briefs(&type_line(&mut app, "@claude again")),
+        briefs(&effects),
+        1,
+        "recorded once delivered, so /log shows it"
+    );
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "@claude again");
+    assert_eq!(
+        briefs(&app.update(agent("claude", PEvent::Delivered))),
         0,
         "unchanged"
     );
