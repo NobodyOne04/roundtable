@@ -34,6 +34,19 @@ pub fn render(title: &str, events: &[EventLine], offset_at: impl Fn(i64) -> i64)
 /// The thread's entries in order, as `render` writes them (without its title line).
 pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entry> {
     let local = |ts: u64| ts.saturating_add_signed(offset_at((ts / 1000) as i64) * 1000);
+    // Who a message or an ask actually reached: a delivery sent to that exact destination,
+    // caused by it (its `parent`; `turn` is the conversation's root, ADR 0010). Being named as a recipient is not enough: a delivery can be refused
+    // (a disabled model, a blocked ask), and `/handoff` must not count that as seen.
+    let delivered: std::collections::HashSet<(u64, &str, Option<&str>)> = events
+        .iter()
+        .filter(|e| e.kind == Kind::Delivery && e.payload["status"] == "sent")
+        // Older transcripts have no `parent` on a delivery: its `turn` was then the message.
+        .filter_map(|e| e.parent.or(e.turn).map(|parent| (parent, e)))
+        .flat_map(|(parent, e)| {
+            e.to.iter()
+                .map(move |p| (parent, p.id.as_str(), p.identity.as_deref()))
+        })
+        .collect();
     let mut list = vec![];
     for e in events {
         let mut out = String::new();
@@ -105,10 +118,24 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
             // Bookkeeping lines: deliveries, settles, approvals, registry notes.
             _ => continue,
         }
+        // A message from the user, or an ask, reached only the recipients a delivery proves.
+        let reached = match e.kind {
+            Kind::Msg if e.from.id == "user" => true,
+            Kind::Handoff => e.payload["type"] != "REPLY",
+            _ => false,
+        };
+        let to = if reached {
+            e.to.iter()
+                .filter(|p| delivered.contains(&(e.seq, p.id.as_str(), p.identity.as_deref())))
+                .cloned()
+                .collect()
+        } else {
+            e.to.clone()
+        };
         list.push(Entry {
             text: out,
             from: e.from.clone(),
-            to: e.to.clone(),
+            to,
             message,
         });
     }
@@ -227,6 +254,46 @@ mod tests {
             ),
         ];
         insta::assert_snapshot!(render("review", &events, |_| 0));
+    }
+
+    #[test]
+    fn a_recipient_saw_a_message_only_if_its_delivery_was_sent() {
+        let msg = event(1, "user", &["codex"], Kind::Msg, json!({ "text": "draft" }));
+        // Refused (a disabled model): no delivery. The entry names no recipient.
+        let alone = entries(std::slice::from_ref(&msg), |_| 0);
+        assert!(alone[0].to.is_empty(), "{:?}", alone[0].to);
+        // Sent: the delivery, caused by the message (its parent), proves it.
+        let sent = |seq, turn, parent| {
+            let mut d = event(
+                seq,
+                "router",
+                &["codex"],
+                Kind::Delivery,
+                json!({ "status": "sent" }),
+            );
+            d.turn = Some(turn);
+            d.parent = Some(parent);
+            d
+        };
+        let both = entries(&[msg.clone(), sent(2, 1, 1)], |_| 0);
+        let ids = |e: &Entry| e.to.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&both[0]), ["codex"]);
+        // An ask in that turn reached codex: its delivery's parent is the ask, its turn the
+        // root message. The ask counts as delivered; the refused message still does not.
+        let mut ask = event(
+            3,
+            "claude",
+            &["codex"],
+            Kind::Handoff,
+            json!({ "type": "ASK", "prompt": "q" }),
+        );
+        ask.turn = Some(1);
+        let listed = entries(&[msg, ask, sent(4, 1, 3)], |_| 0);
+        assert!(
+            listed[0].to.is_empty(),
+            "the message itself was never delivered"
+        );
+        assert_eq!(ids(&listed[1]), ["codex"]);
     }
 
     #[test]

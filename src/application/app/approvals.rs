@@ -21,7 +21,10 @@ impl App {
         {
             request.rule = None;
         }
-        let grant = identity.as_ref().and_then(|ident| {
+        // A grant answers only the current writer: a turn still running after the writer moved
+        // on is asked again (ADR 0018).
+        let writer = self.registry.writer() == Some(id);
+        let grant = identity.as_ref().filter(|_| writer).and_then(|ident| {
             self.grants
                 .iter()
                 .find(|g| {
@@ -59,6 +62,25 @@ impl App {
                 ),
             ];
         }
+        // A turn still running after the writer moved on can't be allowed: denied now, logged
+        // as expired, rather than a card the owner can't answer while it waits (ADR 0018).
+        if !writer {
+            self.push(
+                "roundtable",
+                format!("{id}: {} expired: no longer the writer", request.summary),
+                LineKind::Info,
+            );
+            return vec![
+                Effect::AnswerApproval {
+                    id: id.into(),
+                    request_id: request.request_id.clone(),
+                    allow: false,
+                    input: request.input.clone(),
+                    message: "expired in roundtable: this model is no longer the writer".into(),
+                },
+                self.approval_event(id, &request, "expired", "registry", None, link),
+            ];
+        }
         let key = self.next_key();
         let text = card(&request, "waiting");
         self.push(&format!("{id} asks"), text, LineKind::Approval(key));
@@ -81,7 +103,8 @@ impl App {
         // Bound to the destination that asked: a repointed participant gets no answer from
         // a card shown for another.
         let current = self.registry.get(&p.id).map(|x| x.identity.clone());
-        let repointed = current != p.identity;
+        // Expired too when it is no longer the writer: only the writer edits (ADR 0017, 0018).
+        let repointed = current != p.identity || self.registry.writer() != Some(p.id.as_str());
         let allow = allow && !repointed;
         let grant = (allow && for_thread)
             .then(|| p.request.rule.clone())
@@ -97,7 +120,7 @@ impl App {
             });
         }
         let state = match (repointed, allow, &grant) {
-            (true, ..) => "expired: the model was repointed".to_string(),
+            (true, ..) => "expired: the model was repointed or is no longer the writer".to_string(),
             (_, true, Some((rule, _))) => {
                 format!("allowed in this thread: `{}({rule})`", p.request.tool)
             }
@@ -115,7 +138,9 @@ impl App {
                 allow,
                 input: p.request.input.clone(),
                 message: if repointed {
-                    "expired in roundtable: this model was repointed before the answer".into()
+                    "expired in roundtable: this model was repointed or stopped being the writer \
+                     before the answer"
+                        .into()
                 } else {
                     "denied by the owner in roundtable".into()
                 },

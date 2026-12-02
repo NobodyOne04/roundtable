@@ -669,6 +669,22 @@ fn entry(app: &App, from: &str, to: &[&str], text: &str) -> crate::log::Entry {
     }
 }
 
+/// What the loop does after writing a handoff's intent: `HandoffSaved` with its key. The
+/// intent's own effects come first, then what the app started.
+fn saved(app: &mut App, effects: Vec<Effect>) -> Vec<Effect> {
+    let key = effects.iter().find_map(|e| match e {
+        Effect::Record { event, link, .. } if event.payload.get("handoff").is_some() => {
+            Some(link.key)
+        }
+        _ => None,
+    });
+    let mut all = effects;
+    if let Some(key) = key {
+        all.extend(app.update(Event::HandoffSaved(key)));
+    }
+    all
+}
+
 fn records(effects: &[Effect]) -> Vec<&NewEvent> {
     effects
         .iter()
@@ -747,6 +763,7 @@ fn a_handoff_asks_about_unseen_entries_then_summarizes_dispatches_and_switches()
     assert!(type_line(&mut app, "maybe").is_empty());
     app.input.clear();
     let effects = type_line(&mut app, "y");
+    let effects = saved(&mut app, effects);
     let intent = records(&effects)[0];
     assert_eq!(intent.payload["handoff"]["target"], "codex");
     let (prompt, writable) = turn_prompt(&effects, "claude").expect("summary turn");
@@ -792,6 +809,7 @@ fn a_repointed_target_blocks_the_handoff_and_keeps_the_default() {
         entry(&app, "claude", &["user"], "hello"),
     ];
     let effects = app.update(Event::HandoffEntries(Ok(entries)));
+    let effects = saved(&mut app, effects);
     assert!(
         turn_prompt(&effects, "claude").is_some(),
         "nothing unseen: no question"
@@ -820,6 +838,7 @@ fn a_handoff_summary_waits_behind_a_reply_sent_meanwhile() {
         entry(&app, "claude", &["user"], "hello"),
     ];
     let effects = app.update(Event::HandoffEntries(Ok(entries)));
+    let effects = saved(&mut app, effects);
     assert!(
         turn_prompt(&effects, "claude").is_none(),
         "queued, not started over it"
@@ -1925,6 +1944,7 @@ fn a_handoff_summary_never_gets_the_ask_tool() {
         entry(&app, "claude", &["user"], "fixed"),
     ];
     let effects = app.update(Event::HandoffEntries(Ok(entries)));
+    let effects = saved(&mut app, effects);
     assert_eq!(ask_tool(&effects), Some(false), "a handoff turn never asks");
 }
 
@@ -3001,6 +3021,11 @@ fn grants_are_bound_to_the_participant_too() {
     app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
     app.update(key(KeyCode::Char('a'), KeyModifiers::NONE));
     app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    // The twin becomes the writer, so only the participant tells the grant apart.
+    reload(
+        &mut app,
+        &two.replacen("writer = \"claude\"", "writer = \"twin\"", 1),
+    );
     // The twin's own turn, as its seat knows it: same destination, so same identity.
     let identity = app.registry.get("twin").unwrap().identity.clone();
     app.seat_mut("twin").unwrap().turn_identity = Some(identity);
@@ -3184,5 +3209,66 @@ fn stderr_decides_only_when_the_turn_reported_no_error() {
     assert!(
         started(&effects).is_empty(),
         "stderr alone tells a rejection"
+    );
+}
+
+#[test]
+fn a_grant_answers_only_the_current_writer() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "run the tests");
+    app.update(agent("claude", bash("R1", "make test", Some("make:*"))));
+    app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    let effects = app.update(key(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert_eq!(answers(&effects), [("R1".to_string(), true)], "granted");
+    // The writer moves to codex while claude's turn still runs.
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replacen("writer = \"claude\"", "writer = \"codex\"", 1),
+    );
+    let effects = app.update(agent("claude", bash("R2", "make test", None)));
+    assert_eq!(
+        answers(&effects),
+        [("R2".to_string(), false)],
+        "no longer the writer: denied at once, no card it would wait on"
+    );
+    assert_eq!(approval_payloads(&effects)[0]["decision"], "expired");
+    assert!(!app.approving);
+}
+
+#[test]
+fn a_failed_handoff_intent_sends_nothing() {
+    let mut app = App::default();
+    type_line(&mut app, "/handoff codex");
+    let entries = vec![
+        entry(&app, "user", &["claude"], "fix it"),
+        entry(&app, "claude", &["user"], "fixed"),
+    ];
+    let effects = app.update(Event::HandoffEntries(Ok(entries)));
+    assert!(
+        turn_prompt(&effects, "claude").is_none(),
+        "waits for the intent"
+    );
+    let key = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Record { event, link, .. } if event.payload.get("handoff").is_some() => {
+                Some(link.key)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let effects = app.update(Event::HandoffFailed(key));
+    assert!(turn_prompt(&effects, "claude").is_none(), "nothing is sent");
+    assert!(
+        records(&effects)
+            .iter()
+            .any(|e| e.payload.to_string().contains("failed")),
+        "a surviving intent line is closed"
+    );
+    assert!(
+        last_text(&app).contains("could not be recorded"),
+        "{}",
+        last_text(&app)
     );
 }
