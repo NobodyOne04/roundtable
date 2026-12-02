@@ -194,8 +194,7 @@ impl App {
         let Some(saving) = seat.compaction.saving.take() else {
             return vec![];
         };
-        std::sync::Arc::make_mut(&mut seat.history).drain(..saving.covered);
-        seat.compaction.at.drain(..saving.covered);
+        seat.drop_covered(saving.covered);
         seat.compaction.checkpoint = Some((saving.summary, saving.seq));
         self.push("roundtable", saving.line, LineKind::Info);
         vec![]

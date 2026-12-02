@@ -293,8 +293,7 @@ impl App {
                         && let Some(prompt) = prompt
                         && let Some(seat) = self.seat_mut(&e.from.id)
                     {
-                        std::sync::Arc::make_mut(&mut seat.history).push((prompt, text("text")));
-                        seat.compaction.at.push(At::Seq(e.seq));
+                        seat.remember(prompt, text("text"), At::Seq(e.seq));
                     }
                 }
                 // A checkpoint of a destination that is still the same (ADR 0021): its
@@ -310,8 +309,7 @@ impl App {
                             .iter()
                             .take_while(|at| matches!(at, At::Seq(seq) if *seq <= upto))
                             .count();
-                        std::sync::Arc::make_mut(&mut seat.history).drain(..covered);
-                        seat.compaction.at.drain(..covered);
+                        seat.drop_covered(covered);
                         seat.compaction.checkpoint = Some((text("summary"), upto));
                     }
                     self.push("roundtable", text("text"), LineKind::Info);
