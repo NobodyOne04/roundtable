@@ -679,10 +679,17 @@ pub fn set_default(text: &str, id: &str) -> Result<String, String> {
 /// (`str::to_lowercase` writes a word-final sigma as `ς`). The uniqueness check, completion
 /// and mention hints all compare names this way (ADR 0030, 0036).
 pub fn fold(text: &str) -> String {
-    text.chars()
-        .flat_map(char::to_lowercase)
-        .map(|c| if c == 'ς' { 'σ' } else { c })
-        .collect()
+    // shortcut: lowercase plus the two folds people meet in names (final sigma, sharp s), not
+    // Unicode's full case folding table; add a crate if names in other scripts need it.
+    let mut folded = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        match c {
+            'ς' => folded.push('σ'),
+            'ß' => folded.push_str("ss"),
+            c => folded.push(c),
+        }
+    }
+    folded
 }
 
 #[cfg(test)]
@@ -727,6 +734,12 @@ mod tests {
         )
         .unwrap_err();
         assert!(sigma.contains("used twice"), "a final sigma too: {sigma}");
+        let sharp = Registry::parse(
+            "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"Straße\"\n\
+             [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\nname = \"STRASSE\"\n",
+        )
+        .unwrap_err();
+        assert!(sharp.contains("used twice"), "{sharp}");
         let shadow = Registry::parse(
             "[[model]]\nid = \"a\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"b\"\n\
              [[model]]\nid = \"b\"\nkind = \"cli\"\ncmd = \"codex\"\n",

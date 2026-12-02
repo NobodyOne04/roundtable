@@ -122,19 +122,22 @@ pub type Person = (String, String, bool);
 
 use crate::domain::registry::fold;
 
-/// What routing takes as a complete mention (`App::route`): an id as written, enabled or not,
-/// the broadcasts, and an id in another ASCII case unless a display name of several words
-/// starts with that word (then the user may be typing the name, and routing would ask).
-fn is_token(typed: &str, people: &[Person]) -> bool {
+/// Whether the mention word `typed` is complete as routing takes it (`App::route`): an id as
+/// written, enabled or not, the broadcasts, and an id in another ASCII case unless the text
+/// from it on (`rest`) may be a display name of several words that starts with it (then the
+/// user may be typing that name, and routing would ask which one).
+fn is_token(typed: &str, rest: &str, people: &[Person]) -> bool {
     if typed == "all" || typed == "all?" || people.iter().any(|(id, ..)| id == typed) {
         return true;
     }
-    let word = fold(typed);
+    let (word, rest) = (fold(typed), fold(rest));
     people.iter().any(|(id, ..)| id.eq_ignore_ascii_case(typed))
         && !people.iter().any(|(_, name, _)| {
-            fold(name)
+            let name = fold(name);
+            let several = name
                 .strip_prefix(&word)
-                .is_some_and(|after| after.starts_with(char::is_whitespace))
+                .is_some_and(|after| after.starts_with(char::is_whitespace));
+            several && (name.starts_with(&rest) || rest.starts_with(&name))
         })
 }
 
@@ -152,7 +155,7 @@ pub fn mention_start(input: &str, people: &[Person]) -> Option<usize> {
         let end = input[start + 1..]
             .find(char::is_whitespace)
             .map_or(input.len(), |n| start + 1 + n);
-        if !is_token(&input[start + 1..end], people) {
+        if !is_token(&input[start + 1..end], &input[start + 1..], people) {
             return (!input[start..].contains(['\n', '\r'])).then_some(start);
         }
         match input[end..].find(|c: char| !c.is_whitespace()) {
@@ -204,7 +207,7 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
         .split(char::is_whitespace)
         .next()
         .unwrap_or_default();
-    if is_token(first, people) {
+    if is_token(first, mention, people) {
         // Complete, and finished once a space follows; `@all` may still become `@all?`
         // (everyone, nobody edits, ADR 0017), and an id in another case its own spelling.
         if mention == "all" {
@@ -225,7 +228,7 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
     // else is offered in its place, and a disabled one is not offered (names are unique, ADR 0030).
     let typed = fold(mention);
     let exact = people.iter().find(|(id, name, _)| {
-        (one_word && id.eq_ignore_ascii_case(mention)) || fold(name) == typed
+        (one_word && id.eq_ignore_ascii_case(mention)) || (!typed.is_empty() && fold(name) == typed)
     });
     if let Some((id, _, on)) = exact {
         return if *on { vec![format!("@{id}")] } else { vec![] };
@@ -408,6 +411,27 @@ mod tests {
             "a cased id ends its mention"
         );
         assert_eq!(complete("@Codex", &people), ["@codex"]);
+        let people = roster(&[
+            ("codex", "Codex", true),
+            ("claude", "Claude", true),
+            ("rev", "Codex Reviewer", true),
+            ("old", "", false),
+        ]);
+        assert_eq!(
+            complete("@Codex @cl", &people),
+            ["@claude"],
+            "not a way into the name"
+        );
+        assert_eq!(
+            complete("@Codex Re", &people),
+            ["@rev"],
+            "still maybe the name"
+        );
+        assert_eq!(
+            complete("@", &people).len(),
+            5,
+            "an empty name hides no one"
+        );
         let people = roster(&[("osa", "ΟΣΑ", true)]);
         assert_eq!(complete("@ΟΣ", &people), ["@osa"], "folded char by char");
     }

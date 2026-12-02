@@ -142,7 +142,7 @@ impl App {
                             after.is_empty() || after.starts_with(char::is_whitespace)
                         })
                     })
-                    .max_by_key(|p| p.name.len());
+                    .max_by_key(|p| fold(&p.name).len());
                 // Ids are lowercase ASCII (ADR 0027): `@Haiku` is `@haiku`, unless the words
                 // are another participant's name (`@Codex Reviewer`): then the user picks.
                 let by_case = self
