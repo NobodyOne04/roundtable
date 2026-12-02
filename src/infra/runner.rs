@@ -22,9 +22,9 @@ use tracing_subscriber::EnvFilter;
 use crate::adapters::ui::{self, utc_offset_at};
 use crate::agent::{self, AskBridge, Outcome, PEvent, Turn};
 use crate::app::{
-    self as app, App, At, Checks, EditLock, Effect, Event, FileEdit, Link, TaskKey, TestTarget,
-    WIDE,
+    self as app, App, At, Checks, EditLock, Effect, Event, FileEdit, Link, TestTarget, WIDE,
 };
+use crate::domain::turn::TaskKey;
 use crate::mcp::{self, AskAnswer};
 use crate::openai;
 use crate::registry::{self, Adapter, Registry};

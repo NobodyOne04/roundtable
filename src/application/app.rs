@@ -11,7 +11,7 @@ use crate::domain::cli;
 use crate::domain::grants::ApprovalRequest;
 use crate::domain::grants::rule_covers;
 use crate::domain::transcript::{self, NewEvent, Party};
-use crate::domain::turn::{Outcome, PEvent, model_failure_reason};
+use crate::domain::turn::{Outcome, PEvent, TaskKey, model_failure_reason};
 use crate::registry::{Adapter, Participant, Registry};
 
 /// Preflight result per participant id: the CLI version, or why it can't take turns.
@@ -494,14 +494,6 @@ struct Saving {
     seq: u64,
     covered: usize,
     line: String,
-}
-
-/// What the loop's cancel map is keyed by: a participant's turn, or one `/compact` run of
-/// it (ADR 0021), which runs beside its turns.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum TaskKey {
-    Turn(String),
-    Compaction(String, u64),
 }
 
 /// A message waiting for a busy seat (ADR 0007, 0035): a user message, or an `ask`.
