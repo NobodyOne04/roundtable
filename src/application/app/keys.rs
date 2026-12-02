@@ -142,7 +142,7 @@ impl App {
         for id in ids {
             effects.extend(self.settle_queued(&id, "session closing", "refused"));
         }
-        for pending in std::mem::take(&mut self.pending_asks).into_values() {
+        for pending in std::mem::take(&mut self.asks.pending).into_values() {
             effects.push(Effect::Answer {
                 ask: pending.ask,
                 text: "blocked: session closing".into(),

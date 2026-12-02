@@ -2333,7 +2333,7 @@ fn a_note_is_shown_and_starts_nothing() {
             .any(|e| matches!(e, Effect::Record { event, .. }
             if event.payload["type"] == "NOTE" && event.payload["status"] == "shown"))
     );
-    assert!(app.pending_asks.is_empty(), "nothing waits for a reply");
+    assert!(app.asks.pending.is_empty(), "nothing waits for a reply");
 }
 
 #[test]

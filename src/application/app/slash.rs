@@ -160,13 +160,12 @@ impl App {
         self.scroll = 0;
         self.read_only = None;
         self.archived = false;
-        self.requests.clear();
         self.handoff = None;
         self.grants.clear();
         self.briefed.clear();
         // Settled in the old thread, before it closes (ADR 0039).
         let mut effects = self.end_dialogues("the thread was cleared", "refused");
-        self.askers.clear();
+        self.asks.forget_thread();
         effects.push(Effect::NewThread);
         for seat in &mut self.seats {
             seat.session = None;

@@ -112,6 +112,7 @@ impl App {
         let cancelled = self.seats.iter().any(|s| s.id == caller && s.cancelled);
         // A retry of a call already accepted in this turn: the same ask, nothing dispatched.
         if let Some(first) = self
+            .asks
             .requests
             .get(&request)
             .copied()
@@ -177,9 +178,9 @@ impl App {
             LineKind::Handoff,
         );
         if !request.is_empty() {
-            self.requests.insert(request, ask);
+            self.asks.requests.insert(request, ask);
         }
-        self.pending_asks.insert(
+        self.asks.pending.insert(
             handoff_link.key,
             PendingAsk {
                 ask,
@@ -315,7 +316,7 @@ impl App {
 
     /// The loop wrote an accepted ask's record: recheck it, then acknowledge and dispatch it.
     pub(super) fn ask_saved(&mut self, key: u64) -> Vec<Effect> {
-        let Some(pending) = self.pending_asks.remove(&key) else {
+        let Some(pending) = self.asks.pending.remove(&key) else {
             return vec![];
         };
         let PendingAsk {
@@ -362,7 +363,14 @@ impl App {
             .iter()
             .find(|s| s.id == caller)
             .and_then(|s| s.turn_identity.clone());
-        self.askers.insert(key, (caller.clone(), identity, false));
+        self.asks.askers.insert(
+            key,
+            Asker {
+                caller: caller.clone(),
+                identity,
+                void: false,
+            },
+        );
         self.join_dialogue(turn, &caller, key, &prompt);
         let acked = Effect::Answer {
             ask,
@@ -402,7 +410,7 @@ impl App {
 
     /// The loop could not write an accepted ask: it is refused, and nothing starts.
     pub(super) fn ask_failed(&mut self, key: u64) -> Vec<Effect> {
-        let Some(pending) = self.pending_asks.remove(&key) else {
+        let Some(pending) = self.asks.pending.remove(&key) else {
             return vec![];
         };
         vec![Effect::Answer {
@@ -445,6 +453,7 @@ impl App {
         let mut passed = true;
         // It settles its ask in the dialogue once the record is on disk (`reply_saved`).
         let dialogue = self
+            .asks
             .dialogues
             .values_mut()
             .find(|d| d.open.contains_key(&asked.record));
@@ -453,11 +462,17 @@ impl App {
                 // Paired with its question: a continuation in a fresh session still reads it.
                 owed.question = d.open.get(&asked.record).cloned();
                 d.replies.push(owed);
-                self.unsaved.insert(link.key, (d.key, asked.record));
+                self.asks.unsaved.insert(
+                    link.key,
+                    UnsavedReply {
+                        dialogue: d.key,
+                        ask: asked.record,
+                    },
+                );
             }
             None => {
-                let (asker, void) = match self.askers.get(&asked.record) {
-                    Some((_, identity, void)) => (identity.clone(), *void),
+                let (asker, void) = match self.asks.askers.get(&asked.record) {
+                    Some(a) => (a.identity.clone(), a.void),
                     None => (None, true),
                 };
                 passed = !void && asker.is_some() && asker == to_party.identity;
@@ -471,7 +486,7 @@ impl App {
                 }
             }
         }
-        self.askers.remove(&asked.record);
+        self.asks.askers.remove(&asked.record);
         let (status, refused, text) = if passed {
             (status.to_string(), refused, text)
         } else {
@@ -491,10 +506,10 @@ impl App {
 
     /// A reply is on disk: its ask is settled, and its caller may conclude (ADR 0039).
     pub(super) fn reply_saved(&mut self, key: u64) -> Vec<Effect> {
-        let Some((dialogue, ask)) = self.unsaved.remove(&key) else {
+        let Some(UnsavedReply { dialogue, ask }) = self.asks.unsaved.remove(&key) else {
             return vec![];
         };
-        if let Some(d) = self.dialogues.get_mut(&dialogue) {
+        if let Some(d) = self.asks.dialogues.get_mut(&dialogue) {
             d.open.remove(&ask);
         }
         self.wake(dialogue)
@@ -503,10 +518,10 @@ impl App {
     /// A reply could not be written: its dialogue does not conclude on it. It stays until its
     /// turn ends, so an ask that turn was answering settles as failed too.
     pub(super) fn reply_failed(&mut self, key: u64) -> Vec<Effect> {
-        let Some((dialogue, ask)) = self.unsaved.remove(&key) else {
+        let Some(UnsavedReply { dialogue, ask }) = self.asks.unsaved.remove(&key) else {
             return vec![];
         };
-        if let Some(d) = self.dialogues.get_mut(&dialogue) {
+        if let Some(d) = self.asks.dialogues.get_mut(&dialogue) {
             d.open.remove(&ask);
             d.failed = Some(("a reply could not be recorded".into(), "failed".into()));
         }
@@ -657,11 +672,11 @@ impl App {
         // A turn that asked concludes once its asks are answered (ADR 0039); an ask it was
         // answering itself waits for that conclusion. A failed or interrupted turn does not
         // conclude: its replies go to its next prompt, as before.
-        if let Some(mut d) = self.dialogues.remove(&turn) {
+        if let Some(mut d) = self.asks.dialogues.remove(&turn) {
             if outcome == Outcome::Complete && !cancelled {
                 d.exited = true;
                 d.answering = answering;
-                self.dialogues.insert(turn, d);
+                self.asks.dialogues.insert(turn, d);
                 return self.wake(turn);
             }
             self.keep_replies(&mut d);
@@ -711,7 +726,8 @@ impl App {
             failed: None,
             reserved: 0,
         };
-        self.dialogues
+        self.asks
+            .dialogues
             .entry(turn)
             .or_insert(dialogue)
             .open
@@ -722,13 +738,14 @@ impl App {
     /// caller runs once more, read-only, at its own depth, after what the user already sent it.
     pub(super) fn wake(&mut self, key: u64) -> Vec<Effect> {
         if !self
+            .asks
             .dialogues
             .get(&key)
             .is_some_and(|d| d.exited && d.open.is_empty())
         {
             return vec![];
         }
-        let Some(d) = self.dialogues.remove(&key) else {
+        let Some(d) = self.asks.dialogues.remove(&key) else {
             return vec![];
         };
         if let Some((why, status)) = d.failed.clone() {
@@ -916,7 +933,7 @@ impl App {
     /// Ends every dialogue (Esc, a new thread, quitting): nothing concludes; an ask a caller
     /// was answering settles with `status` (ADR 0039).
     pub(super) fn end_dialogues(&mut self, why: &str, status: &str) -> Vec<Effect> {
-        self.unsaved.clear();
+        self.asks.unsaved.clear();
         self.end_dialogues_of(None, why, status)
     }
 
@@ -928,6 +945,7 @@ impl App {
         status: &str,
     ) -> Vec<Effect> {
         let keys: Vec<u64> = self
+            .asks
             .dialogues
             .values()
             .filter(|d| caller.is_none_or(|c| d.caller == c))
@@ -935,7 +953,7 @@ impl App {
             .collect();
         let mut effects = vec![];
         for key in keys {
-            let Some(mut d) = self.dialogues.remove(&key) else {
+            let Some(mut d) = self.asks.dialogues.remove(&key) else {
                 continue;
             };
             if d.exited {
@@ -945,7 +963,7 @@ impl App {
                 // settles through the same refusal, once (`wake`).
                 d.open.clear();
                 d.failed = Some((why.into(), status.into()));
-                self.dialogues.insert(key, d);
+                self.asks.dialogues.insert(key, d);
             }
         }
         effects
