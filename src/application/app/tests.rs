@@ -2104,6 +2104,32 @@ fn esc_read_after_a_nested_askers_exit_still_interrupts_its_ask() {
 }
 
 #[test]
+fn the_talk_budget_counts_model_to_model_turns_only() {
+    let usage = |input| PEvent::Usage {
+        input,
+        output: 400,
+        cost_usd: None,
+        estimated: false,
+    };
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    // The reply to the user is big (Claude Code's own prompt), and not talk.
+    step(&mut app, agent("claude", usage(81_000)));
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    step(&mut app, agent("codex", usage(18_000)));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(
+        turn_prompt(&effects, "claude").is_some(),
+        "{}",
+        last_text(&app)
+    );
+    // The asked turn counted (with the continuation's estimate); the reply to the user not.
+    let used = app.origins.values().map(|o| o.1).max().unwrap_or(0);
+    assert!((18_400..81_000).contains(&used), "{used}");
+}
+
+#[test]
 fn a_model_that_may_ask_is_told_whom_once_per_thread() {
     let mut app = App::default();
     let effects = type_line(&mut app, "@claude hi");
