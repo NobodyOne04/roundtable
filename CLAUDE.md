@@ -27,7 +27,7 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 - `src/infra/writer_lock.rs`: checkout resolution (git root, git dir) and the writer lock and crash marker (ADR 0012).
 - `src/infra/transcript.rs`: transcript files, single-instance lock, atomic writes (ADR 0010).
 - `src/application/app.rs`: `App` state, `Event`, `Effect` and `App::update`, the only place state changes (ADR 0002).
-- `src/application/app/*.rs`: the rest of `impl App`, one file per feature (`keys`, `views`, `slash`, `models`, `turns`, `asks`, `approvals`, `compaction`, `handoff`); methods used across files are `pub(super)`. A new feature method goes in its feature's file.
+- `src/application/app/*.rs`: the rest of `impl App`, one file per feature (`keys`, `views`, `slash`, `threads` (`/resume`), `models`, `turns`, `asks`, `approvals`, `compaction`, `handoff`); methods used across files are `pub(super)`. A new feature method goes in its feature's file.
 - `.github/workflows/check.yml`: CI (fmt, clippy, layer check, nextest), required check `check` on `main`.
 - `rust-toolchain.toml`: pinned toolchain.
 - `docs/adr/`: architecture decisions (`NNNN-title.adr`), index and statuses in `docs/adr/README.md`.
