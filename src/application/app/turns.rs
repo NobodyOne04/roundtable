@@ -295,9 +295,10 @@ impl App {
         let note = ask_tool.then(|| self.table_note(&p.id));
         let mut brief = None;
         if let Some(note) = &note
-            && self.briefed.get(&p.id) != Some(note)
+            && self.briefed.get(&p.id) != Some(&(p.identity.clone(), note.clone()))
         {
-            self.briefed.insert(p.id.clone(), note.clone());
+            self.briefed
+                .insert(p.id.clone(), (p.identity.clone(), note.clone()));
             let link = Link {
                 key: self.next_key(),
                 turn: origin,

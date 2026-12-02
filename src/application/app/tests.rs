@@ -2039,6 +2039,27 @@ fn talk_off_while_a_nested_asker_runs_settles_its_ask_as_refused_once() {
 }
 
 #[test]
+fn esc_read_after_a_nested_askers_exit_still_interrupts_its_ask() {
+    let mut app = App::default();
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("codex = [] }", "codex = [\"claude\"] }"),
+    );
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    ask(&mut app, 2, "codex", "claude");
+    app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    // Codex's CLI had already finished: its end arrives as complete.
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    let status: Vec<_> = records(&effects)
+        .into_iter()
+        .filter(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1)
+        .map(|e| e.payload["status"].clone())
+        .collect();
+    assert_eq!(status, [json!("interrupted")]);
+}
+
+#[test]
 fn a_model_that_may_ask_is_told_whom_once_per_thread() {
     let mut app = App::default();
     let effects = type_line(&mut app, "@claude hi");

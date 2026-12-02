@@ -826,7 +826,8 @@ pub struct App {
     /// other (ADR 0039).
     askers: BTreeMap<u64, Option<String>>,
     /// The note each participant was last given about the table, recorded on change (ADR 0039).
-    briefed: BTreeMap<String, String>,
+    /// Keyed by id, with the destination it went to: a repointed model is told afresh.
+    briefed: BTreeMap<String, (String, String)>,
     /// Accepted asks by their call (turn token and request id): a retry is the same ask.
     requests: BTreeMap<String, u64>,
     /// The thread restarted with asks still open: no new message is accepted (decision 13).

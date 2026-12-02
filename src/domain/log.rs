@@ -142,8 +142,9 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
             Kind::Handoff => e.payload["type"] != "REPLY",
             _ => false,
         };
-        // A nested draft never reached its asker: the conclusion did (ADR 0039).
-        let to = if e.payload["draft"] == true {
+        // A model's answer to another model is never proof that the asker saw it: a draft is
+        // withheld, and a reply may never reach the asker's next prompt (ADR 0039, 0020).
+        let to = if e.kind == Kind::Msg && e.from.id != "user" && !to.is_empty() && to != ["user"] {
             vec![]
         } else if reached {
             e.to.iter()
@@ -315,6 +316,18 @@ mod tests {
             "the message itself was never delivered"
         );
         assert_eq!(ids(&listed[1]), ["codex"]);
+    }
+
+    #[test]
+    fn a_models_answer_to_another_is_never_counted_as_seen() {
+        let reply = event(
+            1,
+            "codex",
+            &["claude"],
+            Kind::Msg,
+            json!({ "text": "looks fine", "status": "complete" }),
+        );
+        assert!(entries(&[reply], |_| 0)[0].to.is_empty());
     }
 
     #[test]

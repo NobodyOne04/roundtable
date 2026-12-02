@@ -180,8 +180,9 @@ impl App {
             .iter()
             .filter(|e| e.kind == transcript::Kind::Brief)
             .filter_map(|e| {
-                let to = e.to.first()?.id.clone();
-                Some((to, e.payload["text"].as_str()?.to_string()))
+                let to = e.to.first()?;
+                let text = e.payload["text"].as_str()?.to_string();
+                Some((to.id.clone(), (to.identity.clone()?, text)))
             })
             .collect();
         // Replies to asks of the old thread reach no one in the new one.

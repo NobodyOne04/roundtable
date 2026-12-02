@@ -656,6 +656,12 @@ impl App {
             self.keep_replies(&mut d);
         }
         if let (Some(ask), Some(caller)) = (answering, asked_by) {
+            // Esc that came after the CLI exited but before its end was read still interrupts.
+            let outcome = if cancelled && outcome == Outcome::Complete {
+                Outcome::Interrupted
+            } else {
+                outcome
+            };
             let (text, refused, status) = match outcome {
                 Outcome::Complete => (text.to_string(), false, "done"),
                 Outcome::Interrupted => (
@@ -881,9 +887,13 @@ impl App {
         why: &str,
         status: &str,
     ) -> Vec<Effect> {
-        // What a queued continuation reserved goes back to its message.
-        let used = self.origins.entry(d.origin).or_default();
-        used.1 = used.1.saturating_sub(std::mem::take(&mut d.reserved));
+        // What a queued continuation reserved, its turn and its tokens, goes back to its message.
+        let reserved = std::mem::take(&mut d.reserved);
+        if reserved > 0 {
+            let used = self.origins.entry(d.origin).or_default();
+            used.0 = used.0.saturating_sub(1);
+            used.1 = used.1.saturating_sub(reserved);
+        }
         self.push(
             &format!("{}{}", indent(d.depth), d.caller),
             format!("no conclusion: {why}"),
