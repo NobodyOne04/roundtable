@@ -142,10 +142,13 @@ fn is_token(typed: &str, rest: &str, people: &[Person]) -> bool {
         let name = fold(name);
         // Another's name that is this word (another spelling of it), or any name that starts
         // with it and goes on.
-        let several = (name == word && !id.eq_ignore_ascii_case(typed))
-            || name
-                .strip_prefix(&word)
-                .is_some_and(|after| after.starts_with(char::is_whitespace));
+        // Its own names don't compete: routing takes the id either way.
+        let other = !id.eq_ignore_ascii_case(typed);
+        let several = other
+            && (name == word
+                || name
+                    .strip_prefix(&word)
+                    .is_some_and(|after| after.starts_with(char::is_whitespace)));
         let fits = name.starts_with(&rest)
             || rest
                 .strip_prefix(&name)
@@ -290,7 +293,11 @@ pub fn complete(input: &str, people: &[Person]) -> Vec<String> {
     if let Some((id, _, true)) = literal {
         return vec![format!("@{id}")];
     }
-    let disabled_literal = literal.is_some();
+    // A disabled name typed exactly, in any case: no other name is offered in its place.
+    let disabled_literal = literal.is_some()
+        || exact
+            .iter()
+            .any(|(_, name, on)| !*on && !typed.is_empty() && fold(name) == typed);
     let mut exact: Vec<&Person> = exact.into_iter().filter(|(_, _, on)| *on).collect();
     if !disabled_literal && !exact.is_empty() {
         // An id that differs only in ASCII case first: Enter would take it (ADR 0027).
@@ -452,7 +459,7 @@ mod tests {
             ("rev", "Codex Reviewer", true),
             ("kit", "Kit", true),
             ("k", "K", true),
-            ("big", "Big\u{a0}Reviewer", true),
+            ("bigr", "Big\u{a0}Reviewer", true),
         ]);
         assert!(
             complete("@all? ", &people).is_empty(),
@@ -467,7 +474,7 @@ mod tests {
         assert_eq!(complete("@K", &people), ["@k"], "the id routing would take");
         assert_eq!(
             complete("@Big\u{a0}Re", &people),
-            ["@big"],
+            ["@bigr"],
             "a non-breaking space"
         );
         assert_eq!(mention_start("@codex\n@Codex Rev", &people), Some(7));
@@ -538,6 +545,16 @@ mod tests {
             complete("@cod", &hidden),
             ["@codex"],
             "a disabled name hides no id"
+        );
+        let own = roster(&[("codex", "Codex Reviewer", true)]);
+        assert!(
+            complete("@Codex Reviewer", &own).is_empty(),
+            "its own name: the prompt stays"
+        );
+        let old = roster(&[("old", "Review", false), ("pro", "Review Pro", true)]);
+        assert!(
+            complete("@review", &old).is_empty(),
+            "a disabled name in any case"
         );
         let home = roster(&[("r", "Research @Home", true), ("home", "Home", true)]);
         assert_eq!(
