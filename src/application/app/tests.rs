@@ -116,6 +116,32 @@ fn routes_by_mention_with_the_registry_default() {
 }
 
 #[test]
+fn mentions_ignore_case_and_a_display_name_points_to_the_id() {
+    let mut app = App::default();
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replacen(
+            "id = \"codex\"",
+            "id = \"codex\"\nname = \"Big Reviewer\"",
+            1,
+        ),
+    );
+    assert_eq!(started(&type_line(&mut app, "@Codex review")), ["codex"]);
+    app.input.clear();
+    // Routing takes the id, never the name (ADR 0030): the name only says which id it is.
+    assert!(type_line(&mut app, "@bigreviewer hi").is_empty());
+    assert_eq!(
+        last_text(&app),
+        "no one called @bigreviewer: Big Reviewer is @codex"
+    );
+    app.input.clear();
+    assert!(
+        type_line(&mut app, "@ALL hi").is_empty(),
+        "broadcasts stay exact"
+    );
+}
+
+#[test]
 fn bad_input_is_kept_and_explained() {
     let mut app = App::default();
     assert!(type_line(&mut app, "@gemini hi").is_empty());

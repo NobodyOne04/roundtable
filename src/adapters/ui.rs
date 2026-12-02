@@ -76,7 +76,18 @@ pub fn draw(frame: &mut Frame, app: &App) -> usize {
                 } else {
                     Style::new().add_modifier(Modifier::DIM)
                 };
-                Line::styled(c.clone(), style)
+                // A mention shows the name it is known by in the chat (ADR 0036).
+                let name = c.strip_prefix('@').and_then(|id| app.display_name(id));
+                match name {
+                    Some(name) => Line::from(vec![
+                        Span::styled(c.clone(), style),
+                        Span::styled(
+                            format!("  {name}"),
+                            Style::new().add_modifier(Modifier::DIM),
+                        ),
+                    ]),
+                    None => Line::styled(c.clone(), style),
+                }
             })
             .collect();
         let popup = Paragraph::new(items).block(

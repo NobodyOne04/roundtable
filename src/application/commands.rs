@@ -118,8 +118,10 @@ pub fn help() -> String {
 }
 
 /// Completions for what is typed: a command name at the start, a participant id after a
-/// command that takes one, or a mention (`@`) among the leading mentions.
-pub fn complete(input: &str, ids: &[String]) -> Vec<String> {
+/// command that takes one, or a mention (`@`) among the leading mentions. `people` are
+/// (id, display name): a participant is found by either, case-insensitively, and always
+/// completes to its id, which is what routes (ADR 0030, 0036).
+pub fn complete(input: &str, people: &[(String, String)]) -> Vec<String> {
     let words: Vec<&str> = input.split(' ').collect();
     let last = *words.last().unwrap_or(&"");
     if words.len() == 1 && last.starts_with('/') {
@@ -138,21 +140,34 @@ pub fn complete(input: &str, ids: &[String]) -> Vec<String> {
                 _
             ]
     );
-    if takes_id {
-        return ids
+    // Typed exactly, an id is complete; any other spelling completes to it.
+    let found = |typed: &str| -> Vec<String> {
+        let lower = typed.to_lowercase();
+        people
             .iter()
-            .filter(|id| id.starts_with(last) && id.as_str() != last)
-            .cloned()
-            .collect();
+            .filter(|(id, name)| {
+                let name = name.to_lowercase();
+                id != typed
+                    && (id.starts_with(&lower)
+                        || name.starts_with(&lower)
+                        || name.replace(' ', "").starts_with(&lower))
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    if takes_id {
+        return found(last);
     }
     let all_mentions = words[..words.len() - 1].iter().all(|w| w.starts_with('@'));
     if all_mentions && let Some(partial) = last.strip_prefix('@') {
-        return ids
-            .iter()
-            .map(String::as_str)
-            // `@all?`: everyone, nobody edits (ADR 0017).
-            .chain(["all", "all?"])
-            .filter(|id| id.starts_with(partial) && *id != partial)
+        // `@all?`: everyone, nobody edits (ADR 0017).
+        let all = ["all", "all?"]
+            .into_iter()
+            .filter(|all| all.starts_with(partial) && *all != partial)
+            .map(String::from);
+        return found(partial)
+            .into_iter()
+            .chain(all)
             .map(|id| format!("@{id}"))
             .collect();
     }
@@ -163,8 +178,10 @@ pub fn complete(input: &str, ids: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn ids() -> Vec<String> {
-        vec!["claude".into(), "codex".into(), "llama".into()]
+    fn ids() -> Vec<(String, String)> {
+        ["claude", "codex", "llama"]
+            .map(|id| (id.to_string(), id.to_string()))
+            .to_vec()
     }
 
     #[test]
@@ -188,5 +205,26 @@ mod tests {
             "only leading mentions route"
         );
         assert!(complete("/models", &ids()).is_empty(), "already complete");
+    }
+
+    #[test]
+    fn completes_by_display_name_to_the_id() {
+        let people: Vec<(String, String)> =
+            [("claude", "Opus"), ("opus2", "Opus 2"), ("haiku", "Haiku")]
+                .map(|(id, name)| (id.to_string(), name.to_string()))
+                .to_vec();
+        assert_eq!(complete("@Op", &people), ["@claude", "@opus2"]);
+        assert_eq!(
+            complete("@opus2", &people),
+            Vec::<String>::new(),
+            "already the id"
+        );
+        assert_eq!(
+            complete("@Haiku", &people),
+            ["@haiku"],
+            "case is not the id's"
+        );
+        assert_eq!(complete("@haiku", &people), Vec::<String>::new());
+        assert_eq!(complete("/model use opus", &people), ["claude", "opus2"]);
     }
 }

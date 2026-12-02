@@ -97,14 +97,22 @@ impl App {
     }
 
     /// What `Tab` would complete the input to (ADR 0008), for the popup.
+    /// The name a participant is shown by in the chat, when it isn't its id (ADR 0036).
+    pub fn display_name(&self, id: &str) -> Option<&str> {
+        self.registry
+            .get(id)
+            .map(|p| p.name.as_str())
+            .filter(|name| *name != id)
+    }
+
     pub fn completions(&self) -> Vec<String> {
-        let ids: Vec<String> = self
+        let people: Vec<(String, String)> = self
             .registry
             .participants
             .iter()
             .filter(|p| p.enabled)
-            .map(|p| p.id.clone())
+            .map(|p| (p.id.clone(), p.name.clone()))
             .collect();
-        crate::commands::complete(&self.input, &ids)
+        crate::commands::complete(&self.input, &people)
     }
 }

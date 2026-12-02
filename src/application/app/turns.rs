@@ -125,10 +125,20 @@ impl App {
             if name == "all" || name == "all?" {
                 read_only |= name == "all?";
                 targets.extend(self.everyone());
-            } else if self.registry.get(name).is_some() {
-                targets.push(name.into());
+            } else if let Some(p) = self.registry.get(&name.to_lowercase()) {
+                // Ids are lowercase (ADR 0027): `@Haiku` is `@haiku`.
+                targets.push(p.id.clone());
             } else {
-                return Err(format!("no one called @{name}"));
+                // Routing takes the id, never the name (ADR 0030); the name only helps find it.
+                let lower = name.to_lowercase();
+                let named = self.registry.participants.iter().find(|p| {
+                    let shown = p.name.to_lowercase();
+                    shown == lower || shown.replace(' ', "") == lower
+                });
+                return Err(match named {
+                    Some(p) => format!("no one called @{name}: {} is @{}", p.name, p.id),
+                    None => format!("no one called @{name}"),
+                });
             }
             rest = mention[end..].trim_start();
         }

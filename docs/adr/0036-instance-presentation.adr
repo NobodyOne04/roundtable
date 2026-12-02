@@ -37,4 +37,6 @@ history where an instance has been removed. Adding and removing are in
 - Built: each context block shows the name, the `@id` it routes by, the model, and its state.
 - Built: a removed instance shows `name (removed)` in history. The name is kept in the removal
   record; a removal made before this build shows the id.
-- Not yet: completion offering names beside ids. Routing is still by id only.
+- Built (2026-12-03): `@` completion finds a participant by its id or its name, case-insensitively,
+  shows the name beside the `@id` and inserts the id. Routing is by id only; it ignores case
+  (ids are lowercase), and a display name typed as a mention is answered with the id it routes by.
