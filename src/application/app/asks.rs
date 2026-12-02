@@ -434,41 +434,84 @@ impl App {
         };
         // An ask its caller's turn waits on goes to that dialogue (ADR 0039); any other reply,
         // a late one included, to the caller's next prompt.
-        let dialogue = self
-            .dialogues
-            .values_mut()
-            .find(|d| d.open.contains(&asked.record));
-        let woken = match dialogue {
-            Some(d) => {
-                d.open.remove(&asked.record);
-                d.replies.push(owed);
-                Some(d.key)
-            }
-            None => {
-                if let Some(seat) = self.seat_mut(caller) {
-                    seat.inbox.push(owed);
-                }
-                None
-            }
-        };
         // Linked like the ask it answers: its turn, and the delivery of the replying seat.
         let link = Link {
             key: self.next_key(),
             turn: origin,
             parent: asked.record,
         };
+        // It settles its ask in the dialogue once the record is on disk (`reply_saved`).
+        let dialogue = self
+            .dialogues
+            .values_mut()
+            .find(|d| d.open.contains(&asked.record));
+        match dialogue {
+            Some(d) => {
+                d.replies.push(owed);
+                self.unsaved.insert(link.key, (d.key, asked.record));
+            }
+            None => {
+                if let Some(seat) = self.seat_mut(caller) {
+                    seat.inbox.push(owed);
+                }
+            }
+        }
         let (from_party, to_party) = (self.party(from), self.party(caller));
-        // The reply is written before its caller is woken: the continuation follows it.
-        let mut effects = vec![record(
+        vec![record(
             from_party,
             vec![to_party],
             transcript::Kind::Handoff,
             json!({ "schema": 1, "run": self.run, "type": "REPLY", "ask": asked.ask, "depth": asked.depth, "status": status, "refused": refused, "text": text }),
         )
         .durable()
-        .linked(link)];
-        if let Some(key) = woken {
-            effects.extend(self.wake(key));
+        .linked(link)]
+    }
+
+    /// A reply is on disk: its ask is settled, and its caller may conclude (ADR 0039).
+    pub(super) fn reply_saved(&mut self, key: u64) -> Vec<Effect> {
+        let Some((dialogue, ask)) = self.unsaved.remove(&key) else {
+            return vec![];
+        };
+        if let Some(d) = self.dialogues.get_mut(&dialogue) {
+            d.open.remove(&ask);
+        }
+        self.wake(dialogue)
+    }
+
+    /// A reply could not be written: its dialogue does not conclude on it.
+    pub(super) fn reply_failed(&mut self, key: u64) -> Vec<Effect> {
+        let Some((dialogue, _)) = self.unsaved.remove(&key) else {
+            return vec![];
+        };
+        match self.dialogues.remove(&dialogue) {
+            Some(d) => self.no_conclusion(d, "a reply could not be recorded", "failed"),
+            None => vec![],
+        }
+    }
+
+    /// Gives `d`'s replies back to its caller for its next prompt, unless the caller now
+    /// points elsewhere: they were meant for the model that asked (ADR 0039).
+    fn keep_replies(&mut self, d: &mut Dialogue) {
+        let same = self.registry.get(&d.caller).map(|p| &p.identity) == d.identity.as_ref();
+        if let Some(seat) = self.seat_mut(&d.caller).filter(|_| same) {
+            seat.inbox.append(&mut d.replies);
+        }
+    }
+
+    /// `/talk off` (ADR 0039): no dialogue concludes, and none waits to.
+    pub(super) fn talk_off(&mut self) -> Vec<Effect> {
+        let mut effects = self.end_dialogues("talk between models is off", "refused");
+        let ids: Vec<String> = self.seats.iter().map(|s| s.id.clone()).collect();
+        for id in ids {
+            let Some(seat) = self.seat_mut(&id) else {
+                continue;
+            };
+            let (waiting, rest): (VecDeque<Queued>, VecDeque<Queued>) =
+                seat.queue.drain(..).partition(|q| q.conclusion.is_some());
+            seat.queue = rest;
+            for d in waiting.into_iter().filter_map(|q| q.conclusion) {
+                effects.extend(self.no_conclusion(*d, "talk between models is off", "refused"));
+            }
         }
         effects
     }
@@ -593,9 +636,7 @@ impl App {
                 self.dialogues.insert(turn, d);
                 return self.wake(turn);
             }
-            if let Some(seat) = self.seat_mut(id) {
-                seat.inbox.append(&mut d.replies);
-            }
+            self.keep_replies(&mut d);
         }
         if let (Some(ask), Some(caller)) = (answering, asked_by) {
             let (text, refused, status) = match outcome {
@@ -660,12 +701,13 @@ impl App {
         let Some(d) = self.dialogues.remove(&key) else {
             return vec![];
         };
-        let mut prompt = fenced(&d.replies);
-        prompt.push_str(&format!(
+        // The replies go in front through the inbox, so a turn that never reaches the CLI keeps
+        // them (ADR 0035).
+        let prompt = format!(
             "[roundtable: the replies above answer every ask you sent while answering the \
              message below. Finish your answer now. This turn is read-only.]\n\n{}",
             d.prompt
-        ));
+        );
         let Some(seat) = self.seats.iter().find(|s| s.id == d.caller) else {
             return self.no_conclusion(d, "its seat is gone", "refused");
         };
@@ -723,14 +765,19 @@ impl App {
             Some(format!("{} now points to another model", d.caller))
         } else if let Some(why) = entry.and_then(|p| self.availability(p).err()) {
             Some(format!("{} is unavailable: {why}", d.caller))
-        } else if d.replies.iter().any(|r| r.status == "interrupted") {
-            Some("interrupted by you".into())
         } else if turns >= talk.max_turns {
             Some(format!(
                 "turn limit reached ({} model-to-model turns per message)",
                 talk.max_turns
             ))
-        } else if tokens + crate::domain::compaction::estimate(prompt) >= talk.budget_tokens {
+        } else if tokens
+            + crate::domain::compaction::estimate(prompt)
+            + d.replies
+                .iter()
+                .map(|r| crate::domain::compaction::estimate(&r.text))
+                .sum::<u64>()
+            >= talk.budget_tokens
+        {
             Some(format!(
                 "token budget used up ({} per message)",
                 talk.budget_tokens
@@ -755,8 +802,16 @@ impl App {
             self.origins.entry(d.origin).or_default().0 += 1;
         }
         let replies: Vec<u64> = d.replies.iter().map(|r| r.ask).collect();
+        // Only this dialogue's replies go with it: others wait for the next prompted turn.
+        let others = self
+            .seat_mut(&p.id)
+            .map(|s| std::mem::replace(&mut s.inbox, d.replies.clone()))
+            .unwrap_or_default();
         // Its delivery descends from the asking turn's, and names the replies it used up.
         let mut effects = under_record(self.start(p, prompt, false, d.origin), d.key);
+        if let Some(seat) = self.seat_mut(&p.id) {
+            seat.inbox.extend(others);
+        }
         for e in &mut effects {
             if let Effect::Record { event, .. } = e
                 && event.kind == transcript::Kind::Delivery
@@ -802,9 +857,7 @@ impl App {
             LineKind::Info,
         );
         let caller = d.caller.clone();
-        if let Some(seat) = self.seat_mut(&caller) {
-            seat.inbox.append(&mut d.replies);
-        }
+        self.keep_replies(&mut d);
         let link = Link {
             key: self.next_key(),
             turn: d.origin,
@@ -832,11 +885,10 @@ impl App {
     /// was answering settles with `status` (ADR 0039).
     pub(super) fn end_dialogues(&mut self, why: &str, status: &str) -> Vec<Effect> {
         let all = std::mem::take(&mut self.dialogues);
+        self.unsaved.clear();
         let mut effects = vec![];
         for mut d in all.into_values() {
-            if let Some(seat) = self.seat_mut(&d.caller) {
-                seat.inbox.append(&mut d.replies);
-            }
+            self.keep_replies(&mut d);
             if let Some(a) = d.answering {
                 let caller = d.caller.clone();
                 effects.extend(self.owe_reply(

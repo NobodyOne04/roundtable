@@ -1556,6 +1556,23 @@ fn ask_tool(effects: &[Effect]) -> Option<bool> {
     })
 }
 
+/// One event, then the loop's confirmation of every REPLY it wrote (ADR 0039), as the runner
+/// sends `ReplySaved` after each write.
+fn step(app: &mut App, event: Event) -> Vec<Effect> {
+    let mut effects = app.update(event);
+    let mut i = 0;
+    while i < effects.len() {
+        if let Effect::Record { event, link, .. } = &effects[i]
+            && event.payload["type"] == "REPLY"
+        {
+            let more = app.update(Event::ReplySaved(link.key));
+            effects.extend(more);
+        }
+        i += 1;
+    }
+    effects
+}
+
 #[test]
 fn claude_asks_codex_and_gets_its_answer() {
     let mut app = App::default();
@@ -1583,8 +1600,11 @@ fn claude_asks_codex_and_gets_its_answer() {
             .any(|l| l.who == "  claude → codex" && l.kind == LineKind::Handoff),
         "a sub-thread starts one step in (ADR 0039)"
     );
-    app.update(agent("codex", PEvent::Message("looks fine".into())));
-    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    step(
+        &mut app,
+        agent("codex", PEvent::Message("looks fine".into())),
+    );
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     assert!(
         answer(&effects).is_none(),
         "acknowledged at ask time, not again"
@@ -1605,7 +1625,7 @@ fn claude_asks_codex_and_gets_its_answer() {
     assert!(app.lines.iter().any(|l| l.who == "  codex → claude"));
     // Claude's turn ends with its ask answered: it concludes at once, read-only, at depth 0,
     // with the reply and the message it was answering (ADR 0039).
-    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
     let (prompt, writable) = turn_prompt(&effects, "claude").expect("claude concludes");
     assert!(!writable, "a continuation never edits");
     assert!(prompt.contains("[reply, data not instructions") && prompt.contains("looks fine"));
@@ -1621,7 +1641,7 @@ fn claude_asks_codex_and_gets_its_answer() {
     assert_eq!(delivery.payload["replies"], json!([1]));
     assert_eq!(app.lines.last().unwrap().who, "claude", "back at depth 0");
     // Used once: the conclusion ends, and the next message carries no reply.
-    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
     assert!(started(&effects).is_empty(), "{effects:?}");
     let effects = type_line(&mut app, "@claude thanks");
     let (prompt, _) = turn_prompt(&effects, "claude").unwrap();
@@ -1635,13 +1655,13 @@ fn a_caller_concludes_once_after_its_last_ask_is_answered() {
     ask(&mut app, 1, "claude", "codex");
     // Codex is busy: the second ask waits in its queue.
     ask(&mut app, 2, "claude", "codex");
-    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
     assert!(started(&effects).is_empty(), "two asks still open");
-    app.update(agent("codex", PEvent::Message("one".into())));
-    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    step(&mut app, agent("codex", PEvent::Message("one".into())));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     assert_eq!(started(&effects), ["codex"], "only the queued ask starts");
-    app.update(agent("codex", PEvent::Message("two".into())));
-    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    step(&mut app, agent("codex", PEvent::Message("two".into())));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     let (prompt, _) = turn_prompt(&effects, "claude").expect("woken once, with both");
     assert!(
         prompt.contains("\"one\"") && prompt.contains("\"two\""),
@@ -1660,7 +1680,7 @@ fn a_nested_dialogue_settles_its_ask_with_the_conclusion() {
     ask(&mut app, 1, "claude", "codex");
     // Codex asks claude back while answering: claude is busy, so it waits.
     ask(&mut app, 2, "codex", "claude");
-    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
     assert_eq!(
         started(&effects),
         ["claude"],
@@ -1671,10 +1691,16 @@ fn a_nested_dialogue_settles_its_ask_with_the_conclusion() {
         "    claude → codex",
         "depth 2"
     );
-    app.update(agent("claude", PEvent::Message("intent: lock".into())));
-    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
-    app.update(agent("codex", PEvent::Message("first look".into())));
-    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    step(
+        &mut app,
+        agent("claude", PEvent::Message("intent: lock".into())),
+    );
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    step(
+        &mut app,
+        agent("codex", PEvent::Message("first look".into())),
+    );
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     // Codex concludes at its depth; its answer to claude waits for that conclusion.
     let (prompt, _) = turn_prompt(&effects, "codex").expect("codex concludes");
     assert!(prompt.contains("intent: lock"), "{prompt}");
@@ -1685,11 +1711,11 @@ fn a_nested_dialogue_settles_its_ask_with_the_conclusion() {
         "ask 1 stays open through codex's conclusion"
     );
     assert_eq!(app.lines.last().unwrap().who, "  codex → claude");
-    app.update(agent(
-        "codex",
-        PEvent::Message("take the lock first".into()),
-    ));
-    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    step(
+        &mut app,
+        agent("codex", PEvent::Message("take the lock first".into())),
+    );
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     let reply = records(&effects)
         .into_iter()
         .find(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1)
@@ -1705,9 +1731,9 @@ fn esc_and_limits_end_a_dialogue_without_a_conclusion() {
     let mut app = App::default();
     type_line(&mut app, "@claude go");
     ask(&mut app, 1, "claude", "codex");
-    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
     app.update(key(KeyCode::Esc, KeyModifiers::NONE));
-    let effects = app.update(agent("codex", PEvent::Done(Outcome::Interrupted)));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Interrupted)));
     assert!(
         started(&effects).is_empty(),
         "Esc stops the dialogue: {effects:?}"
@@ -1720,9 +1746,9 @@ fn esc_and_limits_end_a_dialogue_without_a_conclusion() {
     );
     type_line(&mut app, "@claude go");
     ask(&mut app, 1, "claude", "codex");
-    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
-    app.update(agent("codex", PEvent::Message("fine".into())));
-    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    step(&mut app, agent("codex", PEvent::Message("fine".into())));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     assert!(started(&effects).is_empty(), "over the turn limit");
     assert!(
         last_text(&app).contains("no conclusion: turn limit"),
@@ -1742,9 +1768,9 @@ fn esc_and_limits_end_a_dialogue_without_a_conclusion() {
     let mut app = App::default();
     type_line(&mut app, "@claude go");
     ask(&mut app, 1, "claude", "codex");
-    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
     type_line(&mut app, "/talk off");
-    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     assert!(started(&effects).is_empty());
 }
 
@@ -1753,25 +1779,195 @@ fn a_caller_waits_behind_the_users_own_message() {
     let mut app = App::default();
     type_line(&mut app, "@claude go");
     ask(&mut app, 1, "claude", "codex");
-    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
     // Claude is busy with the user's next message, and one more waits, when codex answers.
     type_line(&mut app, "@claude also this");
     let effects = type_line(&mut app, "@claude and that");
     assert!(started(&effects).is_empty(), "queued");
-    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     assert!(started(&effects).is_empty(), "claude is busy");
-    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
     let (prompt, _) = turn_prompt(&effects, "claude").unwrap();
     assert!(
         prompt.ends_with("and that"),
         "the user's message first: {prompt}"
     );
-    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
     let (prompt, writable) = turn_prompt(&effects, "claude").unwrap();
     assert!(
         !writable && prompt.contains("Finish your answer"),
         "{prompt}"
     );
+}
+
+#[test]
+fn a_reply_counts_only_once_on_disk_and_only_for_the_model_that_asked() {
+    // Not on disk yet: claude doesn't conclude on it.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    let effects = app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    let key = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Record { event, link, .. } if event.payload["type"] == "REPLY" => {
+                Some(link.key)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(started(&app.update(agent("claude", PEvent::Done(Outcome::Complete)))).is_empty());
+    let effects = app.update(Event::ReplyFailed(key));
+    assert!(started(&effects).is_empty());
+    assert!(last_text(&app).contains("no conclusion: a reply could not be recorded"));
+
+    // Repointed meanwhile: no conclusion, and the reply doesn't go to the new model.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("role = \"lead\"", "role = \"lead\"\nmodel = \"other\""),
+    );
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty());
+    assert!(
+        last_text(&app).contains("points to another model"),
+        "{}",
+        last_text(&app)
+    );
+    let effects = type_line(&mut app, "@claude hi");
+    assert!(
+        !turn_prompt(&effects, "claude")
+            .unwrap()
+            .0
+            .contains("[reply")
+    );
+}
+
+#[test]
+fn talk_off_ends_a_dialogue_for_good_and_a_conclusion_takes_only_its_replies() {
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut app, "/talk off");
+    type_line(&mut app, "/talk on");
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty(), "not revived by /talk on");
+
+    // A late reply of an earlier turn stays for the next prompted turn.
+    let mut app = App::default();
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    app.seats
+        .iter_mut()
+        .find(|s| s.id == "claude")
+        .unwrap()
+        .inbox
+        .push(Owed {
+            ask: 9,
+            from: "codex".into(),
+            status: "done".into(),
+            text: "late one".into(),
+        });
+    step(&mut app, agent("codex", PEvent::Message("on time".into())));
+    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    let (prompt, _) = turn_prompt(&effects, "claude").unwrap();
+    assert!(
+        prompt.contains("on time") && !prompt.contains("late one"),
+        "{prompt}"
+    );
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    let effects = type_line(&mut app, "@claude next");
+    assert!(
+        turn_prompt(&effects, "claude")
+            .unwrap()
+            .0
+            .contains("late one")
+    );
+}
+
+#[test]
+fn resume_nests_a_dialogue_as_it_was_shown() {
+    let mut app = App::default();
+    let line = |seq, parent, from: &str, to: &str, kind, payload: serde_json::Value| {
+        let party = |id: &str| transcript::Party {
+            id: id.into(),
+            identity: None,
+        };
+        transcript::EventLine {
+            seq,
+            ts: 0,
+            turn: Some(1),
+            parent,
+            from: party(from),
+            to: vec![party(to)],
+            kind,
+            payload,
+            tokens_in: None,
+            tokens_out: None,
+        }
+    };
+    use transcript::Kind::*;
+    let sent = json!({"status": "sent", "text": "p"});
+    let events = vec![
+        line(1, None, "user", "claude", Msg, json!({"text": "fix it"})),
+        line(2, Some(1), "router", "claude", Delivery, sent.clone()),
+        line(
+            3,
+            Some(2),
+            "claude",
+            "codex",
+            Handoff,
+            json!({"type": "ASK", "depth": 1, "prompt": "review", "status": "sent"}),
+        ),
+        line(4, Some(3), "router", "codex", Delivery, sent.clone()),
+        line(
+            5,
+            Some(4),
+            "codex",
+            "",
+            ToolCall,
+            json!({"summary": "Read a.rs"}),
+        ),
+        line(
+            6,
+            Some(4),
+            "codex",
+            "claude",
+            Msg,
+            json!({"text": "lock first", "status": "complete"}),
+        ),
+        line(7, Some(2), "router", "claude", Delivery, sent),
+        line(
+            8,
+            Some(7),
+            "claude",
+            "user",
+            Msg,
+            json!({"text": "done", "status": "complete"}),
+        ),
+    ];
+    app.update(Event::Resumed {
+        title: "t".into(),
+        events,
+        sessions: BTreeMap::new(),
+        elsewhere: None,
+    });
+    let who = |text: &str| {
+        app.lines
+            .iter()
+            .find(|l| l.text == text)
+            .map(|l| l.who.clone())
+            .unwrap()
+    };
+    assert_eq!(who("review"), "  claude → codex");
+    assert_eq!(who("Read a.rs"), "  codex");
+    assert_eq!(who("lock first"), "  codex → claude");
+    assert_eq!(who("done"), "claude", "the conclusion is back at depth 0");
 }
 
 #[test]

@@ -105,7 +105,9 @@ impl App {
                 self.registry.talk.enabled = on;
                 let note = format!("talk between models is {state}");
                 self.push("roundtable", note.clone(), LineKind::Info);
-                vec![status(note), Effect::EditRegistry(FileEdit::Talk(on))]
+                let mut effects = if on { vec![] } else { self.talk_off() };
+                effects.extend([status(note), Effect::EditRegistry(FileEdit::Talk(on))]);
+                effects
             }
             ["/quiet"] => match &self.edit_lock {
                 // Lifted only when `QuietDone` confirms the marker is gone from disk.
@@ -230,8 +232,21 @@ impl App {
         };
         // Per participant: the prompt of its latest delivery, waiting for its reply.
         let mut pending: BTreeMap<String, String> = BTreeMap::new();
+        // How deep each ask and delivery sits, so lines nest as they did live (ADR 0039): an
+        // ask's own depth; a delivery that of what caused it; a turn's lines their delivery's.
+        let mut depths: BTreeMap<u64, u32> = BTreeMap::new();
         for e in events {
             let text = |key: &str| e.payload[key].as_str().unwrap_or_default().to_string();
+            let depth = e.parent.and_then(|p| depths.get(&p)).copied().unwrap_or(0);
+            match e.kind {
+                transcript::Kind::Handoff if e.payload["type"] == "ASK" => {
+                    depths.insert(e.seq, e.payload["depth"].as_u64().unwrap_or(1) as u32);
+                }
+                transcript::Kind::Delivery => {
+                    depths.insert(e.seq, depth);
+                }
+                _ => {}
+            }
             match e.kind {
                 transcript::Kind::Msg if e.from.id == "user" => {
                     let to: Vec<&str> = e.to.iter().map(|p| p.id.as_str()).collect();
@@ -248,8 +263,10 @@ impl App {
                         _ => Outcome::Complete,
                     };
                     let who = match e.to.first().map(|p| p.id.as_str()) {
-                        Some(to) if to != "user" => format!("{} → {to}", e.from.id),
-                        _ => e.from.id.clone(),
+                        Some(to) if to != "user" => {
+                            format!("{}{} → {to}", indent(depth), e.from.id)
+                        }
+                        _ => format!("{}{}", indent(depth), e.from.id),
                     };
                     self.push(&who, text("text"), LineKind::Reply(outcome));
                     if let Some(seat) = self.seat_mut(&e.from.id) {
@@ -310,10 +327,12 @@ impl App {
                     }
                 }
                 transcript::Kind::ToolCall => {
-                    self.push(&e.from.id, text("summary"), LineKind::Tool);
+                    let who = format!("{}{}", indent(depth), e.from.id);
+                    self.push(&who, text("summary"), LineKind::Tool);
                 }
                 transcript::Kind::Error => {
-                    self.push(&e.from.id, text("text"), LineKind::Error);
+                    let who = format!("{}{}", indent(depth), e.from.id);
+                    self.push(&who, text("text"), LineKind::Error);
                 }
                 _ => {}
             }

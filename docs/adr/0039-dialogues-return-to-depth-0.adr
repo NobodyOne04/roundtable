@@ -147,15 +147,26 @@ Accepted as proposed:
 Built as decided, with these details:
 - The note (decision 1) is `App::table_note`. It is passed only when the loop built the `ask`
   bridge; the `brief` record is written when the app decides to send it, so a turn whose
-  bridge failed (the chat says so) has a record of a note it did not get.
+  bridge failed (the chat says so) has a record of a note it did not get. A `brief` is never
+  part of a `/handoff` (it is roundtable's text, not the conversation).
 - Grouping (decision 2): an ask joins its caller's dialogue when its record is saved, and only
-  while the asking turn still runs. A failed asking turn does not conclude either: its
-  replies go to its next prompt, as for an interrupted one.
+  while the asking turn still runs. An ask counts as settled only once its REPLY is on disk
+  (`ReplySaved` from the loop); a reply that could not be written ends the dialogue without a
+  conclusion. A failed asking turn does not conclude either: its replies go to its next
+  prompt, as for an interrupted one.
+- Replies go back to a caller's inbox only while it points to the destination that asked.
+- A continuation carries only its dialogue's replies; other replies wait for the next prompted
+  turn. Its replies stay in the inbox until the prompt reached the CLI, like any reply.
+- A target cancelled on its own (disabled meanwhile) answers `interrupted`, and its caller still
+  concludes; only Esc, `/talk off`, `/clear`, `/resume` and quitting end dialogues.
 - A refused conclusion writes a `settle` line `{"dialogue": "refused", "reason": ...}`. At
   depth 0 that is the dialogue's status; a nested one also settles its parent `ASK`.
-- The token check (decision 2, limits) compares the tokens used so far plus the
-  continuation prompt's estimate with `budget_tokens`; only the turn is reserved.
+- Queue order: after the last user message waiting for the caller. In a queue that already holds
+  an ask ahead of a user message, that ask stays ahead (0035's order is not rewritten).
+- Limits: one turn is reserved; tokens are checked (used so far, plus the estimate of the
+  continuation's prompt and replies) but not reserved, as for asks.
 - Depth 1 is now indented one step (0035 indented from depth 2), and a sub-thread's tool and
-  error lines are indented with it. `/log` stays flat Markdown; the continuation's delivery
-  names its asking turn (`parent`) and the replies it used.
+  error lines are indented with it, live and on `/resume` (from each line's delivery links).
+  `/log` stays flat Markdown; the continuation's delivery names its asking turn (`parent`) and
+  the replies it used.
 - Not verified live: Claude reading the note, and anything on Codex (decision 5).

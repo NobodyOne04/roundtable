@@ -103,6 +103,10 @@ pub enum Event {
     /// An accepted ask's record is on disk (or was not): only then is it acknowledged.
     AskSaved(u64),
     AskFailed(u64),
+    /// A REPLY record is on disk (or was not): only then does it count for its dialogue
+    /// (ADR 0039).
+    ReplySaved(u64),
+    ReplyFailed(u64),
     /// `/worktrees` finished: the loop frees the mirrors it reserved, then shows the report.
     WorktreesDone {
         ids: Vec<String>,
@@ -804,6 +808,8 @@ pub struct App {
     pending_asks: BTreeMap<u64, PendingAsk>,
     /// Turns waiting for their asks' replies, to conclude (ADR 0039).
     dialogues: BTreeMap<u64, Dialogue>,
+    /// REPLY records not yet on disk, by record key: their dialogue and the ask they answer.
+    unsaved: BTreeMap<u64, (u64, u64)>,
     /// The note each participant was last given about the table, recorded on change (ADR 0039).
     briefed: BTreeMap<String, String>,
     /// Accepted asks by their call (turn token and request id): a retry is the same ask.
@@ -879,6 +885,7 @@ impl App {
             origins: BTreeMap::new(),
             pending_asks: BTreeMap::new(),
             dialogues: BTreeMap::new(),
+            unsaved: BTreeMap::new(),
             briefed: BTreeMap::new(),
             requests: BTreeMap::new(),
             archived: false,
@@ -1054,6 +1061,8 @@ impl App {
             Event::HandoffFailed(key) => self.handoff_failed(key),
             Event::AskSaved(key) => self.ask_saved(key),
             Event::AskFailed(key) => self.ask_failed(key),
+            Event::ReplySaved(key) => self.reply_saved(key),
+            Event::ReplyFailed(key) => self.reply_failed(key),
             Event::Report(text)
             | Event::Tested(text)
             | Event::WorktreesDone { report: text, .. } => {

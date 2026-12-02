@@ -1541,6 +1541,10 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                         && event.payload["type"] == "ASK"
                         && event.payload["status"] != "blocked")
                         .then_some(link.key);
+                    // A reply counts for its caller's dialogue only once on disk (ADR 0039).
+                    let reply = (event.kind == transcript::Kind::Handoff
+                        && event.payload["type"] == "REPLY")
+                        .then_some(link.key);
                     match rt.record(event, durable, link) {
                         Ok(()) => {
                             if let Some(key) = checkpoint {
@@ -1548,6 +1552,9 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                             }
                             if let Some(key) = ask {
                                 local.push_back(Event::AskSaved(key));
+                            }
+                            if let Some(key) = reply {
+                                local.push_back(Event::ReplySaved(key));
                             }
                             if let Some(key) = handoff {
                                 local.push_back(Event::HandoffSaved(key));
@@ -1564,6 +1571,9 @@ pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -
                             local.push_back(Event::Notice(format!("transcript: {err:#}")));
                             if let Some(key) = ask {
                                 local.push_back(Event::AskFailed(key));
+                            }
+                            if let Some(key) = reply {
+                                local.push_back(Event::ReplyFailed(key));
                             }
                             if let Some(key) = handoff {
                                 local.push_back(Event::HandoffFailed(key));

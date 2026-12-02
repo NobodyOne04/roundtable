@@ -663,8 +663,12 @@ impl App {
         }
         let warnings = next.warnings.clone();
         // The file is the truth for the talk switch too.
+        let off = self.talk_on && !next.talk.enabled;
         self.talk_on = next.talk.enabled;
         self.registry = next;
+        if off {
+            effects.extend(self.talk_off());
+        }
         self.checks = checks;
         if announce {
             for note in notes {
