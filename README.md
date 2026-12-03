@@ -232,7 +232,8 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
    tells a model whom it may ask). Codex asking was probed with 0.172.0 only (the tool call
    reached roundtable's socket); whether a whole exchange works with your version is what the
    live check in step 5 shows. Codex seats need a git checkout (or `--outside-repo`) and
-   no project `.codex/config.toml` in the launch folder or above.
+   no project `.codex/config.toml` in the launch folder or above (a read-only Codex seat runs
+   in a mirror of the checkout, which is checked too: a turn refused for it says so).
 2. **Seats** in `models.toml` ([Config](#config); back it up first). Each `[[model]]` has:
    - `id`: what `@` routes by. Lowercase letters, digits and `-`; `all`, `user`, `router` and
      `you` are reserved. `@Haiku` reaches `haiku`; a display name never routes.
@@ -291,11 +292,14 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
    again, so the first real ask also runs on a fresh session:
    `@<claude seat> ask @<other> how it is doing`, or `@<codex seat> ask @<claude seat> …`.
    It works when the question shows nested under the asker, the other model's reply under
-   it, and the asker's answer back at the top. Claude seats also show `ran [tool] mcp__roundtable__ask`; Codex seats show no tool line. Then,
-   without `/clear`, ask again from the same seat: that resumes its session, and the nested
-   question, reply and answer must show again. To check that a resumed Codex sees a changed
-   list, add a third seat to its `allow` (keep the list non-empty) and ask it whom it may
-   ask, without naming anyone.
+   it, and the asker's answer back at the top. Claude seats also show
+   `ran [tool] mcp__roundtable__ask`; Codex seats show no tool line. Then, without `/clear`,
+   ask again from the same seat: that resumes its session (the seat's session id in the
+   thread's `sessions.json` is the same before and after), and the nested question, reply
+   and answer must show again. To check that a resumed Codex sees a changed list: define a
+   third seat, check `/models` shows it ready and `/talk show` lists the new edge in Codex's
+   `allow` (keep the list non-empty), then ask Codex whom it may ask, naming no one; it
+   should name the new seat.
 
 ## Requirements
 
