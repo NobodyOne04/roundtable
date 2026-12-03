@@ -280,8 +280,8 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
    all the others. An edge only permits: each one lets your prompts reach one more provider,
    and further along a chain (if `opus` may ask `astra` and `astra` may ask a hosted model,
    your question to `opus` can travel there), so check where a seat can reach before sending
-   anything sensitive. The asks actually made (with the asker's follow-up turns) are what count against each
-   message's `max_turns` (and `budget_tokens` while it exists).
+   anything sensitive. The asks actually made (with the asker's follow-up turns) are what
+   count against each message's `max_turns` (and `budget_tokens` while it exists).
 4. **Static check.** `/models` (who is seated and available), `/talk show` (the edges you
    configured, including ones that can't run now, such as a seat with `ask = false`). A
    refused ask says why (`blocked: …`); a missing tool says nothing (step 3).
@@ -289,9 +289,9 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
    each CLI seat: `/clear` (a new thread, and every CLI on a new session), then
    `@<seat> whom may you ask?` naming no one: the answer shows it got the note. `/clear`
    again, so the first real ask also runs on a fresh session:
-   `@<claude seat> ask @<other> how it is doing`, or `@<codex seat> ask @<claude seat> …`. It works when the question shows nested under the
-   asker, the other model's reply under it, and the asker's answer back at the top. Claude
-   seats also show `ran [tool] mcp__roundtable__ask`; Codex seats show no tool line. Then,
+   `@<claude seat> ask @<other> how it is doing`, or `@<codex seat> ask @<claude seat> …`.
+   It works when the question shows nested under the asker, the other model's reply under
+   it, and the asker's answer back at the top. Claude seats also show `ran [tool] mcp__roundtable__ask`; Codex seats show no tool line. Then,
    without `/clear`, ask again from the same seat: that resumes its session, and the nested
    question, reply and answer must show again. To check that a resumed Codex sees a changed
    list, add a third seat to its `allow` (keep the list non-empty) and ask it whom it may
