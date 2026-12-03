@@ -204,16 +204,80 @@ locked (every turn read-only) and the chat shows the marker. Check nothing is ru
 type `/quiet`. Outside a git checkout nobody edits, and if git can't tell the checkout
 (git missing, a broken worktree, `GIT_DIR`/`GIT_WORK_TREE` set) edits stay locked.
 
-**Models asking each other.** Claude gets an `ask` tool: it can put a question to another
-participant mid-turn and use the answer. Each exchange shows inline (`claude → codex`) and
+**Models asking each other.** Claude and Codex seats get an `ask` tool: one can put a
+question to another participant mid-turn; the reply comes back and the asker finishes its
+answer (ADR 0039). Each exchange shows inline (`claude → codex`) and
 is kept in the transcript, blocked ones too. Who may ask whom is the `[talk] allow` matrix
 (default: nobody); `max_turns` and `budget_tokens` cap the model-to-model turns and tokens
 per message you send; `/talk off` stops it all. An asked model never edits files, `Esc`
-cancels the whole chain, and a busy model answers `busy` instead of making anyone wait.
-Codex can be asked but doesn't ask yet.
+cancels the whole chain, and a busy model's asks wait in its queue. Setting it up, step by
+step: [Setting up the table](#setting-up-the-table).
 
 **Waiting writers.** If you change `writer` while the old one is still editing, a message
 to the new writer waits until the old one is done instead of editing alongside it.
+
+## Setting up the table
+
+The `roundtable-setup` skills (Claude: `workflow` plugin; Codex: `~/projects/codex`) follow
+these steps. Nothing below shows as an error if you get it wrong: roundtable accepts the file
+and the model just can't do what you expected.
+
+1. **Tools.** `roundtable` on `PATH`; for each seat, its `cmd` installed, logged in and at a
+   version from [Requirements](#requirements) (Claude Code 2.1.333 or later for the note that
+   tells a model whom it may ask). Codex seats need a git checkout (or `--outside-repo`) and
+   no project `.codex/config.toml` in the launch folder or above.
+2. **Seats** in `models.toml` ([Config](#config); back it up first). Each `[[model]]` has:
+   - `id`: what `@` routes by. Lowercase letters, digits and `-`; `all`, `user`, `router` and
+     `you` are reserved. `@Haiku` reaches `haiku`; a display name never routes.
+   - `name`: what the chat shows, unique; completion and hints use it (`@Opus` → `@opus`).
+   - `kind = "cli"`, `cmd` (`claude` or `codex`), `model`, `role`, `enabled`.
+
+   `writer` (optional) is the one enabled CLI seat that may edit files; `default` gets
+   messages without `@` (`"all"` for everyone). Renaming an id: change `writer`, `default` and
+   both sides of `allow` with it; that model starts a fresh session.
+
+   ```toml
+   default = "all"
+   writer = "opus"
+
+   [[model]]
+   id = "opus"
+   kind = "cli"
+   cmd = "claude"
+   model = "claude-opus-5-5"
+   name = "Opus"
+   role = "lead"
+   enabled = true
+
+   [[model]]
+   id = "astra"
+   kind = "cli"
+   cmd = "codex"
+   model = "gpt-6.2-astra"
+   name = "Astra"
+   role = "reviewer"
+   enabled = true
+
+   [talk]
+   enabled = true
+   max_turns = 6
+   allow = { opus = ["astra"], astra = ["opus"] }
+   ```
+3. **Who may ask whom**, `[talk] allow`, one list per asking id. A model gets the `ask` tool
+   only if talk is on (`/talk on`), it is an enabled CLI seat without `ask = false`, its list
+   is not empty, and the bridge starts (otherwise the chat says `ask tool: …`). Free models
+   can be asked but don't ask; no one asks itself. Everyone-asks-everyone is one list per id
+   naming all the others. Each extra edge lets your prompts reach one more provider and
+   spends more of each message's turns (`max_turns`, and `budget_tokens` while it exists).
+4. **Static check.** `/models` (who is seated and available), `/talk show` (the edges you
+   configured, including ones that can't run now). A model without the tool says so; a
+   refused ask says why (`blocked: …`).
+5. **Live check**, best with no `writer` line (a direct message to the writer may edit):
+   `@<claude seat> ask @<other> how it is doing`, then `@<codex seat> ask @<claude seat> …`.
+   It works when the question shows nested under the asker, the other model's reply under
+   it, and the asker's answer back at the top. Claude seats also show
+   `ran [tool] mcp__roundtable__ask`; Codex seats show no tool line. Send each a second
+   message too: that resumes the session, which is where a changed note may not reach Codex.
 
 ## Requirements
 
