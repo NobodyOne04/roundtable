@@ -206,7 +206,8 @@ type `/quiet`. Outside a git checkout nobody edits, and if git can't tell the ch
 
 **Models asking each other.** Claude and Codex seats get an `ask` tool: one can put a
 question to another participant mid-turn; the reply comes back and the asker finishes its
-answer (ADR 0039). Each exchange shows inline (`claude → codex`) and
+answer in a follow-up turn (ADR 0039). That follow-up is read-only, the writer's too: to act
+on the advice, send it a new message. Each exchange shows inline (`claude → codex`) and
 is kept in the transcript, blocked ones too. Who may ask whom is the `[talk] allow` matrix
 (default: nobody); `max_turns` and `budget_tokens` cap the model-to-model turns and tokens
 per message you send; `/talk off` stops it all. An asked model never edits files, `Esc`
@@ -227,7 +228,9 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
 
 1. **Tools.** `roundtable` on `PATH`; for each seat, its `cmd` installed, logged in and at a
    version from [Requirements](#requirements) (Claude Code 2.1.333 or later for the note that
-   tells a model whom it may ask). Codex seats need a git checkout (or `--outside-repo`) and
+   tells a model whom it may ask). Codex asking was probed with 0.172.0 only (the tool call
+   reached roundtable's socket); whether a whole exchange works with your version is what the
+   live check in step 5 shows. Codex seats need a git checkout (or `--outside-repo`) and
    no project `.codex/config.toml` in the launch folder or above.
 2. **Seats** in `models.toml` ([Config](#config); back it up first). Each `[[model]]` has:
    - `id`: what `@` routes by. Lowercase letters, digits and `-`; `all`, `user`, `router` and
@@ -269,17 +272,21 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
 3. **Who may ask whom**, `[talk] allow`, one list per asking id. A model gets the `ask` tool
    only if talk is on (`/talk on`), it is an enabled CLI seat without `ask = false`, and its
    list is not empty: these fail silently (no tool, no note about whom to ask), so check them
-   yourself. Only a bridge that fails to start says so (`ask tool: …`). Free models can be
+   yourself. `ask tool: …` in the chat means roundtable couldn't prepare the tool's config for
+   that turn; an MCP server that fails later, inside the CLI, shows no such notice. Free models can be
    asked but don't ask; no one asks itself. Everyone-asks-everyone is one list per id naming
    all the others. An edge only permits: each one lets your prompts reach one more provider,
-   and the asks actually made (with the asker's follow-up turns) are what count against each
+   and further along a chain (if `opus` may ask `astra` and `astra` may ask a hosted model,
+   your question to `opus` can travel there), so check where a seat can reach before sending
+   anything sensitive. The asks actually made (with the asker's follow-up turns) are what count against each
    message's `max_turns` (and `budget_tokens` while it exists).
 4. **Static check.** `/models` (who is seated and available), `/talk show` (the edges you
    configured, including ones that can't run now, such as a seat with `ask = false`). A
    refused ask says why (`blocked: …`); a missing tool says nothing (step 3).
 5. **Live check**, best with no `writer` line (a direct message to the writer may edit). For
-   each CLI, start a fresh thread (`/clear`) so its first ask runs in a new session, not a
-   resumed one: `@<claude seat> ask @<other> how it is doing`; `/clear`; then
+   each CLI, start a fresh thread (`/clear`, which also starts every CLI on a new session) and
+   first ask it, naming no one, `@<seat> whom may you ask?`: the answer shows it got the note.
+   Then `@<claude seat> ask @<other> how it is doing`; `/clear`; then
    `@<codex seat> ask @<claude seat> …`. It works when the question shows nested under the
    asker, the other model's reply under it, and the asker's answer back at the top. Claude
    seats also show `ran [tool] mcp__roundtable__ask`; Codex seats show no tool line. Then,
