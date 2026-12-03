@@ -206,8 +206,9 @@ type `/quiet`. Outside a git checkout nobody edits, and if git can't tell the ch
 
 **Models asking each other.** Claude and Codex seats get an `ask` tool: one can put a
 question to another participant mid-turn; the reply comes back and the asker finishes its
-answer in a follow-up turn (ADR 0039). That follow-up is read-only, the writer's too: to act
-on the advice, send it a new message. Each exchange shows inline (`claude → codex`) and
+answer in a follow-up turn (ADR 0039). That follow-up is a turn of its own: if `max_turns`
+(or the token budget) is used up, the chat says `no conclusion: …` instead. It is read-only,
+the writer's too: to act on the advice, send it a new message. Each exchange shows inline (`claude → codex`) and
 is kept in the transcript, blocked ones too. Who may ask whom is the `[talk] allow` matrix
 (default: nobody); `max_turns` and `budget_tokens` cap the model-to-model turns and tokens
 per message you send; `/talk off` stops it all. An asked model never edits files, `Esc`
@@ -236,6 +237,7 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
    - `id`: what `@` routes by. Lowercase letters, digits and `-`; `all`, `user`, `router` and
      `you` are reserved. `@Haiku` reaches `haiku`; a display name never routes.
    - `name`: what the chat shows, unique; completion and hints use it (`@Opus` → `@opus`).
+     `@all` and `@all?` are always broadcasts, even if a seat is named `all`.
    - `kind = "cli"`, `cmd` (`claude` or `codex`), `model`, `role`, `enabled`.
 
    `writer` (optional) is the one enabled CLI seat that may edit files; `default` gets
@@ -284,10 +286,10 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
    configured, including ones that can't run now, such as a seat with `ask = false`). A
    refused ask says why (`blocked: …`); a missing tool says nothing (step 3).
 5. **Live check**, best with no `writer` line (a direct message to the writer may edit). For
-   each CLI, start a fresh thread (`/clear`, which also starts every CLI on a new session) and
-   first ask it, naming no one, `@<seat> whom may you ask?`: the answer shows it got the note.
-   Then `@<claude seat> ask @<other> how it is doing`; `/clear`; then
-   `@<codex seat> ask @<claude seat> …`. It works when the question shows nested under the
+   each CLI seat: `/clear` (a new thread, and every CLI on a new session), then
+   `@<seat> whom may you ask?` naming no one: the answer shows it got the note. `/clear`
+   again, so the first real ask also runs on a fresh session:
+   `@<claude seat> ask @<other> how it is doing`, or `@<codex seat> ask @<claude seat> …`. It works when the question shows nested under the
    asker, the other model's reply under it, and the asker's answer back at the top. Claude
    seats also show `ran [tool] mcp__roundtable__ask`; Codex seats show no tool line. Then,
    without `/clear`, ask again from the same seat: that resumes its session, and the nested
