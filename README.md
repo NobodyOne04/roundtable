@@ -219,8 +219,10 @@ to the new writer waits until the old one is done instead of editing alongside i
 ## Setting up the table
 
 The `roundtable-setup` skills (Claude: `workflow` plugin; Codex: `~/projects/codex`) follow
-these steps. Nothing below shows as an error if you get it wrong: roundtable accepts the file
-and the model just can't do what you expected.
+these steps. Two kinds of mistake look different: a file roundtable can't accept (a typo in
+`allow`, a duplicate name) is refused with an error in the chat and the previous registry stays,
+so your edit never took effect; a valid file can still leave a model unable to ask (an empty
+`allow` list) or unreachable as you expected (`@Opus` when the id is `claude`), with no error.
 
 1. **Tools.** `roundtable` on `PATH`; for each seat, its `cmd` installed, logged in and at a
    version from [Requirements](#requirements) (Claude Code 2.1.333 or later for the note that
@@ -276,8 +278,10 @@ and the model just can't do what you expected.
    `@<claude seat> ask @<other> how it is doing`, then `@<codex seat> ask @<claude seat> …`.
    It works when the question shows nested under the asker, the other model's reply under
    it, and the asker's answer back at the top. Claude seats also show
-   `ran [tool] mcp__roundtable__ask`; Codex seats show no tool line. Send each a second
-   message too: that resumes the session, which is where a changed note may not reach Codex.
+   `ran [tool] mcp__roundtable__ask`; Codex seats show no tool line. Then ask again in a
+   second message to the same seat: that resumes its session, and the nested question, reply
+   and answer must show again. To check that a resumed Codex sees a changed list of whom it
+   may ask, change its `allow` list before that second ask and see that it uses the new one.
 
 ## Requirements
 
