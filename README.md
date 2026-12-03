@@ -221,8 +221,9 @@ to the new writer waits until the old one is done instead of editing alongside i
 The `roundtable-setup` skills (Claude: `workflow` plugin; Codex: `~/projects/codex`) follow
 these steps. Two kinds of mistake look different: a file roundtable can't accept (a typo in
 `allow`, a duplicate name) is refused with an error in the chat and the previous registry stays,
-so your edit never took effect; a valid file can still leave a model unable to ask (an empty
-`allow` list) or unreachable as you expected (`@Opus` when the id is `claude`), with no error.
+so your edit never took effect; a valid file can still leave a model without the `ask` tool
+(an empty `allow` list), and nothing says so. Mentioning a display name instead of an id is
+caught only when you send: `no one called @Opus: Opus is @claude`.
 
 1. **Tools.** `roundtable` on `PATH`; for each seat, its `cmd` installed, logged in and at a
    version from [Requirements](#requirements) (Claude Code 2.1.333 or later for the note that
@@ -246,7 +247,7 @@ so your edit never took effect; a valid file can still leave a model unable to a
    id = "opus"
    kind = "cli"
    cmd = "claude"
-   model = "claude-opus-5-5"
+   # model = "claude-opus-5-5"   # optional; without it the CLI's default model
    name = "Opus"
    role = "lead"
    enabled = true
@@ -255,7 +256,7 @@ so your edit never took effect; a valid file can still leave a model unable to a
    id = "astra"
    kind = "cli"
    cmd = "codex"
-   model = "gpt-6.2-astra"
+   # model = "gpt-6.2-astra"     # optional, checked only when a turn runs
    name = "Astra"
    role = "reviewer"
    enabled = true
@@ -266,22 +267,26 @@ so your edit never took effect; a valid file can still leave a model unable to a
    allow = { opus = ["astra"], astra = ["opus"] }
    ```
 3. **Who may ask whom**, `[talk] allow`, one list per asking id. A model gets the `ask` tool
-   only if talk is on (`/talk on`), it is an enabled CLI seat without `ask = false`, its list
-   is not empty, and the bridge starts (otherwise the chat says `ask tool: …`). Free models
-   can be asked but don't ask; no one asks itself. Everyone-asks-everyone is one list per id
-   naming all the others. Each extra edge lets your prompts reach one more provider and
-   spends more of each message's turns (`max_turns`, and `budget_tokens` while it exists).
+   only if talk is on (`/talk on`), it is an enabled CLI seat without `ask = false`, and its
+   list is not empty: these fail silently (no tool, no note about whom to ask), so check them
+   yourself. Only a bridge that fails to start says so (`ask tool: …`). Free models can be
+   asked but don't ask; no one asks itself. Everyone-asks-everyone is one list per id naming
+   all the others. An edge only permits: each one lets your prompts reach one more provider,
+   and the asks actually made (with the asker's follow-up turns) are what count against each
+   message's `max_turns` (and `budget_tokens` while it exists).
 4. **Static check.** `/models` (who is seated and available), `/talk show` (the edges you
-   configured, including ones that can't run now). A model without the tool says so; a
-   refused ask says why (`blocked: …`).
-5. **Live check**, best with no `writer` line (a direct message to the writer may edit):
-   `@<claude seat> ask @<other> how it is doing`, then `@<codex seat> ask @<claude seat> …`.
-   It works when the question shows nested under the asker, the other model's reply under
-   it, and the asker's answer back at the top. Claude seats also show
-   `ran [tool] mcp__roundtable__ask`; Codex seats show no tool line. Then ask again in a
-   second message to the same seat: that resumes its session, and the nested question, reply
-   and answer must show again. To check that a resumed Codex sees a changed list of whom it
-   may ask, change its `allow` list before that second ask and see that it uses the new one.
+   configured, including ones that can't run now, such as a seat with `ask = false`). A
+   refused ask says why (`blocked: …`); a missing tool says nothing (step 3).
+5. **Live check**, best with no `writer` line (a direct message to the writer may edit). For
+   each CLI, start a fresh thread (`/clear`) so its first ask runs in a new session, not a
+   resumed one: `@<claude seat> ask @<other> how it is doing`; `/clear`; then
+   `@<codex seat> ask @<claude seat> …`. It works when the question shows nested under the
+   asker, the other model's reply under it, and the asker's answer back at the top. Claude
+   seats also show `ran [tool] mcp__roundtable__ask`; Codex seats show no tool line. Then,
+   without `/clear`, ask again from the same seat: that resumes its session, and the nested
+   question, reply and answer must show again. To check that a resumed Codex sees a changed
+   list, add a third seat to its `allow` (keep the list non-empty) and ask it whom it may
+   ask, without naming anyone.
 
 ## Requirements
 
