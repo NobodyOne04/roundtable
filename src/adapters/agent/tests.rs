@@ -190,6 +190,7 @@ fn commands_are_read_only_and_resume() {
         ask: None,
         note: None,
         auto_review: false,
+        scrub_env: vec![],
     };
     let args = |kind| {
         let (cmd, _) = command(kind, &turn);
@@ -228,6 +229,7 @@ fn the_writer_turn_drops_read_only_flags_and_uses_its_mode() {
         ask: None,
         note: None,
         auto_review: false,
+        scrub_env: vec![],
     };
     let args = |kind, turn: &Turn| {
         let (cmd, _) = command(kind, turn);
@@ -285,6 +287,7 @@ fn codex_gets_the_ask_server_through_config_and_env_not_argv() {
         ask: None,
         note: None,
         auto_review: false,
+        scrub_env: vec![],
     };
     let (plain, _) = command(Kind::Codex, &turn);
     assert!(
@@ -362,6 +365,7 @@ fn a_caller_gets_only_the_roundtable_server_and_only_the_ask_tool() {
         }),
         note: Some("you may ask \"codex\"\u{7f}\nnext".into()),
         auto_review: false,
+        scrub_env: vec![],
     };
     let (cmd, _) = command(Kind::Claude, &turn);
     let args: Vec<String> = cmd
@@ -574,4 +578,39 @@ fn finds_the_codex_session_file_by_thread_id() {
     std::fs::write(day.join("rollout-2026-11-25T19-00-00-other.jsonl"), "").unwrap();
     assert_eq!(codex_session_file(home.path(), "01a2-abc"), Some(file));
     assert_eq!(codex_session_file(home.path(), "missing"), None);
+}
+
+#[test]
+fn other_models_env_keys_are_removed_but_a_clis_own_login_stays() {
+    let turn = Turn {
+        cmd: "claude".into(),
+        prompt: "hi".into(),
+        session: None,
+        cwd: ".".into(),
+        mirror: false,
+        outside_repo: false,
+        model: None,
+        writable: false,
+        permission_mode: None,
+        ask: None,
+        note: None,
+        auto_review: false,
+        scrub_env: vec!["OPENROUTER_KEY".into(), "OPENAI_API_KEY".into()],
+    };
+    let removed = |kind| {
+        let (cmd, _) = command(kind, &turn);
+        cmd.as_std()
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    let claude = removed(Kind::Claude);
+    assert!(claude.contains(&"OPENROUTER_KEY".into()) && claude.contains(&"OPENAI_API_KEY".into()));
+    let codex = removed(Kind::Codex);
+    assert!(codex.contains(&"OPENROUTER_KEY".into()));
+    assert!(
+        !codex.contains(&"OPENAI_API_KEY".into()),
+        "Codex may log in with it"
+    );
 }

@@ -418,11 +418,17 @@ impl Runtime {
             note: ask.as_ref().and(note),
             ask,
             mirror: mirror.is_some(),
+            // Filled in just before the CLI starts (below), after any mirror sync.
+            scrub_env: vec![],
         };
+        // The writer runs with the owner's own setup (ADR 0018), whose provider may log in
+        // with one of these variables: only read-only turns are scrubbed (SEC-001).
+        let env_keys = (!writable).then(|| self.env_keys.clone());
         let tx = tx.clone();
         let (data, checkout) = (self.data_root.clone(), self.checkout.clone());
         // Only a mirror sync holds the quit barrier, and only while it syncs.
         let syncing = mirror.is_some().then(|| self.syncs.clone());
+        let mut turn = turn;
         tokio::spawn(async move {
             if let Some(sub) = mirror {
                 let who = id.clone();
@@ -456,6 +462,13 @@ impl Runtime {
                         .await;
                     return;
                 }
+            }
+            // The list as it is now: a reload during the sync may have named another key.
+            if let Some(keys) = env_keys {
+                turn.scrub_env = keys
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
             }
             crate::infra::process::run(id, kind, turn, tx, token, answers).await;
         });
