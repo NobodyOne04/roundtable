@@ -19,13 +19,13 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
+use crate::adapters::mcp::{self, AskAnswer};
 use crate::adapters::ui::{self, utc_offset_at};
 use crate::agent::{self, AskBridge, Outcome, PEvent, Turn};
 use crate::app::{
     self as app, App, At, Checks, EditLock, Effect, Event, FileEdit, Link, TestTarget, WIDE,
 };
 use crate::domain::turn::TaskKey;
-use crate::mcp::{self, AskAnswer};
 use crate::openai;
 use crate::registry::{self, Adapter, Registry};
 use crate::transcript::{self, NewEvent, Store, Thread};
@@ -45,9 +45,16 @@ const TICK: Duration = Duration::from_millis(33);
 /// How long quitting waits for cancelled turns to stop and be recorded.
 const QUIT_GRACE: Duration = Duration::from_secs(5);
 
+/// The app and its runtime between `prepare` and `run`. Its fields are private, so `App` is not
+/// part of the library's public surface and the compiler reports its unused members.
+pub struct Prepared {
+    app: App,
+    runtime: Runtime,
+}
+
 /// Everything before the terminal is taken over: the data lock, logging, the checkout and its
 /// writer lock, the registry and the app's first notes. `main.rs` owns the terminal (ADR 0037).
-pub fn prepare(outside_repo: bool) -> Result<(App, Runtime)> {
+pub fn prepare(outside_repo: bool) -> Result<Prepared> {
     let root = data_root()?;
     init_logging(&root)?;
     // Before the terminal is taken over, so "already running" prints plainly.
@@ -144,7 +151,7 @@ pub fn prepare(outside_repo: bool) -> Result<(App, Runtime)> {
         );
     }
 
-    Ok((app, runtime))
+    Ok(Prepared { app, runtime })
 }
 
 /// Hands the terminal to another program: what `ratatui::init` and bracketed paste set up,
@@ -273,7 +280,7 @@ fn now_ms() -> u64 {
 }
 
 /// What the loop owns besides `App`: handles that do I/O.
-pub struct Runtime {
+pub(crate) struct Runtime {
     store: Store,
     /// Opened on the first message, so starting and quitting leaves no empty thread.
     thread: Option<Thread>,
@@ -684,25 +691,8 @@ impl Runtime {
             Err(err) => return Event::Notice(format!("listing threads: {err}")),
         };
         let Some(which) = which else {
-            if threads.is_empty() {
-                return Event::Report("no past threads".into());
-            }
-            let mut rows =
-                vec!["past threads (newest first); /resume <n> reopens one:".to_string()];
-            for (n, meta) in threads.iter().take(20).enumerate() {
-                let here = if meta.checkout == self.checkout {
-                    ""
-                } else {
-                    "  [elsewhere]"
-                };
-                rows.push(format!(
-                    "{:>2}. {}  {}{here}",
-                    n + 1,
-                    transcript::day_of(meta.created_at),
-                    meta.title
-                ));
-            }
-            return Event::Report(rows.join("\n"));
+            let rows: Vec<_> = threads.into_iter().take(20).map(|m| self.row(m)).collect();
+            return Event::Report(app::threads_report(&rows));
         };
         let Some(meta) = pick_thread(&threads, which) else {
             return Event::Notice(format!("no thread {which}; /resume lists them"));
@@ -743,13 +733,17 @@ impl Runtime {
             .unwrap_or_default()
             .into_iter()
             .take(50)
-            .map(|m| crate::app::ThreadRow {
-                elsewhere: m.checkout != self.checkout,
-                day: transcript::day_of(m.created_at),
-                id: m.id,
-                title: m.title,
-            })
+            .map(|m| self.row(m))
             .collect()
+    }
+
+    fn row(&self, m: transcript::Meta) -> crate::app::ThreadRow {
+        crate::app::ThreadRow {
+            elsewhere: m.checkout != self.checkout,
+            day: transcript::day_of(m.created_at),
+            id: m.id,
+            title: m.title,
+        }
     }
 
     /// `/log` (ADR 0024): the open thread as Markdown in a new owner-only temp file;
@@ -777,8 +771,8 @@ impl Runtime {
     }
 
     /// `/usage <scope>`: tokens and cost per model from `usage.json` (ADR 0010).
-    fn usage_report(&self, scope: &str) -> String {
-        let totals = match scope {
+    fn usage_totals(&self, scope: &str) -> Result<BTreeMap<String, transcript::Tally>, String> {
+        match scope {
             "thread" => match &self.thread {
                 Some(thread) => {
                     let mut total = BTreeMap::<String, transcript::Tally>::new();
@@ -796,30 +790,6 @@ impl Runtime {
                 .usage(Some(&transcript::today()))
                 .map_err(|e| e.to_string()),
             _ => self.store.usage(None).map_err(|e| e.to_string()),
-        };
-        match totals {
-            Err(why) => format!("usage: {why}"),
-            Ok(totals) if totals.is_empty() => format!("usage ({scope}): nothing yet"),
-            Ok(totals) => {
-                let mut rows = vec![format!("usage ({scope}):")];
-                for (id, t) in totals {
-                    let cost = if t.cost_usd > 0.0 {
-                        format!(", ${:.4}", t.cost_usd)
-                    } else {
-                        String::new()
-                    };
-                    let estimated = if t.estimated {
-                        " (partly estimated)"
-                    } else {
-                        ""
-                    };
-                    rows.push(format!(
-                        "{id}: {} in, {} out{cost}{estimated}",
-                        t.input, t.output
-                    ));
-                }
-                rows.join("\n")
-            }
         }
     }
 
@@ -830,7 +800,11 @@ impl Runtime {
     }
 }
 
-pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Result<()> {
+pub async fn run(mut terminal: DefaultTerminal, prepared: Prepared) -> Result<()> {
+    let Prepared {
+        mut app,
+        runtime: mut rt,
+    } = prepared;
     let (tx, mut rx) = mpsc::channel(CHANNEL_CAPACITY);
     // Events the loop raises itself: handled before the channel, never dropped (a full
     // channel must not lose, say, the `Done` of a turn that never started). The first is

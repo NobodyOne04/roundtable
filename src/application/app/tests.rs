@@ -3910,3 +3910,54 @@ fn a_failed_handoff_intent_sends_nothing() {
         last_text(&app)
     );
 }
+
+#[test]
+fn threads_report_numbers_rows_and_marks_other_checkouts() {
+    assert_eq!(threads_report(&[]), "no past threads");
+    let row = |title: &str, elsewhere| ThreadRow {
+        id: "01ABC".into(),
+        title: title.into(),
+        day: "2026-12-04".into(),
+        elsewhere,
+    };
+    assert_eq!(
+        threads_report(&[row("here", false), row("there", true)]),
+        "past threads (newest first); /resume <n> reopens one:\n \
+         1. 2026-12-04  here\n \
+         2. 2026-12-04  there  [elsewhere]"
+    );
+}
+
+#[test]
+fn usage_report_shows_cost_and_estimates_only_when_there() {
+    assert_eq!(
+        usage_report("today", Err("no file".into())),
+        "usage: no file"
+    );
+    assert_eq!(
+        usage_report("all", Ok(BTreeMap::new())),
+        "usage (all): nothing yet"
+    );
+    let mut totals = BTreeMap::new();
+    totals.insert(
+        "opus".to_string(),
+        transcript::Tally {
+            input: 10,
+            output: 2,
+            ..Default::default()
+        },
+    );
+    totals.insert(
+        "luna".to_string(),
+        transcript::Tally {
+            input: 5,
+            output: 1,
+            cost_usd: 0.5,
+            estimated: true,
+        },
+    );
+    assert_eq!(
+        usage_report("thread", Ok(totals)),
+        "usage (thread):\nluna: 5 in, 1 out, $0.5000 (partly estimated)\nopus: 10 in, 2 out"
+    );
+}

@@ -276,3 +276,16 @@ impl App {
         }
     }
 }
+
+/// `/resume`'s list: the newest threads first, numbered for `/resume <n>`.
+pub fn threads_report(rows: &[ThreadRow]) -> String {
+    if rows.is_empty() {
+        return "no past threads".into();
+    }
+    let mut lines = vec!["past threads (newest first); /resume <n> reopens one:".to_string()];
+    for (n, row) in rows.iter().enumerate() {
+        let here = if row.elsewhere { "  [elsewhere]" } else { "" };
+        lines.push(format!("{:>2}. {}  {}{here}", n + 1, row.day, row.title));
+    }
+    lines.join("\n")
+}

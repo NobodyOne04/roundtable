@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 
 pub use crate::domain::cli::Kind;
-pub use crate::domain::turn::{Outcome, PEvent, is_model_failure};
+pub use crate::domain::turn::{Outcome, PEvent};
 
 pub use crate::domain::grants::ApprovalRequest;
 

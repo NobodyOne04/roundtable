@@ -3,13 +3,21 @@
 //!
 //! Layers (ADR 0037): `domain` → `application` → `adapters` → `infra`, inner never names outer.
 
-pub mod adapters;
-pub mod application;
-pub mod domain;
-pub mod infra;
+// Private: the binary needs only `runner` and `mcp` (ADR 0037 rule 2), so the compiler's
+// dead-code check sees every other item.
+mod adapters;
+mod application;
+mod domain;
+mod infra;
 
-// The old paths keep working while the migration runs (ADR 0037, step 2).
-pub use adapters::{agent, mcp, openai};
-pub use application::{app, commands};
-pub use domain::{limits, log, registry};
-pub use infra::{transcript, worktree, writer_lock};
+/// `roundtable mcp`, the `ask` tool's server; the rest of the adapter stays inside.
+pub mod mcp {
+    pub use crate::adapters::mcp::serve;
+}
+pub use infra::runner;
+
+// The old paths, for code inside the crate (ADR 0037, step 2).
+use adapters::{agent, openai};
+use application::{app, commands};
+use domain::{log, registry};
+use infra::{transcript, worktree, writer_lock};

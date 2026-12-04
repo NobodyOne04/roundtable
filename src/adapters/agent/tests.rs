@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::turn::is_model_failure;
 
 fn fixture(name: &str) -> Vec<PEvent> {
     let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));

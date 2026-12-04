@@ -557,6 +557,7 @@ impl App {
                     model: (!a.model.is_empty()).then_some(a.model),
                     name: a.name,
                     ask: a.ask,
+                    // shortcut: a clock read, a random id from inside the app (see `App::new`'s `run`).
                     instance: ulid::Ulid::generate().to_string(),
                 },
             ))];

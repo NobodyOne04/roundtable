@@ -70,8 +70,9 @@ pub struct KeyEvent {
     pub kind: KeyEventKind,
 }
 
+#[cfg(test)]
 impl KeyEvent {
-    /// A key press, as most terminals report every key.
+    /// A key press, as most terminals report every key (tests build keys with it).
     pub fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
         Self {
             code,
