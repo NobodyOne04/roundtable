@@ -26,8 +26,11 @@ IO_STD = {"fs", "process", "net", "os", "env"}
 # Matched by the call, however its type was imported. A `// shortcut:` comment up to three lines
 # above excuses exactly one such call (the known ones in `application`).
 # shortcut: a renamed import (`use std::time::Instant as T`) escapes; parse Rust if that happens.
+# shortcut: `.generate(` and `.elapsed(` match any method of that name; fine while no pure
+# code in these layers has one.
 CLOCK = re.compile(
-    r"(?<![\w$])(?:(?:SystemTime|Instant)\s*::\s*now|Ulid\s*::\s*(?:new|generate)|Generator\s*::\s*new)(?!\w)"
+    r"(?<![\w$])(?:(?:SystemTime|Instant)\s*::\s*now|Ulid\s*::\s*(?:new|generate|with_source))(?!\w)"
+    r"|\.\s*(?:generate|elapsed)\s*\("
 )
 ROOTS = ("crate", "std") + tuple(sorted(IO_CRATES))
 
@@ -36,8 +39,9 @@ RAW = re.compile(r'[bc]?r(#*)"')
 CHAR = re.compile(r"'(\\.|\\u\{[0-9a-fA-F]+\}|[^\\'])'")
 
 
-def blank(text):
-    """Comments and string/char literals become spaces; newlines stay, so lines still count."""
+def blank(text, markers=None):
+    """Comments and string/char literals become spaces; newlines stay, so lines still count.
+    `markers` collects the lines that are a `// shortcut:` comment and nothing else."""
     out, i, n = [], 0, len(text)
     keep = lambda chunk: "".join("\n" if c == "\n" else " " for c in chunk)
     while i < n:
@@ -45,6 +49,9 @@ def blank(text):
         if text.startswith("//", i):
             j = text.find("\n", i)
             j = n if j < 0 else j
+            own_line = text[text.rfind("\n", 0, i) + 1:i].strip() == ""
+            if markers is not None and own_line and re.match(r"//\s*shortcut:", text[i:j]):
+                markers.append(text.count("\n", 0, i) + 1)
             out.append(keep(text[i:j])); i = j
         elif text.startswith("/*", i):
             depth, j = 1, i + 2
@@ -179,14 +186,14 @@ def breaches(layer, module, code, here="crate"):
     return sorted(set(out))
 
 
-def unmarked(found, raw):
-    """Drops the clock reads a `// shortcut:` comment excuses: one each, up to 3 lines below it."""
-    markers = [i + 1 for i, l in enumerate(raw.splitlines()) if re.match(r"\s*//\s*shortcut:", l)]
-    out = []
-    for b in found:
+def unmarked(found, markers):
+    """Drops the clock reads a `// shortcut:` comment excuses: one each, up to 3 lines below it,
+    the oldest marker first."""
+    markers, out = sorted(markers), []
+    for b in sorted(found):
         near = [m for m in markers if b[0] - 3 <= m < b[0]] if b[2].endswith("reads no clock") else []
         if near:
-            markers.remove(near[-1])
+            markers.remove(near[0])
         else:
             out.append(b)
     return out
@@ -204,8 +211,9 @@ def check_tree():
                 mods = mods[:-1]
             module = mods[0] if mods else None
             here = "::".join(["crate", layer] + mods)
-            code = drop_test_modules(blank(f.read_text()))
-            found = unmarked(breaches(layer, module, code, here), f.read_text())
+            markers = []
+            code = drop_test_modules(blank(f.read_text(), markers))
+            found = unmarked(breaches(layer, module, code, here), markers)
             for line, path, why in found:
                 print(f"{f}:{line}: {path}   <- {why}")
                 failed = True
@@ -252,7 +260,10 @@ def self_test():
         ("domain", None, "// SystemTime is mentioned only here\nfn f() {}", 0),
         ("application", None, "fn f() { let _ = ulid::Ulid::generate(); }", 1),
         ("domain", None, "fn f(s: &str) -> Option<ulid::Ulid> { s.parse().ok() }", 0),
-        ("application", None, "fn f() { ulid::Generator::new().generate(); }", 1),
+        ("application", None, "fn f() { ulid::Generator::new(); }", 0),
+        ("application", None, "fn f(g: &mut ulid::Generator) { g.generate(); }", 1),
+        ("application", None, "fn f(r: &mut R) { ulid::Ulid::with_source(r); }", 1),
+        ("application", None, "fn f(t: std::time::Instant) { t.elapsed(); }", 1),
         ("application", None, "fn f() { (Ulid::new(), Ulid::new()); }", 2),
         ("application", None, "#[rustfmt::skip]\nfn f() { use tokio::{process}; }", 1),
         ("domain", None, "macro_rules! m { (use $p:path) => { use $p; }; }", 0),
@@ -276,8 +287,14 @@ def self_test():
         ("// shortcut: x\n\n\n\nfn f() { Ulid::new(); }", 1),
         ("// shortcut: x\nuse std::fs;", 1),
     ]
+    marked += [
+        ("const S: &str = \"\n// shortcut: x\n\";\nfn f() { Ulid::new(); }", 1),
+        ("// shortcut: a\n// shortcut: b\nfn f() { Ulid::new(); }\n\nfn g() { Ulid::new(); }", 0),
+        ("fn f() { Ulid::new(); } // shortcut: x\nfn g() { Ulid::new(); }", 2),
+    ]
     for code, want in marked:
-        got = unmarked(breaches("application", None, drop_test_modules(blank(code))), code)
+        markers = []
+        got = unmarked(breaches("application", None, drop_test_modules(blank(code, markers))), markers)
         if len(got) != want:
             bad += 1
             print(f"self-test: marked {code!r}: want {want}, got {got}")

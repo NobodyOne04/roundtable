@@ -10,7 +10,10 @@ mod application;
 mod domain;
 mod infra;
 
-pub use adapters::mcp;
+/// `roundtable mcp`, the `ask` tool's server; the rest of the adapter stays inside.
+pub mod mcp {
+    pub use crate::adapters::mcp::serve;
+}
 pub use infra::runner;
 
 // The old paths, for code inside the crate (ADR 0037, step 2).
