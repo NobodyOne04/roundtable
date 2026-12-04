@@ -22,6 +22,7 @@ ALIASES = {
 IO_CRATES = {"tokio", "reqwest", "crossterm", "ratatui", "notify_debouncer_mini", "libc"}
 IO_STD = {"fs", "process", "net", "os", "env"}
 # The clock is input too: `App::update` and the domain get the time in an event or argument.
+# Matched by type name, however it was imported.
 CLOCK = {"SystemTime", "Instant"}
 ROOTS = ("crate", "std") + tuple(sorted(IO_CRATES))
 
@@ -146,15 +147,15 @@ def target(path):
 
 def is_io(path):
     segs = path.split("::")
-    if segs[0] in IO_CRATES:
-        return True
-    return segs[0] == "std" and len(segs) > 1 and (
-        segs[1] in IO_STD or (segs[1] == "time" and len(segs) > 2 and segs[2] in CLOCK)
-    )
+    return segs[0] in IO_CRATES or (segs[0] == "std" and len(segs) > 1 and segs[1] in IO_STD)
 
 
 def breaches(layer, module, code, here="crate"):
     out = []
+    if layer in ("domain", "application"):
+        # By name, however it was imported (`use std::time;` then `time::Instant::now()`).
+        for m in re.finditer(r"(?<![\w$])(" + "|".join(sorted(CLOCK)) + r")(?!\w)", code):
+            out.append((code.count("\n", 0, m.start()) + 1, m.group(1), f"{layer} reads no clock"))
     for line, path in paths_in(code, here):
         t = target(path)
         if layer in ("domain", "application") and is_io(path):
@@ -224,6 +225,9 @@ def self_test():
         ("domain", None, "use std::time::{Duration, SystemTime};", 1),
         ("application", None, "fn f() { std::time::Instant::now(); }", 1),
         ("domain", None, "use std::time::Duration;", 0),
+        ("application", None, "use std::time;\nfn f() { time::Instant::now(); }", 1),
+        ("domain", None, "use std::time;\nfn f(d: time::Duration) {}", 0),
+        ("domain", None, "// SystemTime is mentioned only here\nfn f() {}", 0),
         ("application", None, "#[rustfmt::skip]\nfn f() { use tokio::{process}; }", 1),
         ("domain", None, "macro_rules! m { (use $p:path) => { use $p; }; }", 0),
     ]
