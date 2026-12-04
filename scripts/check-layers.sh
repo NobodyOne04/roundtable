@@ -26,11 +26,12 @@ IO_STD = {"fs", "process", "net", "os", "env"}
 # Matched by the call, however its type was imported. A `// shortcut:` comment up to three lines
 # above excuses exactly one such call (the known ones in `application`).
 # shortcut: a renamed import (`use std::time::Instant as T`) escapes; parse Rust if that happens.
-# shortcut: `.generate(` and `.elapsed(` match any method of that name; fine while no pure
-# code in these layers has one.
+# shortcut: `generate`, `generate_with_source` and `elapsed` match any method of that name, called
+# as `x.m(` or `T::m(`; fine while no pure code in these layers has one.
 CLOCK = re.compile(
-    r"(?<![\w$])(?:(?:SystemTime|Instant)\s*::\s*now|Ulid\s*::\s*(?:new|generate|with_source))(?!\w)"
-    r"|\.\s*(?:generate|elapsed)\s*\("
+    r"(?<![\w$])(?:SystemTime|Instant)\s*::\s*now(?!\w)"
+    r"|(?<![\w$])Ulid\s*::\s*(?:new|with_source)(?!\w)"
+    r"|(?:\.|::)\s*(?:generate|generate_with_source|elapsed)\s*\("
 )
 ROOTS = ("crate", "std") + tuple(sorted(IO_CRATES))
 
@@ -77,13 +78,16 @@ def blank(text, markers=None):
     return "".join(out)
 
 
-def drop_test_modules(text):
-    """Inline `#[cfg(test)] mod x { .. }` bodies become spaces (lines kept)."""
+def drop_test_modules(text, spans=None):
+    """Inline `#[cfg(test)] mod x { .. }` bodies become spaces (lines kept); `spans` collects
+    their (first, last) lines."""
     test_mod = r"#\[cfg\(test\)\](?:\s*#\[[^\]]*\])*\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{"
     for m in reversed(list(re.finditer(test_mod, text))):
         depth, j = 1, m.end()
         while j < len(text) and depth:
             depth += {"{": 1, "}": -1}.get(text[j], 0); j += 1
+        if spans is not None:
+            spans.append((text.count("\n", 0, m.start()) + 1, text.count("\n", 0, j) + 1))
         text = text[:m.start()] + "".join("\n" if c == "\n" else " " for c in text[m.start():j]) + text[j:]
     return text
 
@@ -186,10 +190,11 @@ def breaches(layer, module, code, here="crate"):
     return sorted(set(out))
 
 
-def unmarked(found, markers):
+def unmarked(found, markers, spans):
     """Drops the clock reads a `// shortcut:` comment excuses: one each, up to 3 lines below it,
-    the oldest marker first."""
-    markers, out = sorted(markers), []
+    the oldest marker first. Markers inside skipped test modules (`spans`) excuse nothing."""
+    markers = sorted(m for m in markers if not any(a <= m <= b for a, b in spans))
+    out = []
     for b in sorted(found):
         near = [m for m in markers if b[0] - 3 <= m < b[0]] if b[2].endswith("reads no clock") else []
         if near:
@@ -211,9 +216,9 @@ def check_tree():
                 mods = mods[:-1]
             module = mods[0] if mods else None
             here = "::".join(["crate", layer] + mods)
-            markers = []
-            code = drop_test_modules(blank(f.read_text(), markers))
-            found = unmarked(breaches(layer, module, code, here), markers)
+            markers, spans = [], []
+            code = drop_test_modules(blank(f.read_text(), markers), spans)
+            found = unmarked(breaches(layer, module, code, here), markers, spans)
             for line, path, why in found:
                 print(f"{f}:{line}: {path}   <- {why}")
                 failed = True
@@ -264,6 +269,9 @@ def self_test():
         ("application", None, "fn f(g: &mut ulid::Generator) { g.generate(); }", 1),
         ("application", None, "fn f(r: &mut R) { ulid::Ulid::with_source(r); }", 1),
         ("application", None, "fn f(t: std::time::Instant) { t.elapsed(); }", 1),
+        ("application", None, "fn f(t: &Instant) { Instant::elapsed(t); }", 1),
+        ("application", None, "fn f(g: &mut G) { ulid::Generator::generate(g); }", 1),
+        ("application", None, "fn f(g: &mut G, r: &mut R) { g.generate_with_source(r); }", 1),
         ("application", None, "fn f() { (Ulid::new(), Ulid::new()); }", 2),
         ("application", None, "#[rustfmt::skip]\nfn f() { use tokio::{process}; }", 1),
         ("domain", None, "macro_rules! m { (use $p:path) => { use $p; }; }", 0),
@@ -292,9 +300,13 @@ def self_test():
         ("// shortcut: a\n// shortcut: b\nfn f() { Ulid::new(); }\n\nfn g() { Ulid::new(); }", 0),
         ("fn f() { Ulid::new(); } // shortcut: x\nfn g() { Ulid::new(); }", 2),
     ]
+    marked += [
+        ("#[cfg(test)]\nmod tests {\n    // shortcut: x\n}\nfn f() { Ulid::new(); }", 1),
+    ]
     for code, want in marked:
-        markers = []
-        got = unmarked(breaches("application", None, drop_test_modules(blank(code, markers))), markers)
+        markers, spans = [], []
+        cleaned = drop_test_modules(blank(code, markers), spans)
+        got = unmarked(breaches("application", None, cleaned), markers, spans)
         if len(got) != want:
             bad += 1
             print(f"self-test: marked {code!r}: want {want}, got {got}")
