@@ -229,7 +229,7 @@ impl Runtime {
                     now_ms(),
                     utc_offset_at,
                 );
-                let usage = self.usage_report(&scope);
+                let usage = crate::app::usage_report(&scope, self.usage_totals(&scope));
                 local.push_back(Event::Report(format!("{limits}\n{usage}")));
             }
             Effect::SaveLimits(limits) => self.save_json("limits.json", &limits),

@@ -13,9 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::app::{Event, Secret};
 pub use crate::domain::compaction::estimate;
 use crate::domain::compaction::{chunk_room, compact_chunk, compact_system};
-pub use crate::domain::registry::{
-    DEFAULT_CONNECT_TIMEOUT_S, DEFAULT_CONTEXT_WINDOW, DEFAULT_IDLE_TIMEOUT_S, DEFAULT_MAX_OUTPUT,
-};
+pub use crate::domain::registry::DEFAULT_CONNECT_TIMEOUT_S;
 use crate::domain::turn::{Outcome, PEvent};
 
 const RETRY_BACKOFF: Duration = Duration::from_secs(2);

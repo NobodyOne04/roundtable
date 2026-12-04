@@ -118,3 +118,34 @@ impl App {
         crate::commands::complete(&self.input, &self.people())
     }
 }
+
+/// `/usage <scope>`: tokens and cost per model, or why they couldn't be read (ADR 0010).
+pub fn usage_report(
+    scope: &str,
+    totals: Result<BTreeMap<String, transcript::Tally>, String>,
+) -> String {
+    match totals {
+        Err(why) => format!("usage: {why}"),
+        Ok(totals) if totals.is_empty() => format!("usage ({scope}): nothing yet"),
+        Ok(totals) => {
+            let mut rows = vec![format!("usage ({scope}):")];
+            for (id, t) in totals {
+                let cost = if t.cost_usd > 0.0 {
+                    format!(", ${:.4}", t.cost_usd)
+                } else {
+                    String::new()
+                };
+                let estimated = if t.estimated {
+                    " (partly estimated)"
+                } else {
+                    ""
+                };
+                rows.push(format!(
+                    "{id}: {} in, {} out{cost}{estimated}",
+                    t.input, t.output
+                ));
+            }
+            rows.join("\n")
+        }
+    }
+}

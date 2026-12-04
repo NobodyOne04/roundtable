@@ -1,14 +1,14 @@
 //! roundtable: one terminal chat for Claude Code, Codex and other models.
 //! The binary: arguments, the terminal and the call into the library (ADR 0037). The loop
-//! and its effects live in `roundtable::infra::runner`.
+//! and its effects live in `roundtable::runner`.
 
 use std::process::ExitCode;
 
 use anyhow::Result;
 use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 
-use roundtable::infra::runner;
 use roundtable::mcp;
+use roundtable::runner;
 
 const USAGE: &str = "usage: roundtable [--outside-repo]
 

@@ -952,6 +952,8 @@ impl App {
             asks: Asks::default(),
             briefed: BTreeMap::new(),
             archived: false,
+            // shortcut: ids come from ulid's clock and randomness inside the app, so `update` isn't
+            // fully deterministic; pass them in through an event if a test ever needs fixed ids.
             run: ulid::Ulid::generate().to_string(),
             removed: Default::default(),
             removed_names: BTreeMap::new(),
@@ -1053,6 +1055,8 @@ impl App {
             | Event::KeyResolved { .. }
             | Event::AskIncoming { .. } => vec![],
             Event::InputClosed(reason) => {
+                // shortcut: logs from inside the app (the global subscriber); move it to the loop
+                // if `update` must stay free of side effects for a test.
                 tracing::error!(%reason, "terminal input closed");
                 self.quit()
             }
@@ -1296,6 +1300,9 @@ mod slash;
 mod threads;
 mod turns;
 mod views;
+
+pub use threads::threads_report;
+pub use views::usage_report;
 
 #[cfg(test)]
 mod tests;

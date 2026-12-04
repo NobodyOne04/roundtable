@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 // The data types and pure helpers live in the domain (ADR 0037); this module keeps the files.
 pub use crate::domain::transcript::{
-    EventLine, Kind, NewEvent, Party, StreamRedactor, day_of, redact, settle_event,
+    EventLine, Kind, NewEvent, Party, StreamRedactor, Tally, day_of, redact, settle_event,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -336,25 +336,6 @@ impl Thread {
             events.push(event);
         }
         Ok(events)
-    }
-}
-
-/// Tokens and cost of one participant.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Tally {
-    pub input: u64,
-    pub output: u64,
-    pub cost_usd: f64,
-    /// Some of it was estimated by roundtable (ADR 0005).
-    pub estimated: bool,
-}
-
-impl Tally {
-    pub fn add(&mut self, other: &Tally) {
-        self.input += other.input;
-        self.output += other.output;
-        self.cost_usd += other.cost_usd;
-        self.estimated |= other.estimated;
     }
 }
 

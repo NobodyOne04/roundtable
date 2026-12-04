@@ -684,25 +684,8 @@ impl Runtime {
             Err(err) => return Event::Notice(format!("listing threads: {err}")),
         };
         let Some(which) = which else {
-            if threads.is_empty() {
-                return Event::Report("no past threads".into());
-            }
-            let mut rows =
-                vec!["past threads (newest first); /resume <n> reopens one:".to_string()];
-            for (n, meta) in threads.iter().take(20).enumerate() {
-                let here = if meta.checkout == self.checkout {
-                    ""
-                } else {
-                    "  [elsewhere]"
-                };
-                rows.push(format!(
-                    "{:>2}. {}  {}{here}",
-                    n + 1,
-                    transcript::day_of(meta.created_at),
-                    meta.title
-                ));
-            }
-            return Event::Report(rows.join("\n"));
+            let rows: Vec<_> = threads.into_iter().take(20).map(|m| self.row(m)).collect();
+            return Event::Report(app::threads_report(&rows));
         };
         let Some(meta) = pick_thread(&threads, which) else {
             return Event::Notice(format!("no thread {which}; /resume lists them"));
@@ -743,13 +726,17 @@ impl Runtime {
             .unwrap_or_default()
             .into_iter()
             .take(50)
-            .map(|m| crate::app::ThreadRow {
-                elsewhere: m.checkout != self.checkout,
-                day: transcript::day_of(m.created_at),
-                id: m.id,
-                title: m.title,
-            })
+            .map(|m| self.row(m))
             .collect()
+    }
+
+    fn row(&self, m: transcript::Meta) -> crate::app::ThreadRow {
+        crate::app::ThreadRow {
+            elsewhere: m.checkout != self.checkout,
+            day: transcript::day_of(m.created_at),
+            id: m.id,
+            title: m.title,
+        }
     }
 
     /// `/log` (ADR 0024): the open thread as Markdown in a new owner-only temp file;
@@ -777,8 +764,8 @@ impl Runtime {
     }
 
     /// `/usage <scope>`: tokens and cost per model from `usage.json` (ADR 0010).
-    fn usage_report(&self, scope: &str) -> String {
-        let totals = match scope {
+    fn usage_totals(&self, scope: &str) -> Result<BTreeMap<String, transcript::Tally>, String> {
+        match scope {
             "thread" => match &self.thread {
                 Some(thread) => {
                     let mut total = BTreeMap::<String, transcript::Tally>::new();
@@ -796,30 +783,6 @@ impl Runtime {
                 .usage(Some(&transcript::today()))
                 .map_err(|e| e.to_string()),
             _ => self.store.usage(None).map_err(|e| e.to_string()),
-        };
-        match totals {
-            Err(why) => format!("usage: {why}"),
-            Ok(totals) if totals.is_empty() => format!("usage ({scope}): nothing yet"),
-            Ok(totals) => {
-                let mut rows = vec![format!("usage ({scope}):")];
-                for (id, t) in totals {
-                    let cost = if t.cost_usd > 0.0 {
-                        format!(", ${:.4}", t.cost_usd)
-                    } else {
-                        String::new()
-                    };
-                    let estimated = if t.estimated {
-                        " (partly estimated)"
-                    } else {
-                        ""
-                    };
-                    rows.push(format!(
-                        "{id}: {} in, {} out{cost}{estimated}",
-                        t.input, t.output
-                    ));
-                }
-                rows.join("\n")
-            }
         }
     }
 

@@ -330,6 +330,19 @@ may be hosted models. `/talk off` stops all indirect delivery.
 Rust, tokio, ratatui, plain JSONL files for the transcript, MCP for the `ask` tool. Why each:
 [`docs/adr/`](docs/adr/README.md).
 
+The code has four layers ([ADR 0037](docs/adr/0037-code-layout.adr)), each depending only on
+the ones inside it:
+
+- `src/domain/`: pure rules and data;
+- `src/application/`: `App`, the events it takes, the effects it returns, and the text the
+  chat shows;
+- `src/adapters/`: the CLIs, the HTTP chat, the MCP server and the drawing;
+- `src/infra/`: files, locks, git, processes and the event loop.
+
+`domain` and `application` read no files, processes, network, environment or clock.
+`scripts/check-layers.sh` enforces this in CI. The library exposes only what the binary
+uses (`runner`, `mcp`), so the compiler reports unused code.
+
 ## Design
 
 ![The current screen: threads, conversation, context, input and status line](docs/design/screen.png)

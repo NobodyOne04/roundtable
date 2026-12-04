@@ -9,18 +9,18 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 - Snapshot tests use insta: after an intended UI change, `INSTA_UPDATE=always cargo test`, then review the `.snap` diff.
 
 ## Layout
-- Layers (ADR 0037): `src/domain/` (pure, no I/O), `src/application/` (App, Event, Effect), `src/adapters/` (CLIs, HTTP, MCP), `src/infra/` (files, locks, git, processes). Inner layers never name outer ones and `domain`/`application` do no I/O, checked by `scripts/check-layers.sh`; types shared across layers live in `domain`. Old paths (`crate::app`, ...) stay re-exported from `lib.rs`.
+- Layers (ADR 0037): `src/domain/` (pure, no I/O), `src/application/` (App, Event, Effect), `src/adapters/` (CLIs, HTTP, MCP), `src/infra/` (files, locks, git, processes). Inner layers never name outer ones and `domain`/`application` do no I/O, checked by `scripts/check-layers.sh`. To that check, the environment (`std::env`) and the clock (`SystemTime`, `Instant`) count as I/O. Types shared across layers live in `domain`. The layer modules are private; `lib.rs` exports only `runner` and `mcp` for `main.rs` (ADR 0037 rule 2), so the compiler reports unused items. Old paths (`crate::app`, ...) stay as crate-internal `use`s in `lib.rs`. Text the chat shows (reports, lists) is built in `application` from data that `infra` returns (e.g. `app::threads_report`, `app::usage_report`).
 - `src/adapters/ui.rs`: drawing: panes, chat lines, Markdown, status line (ADR 0009), and the local UTC offset for shown times; screen snapshots in `src/adapters/ui/snapshots/`.
 - `src/main.rs`: entry point only: arguments, terminal setup/teardown (raw mode, bracketed paste, panic hook), then `runner::prepare` and `runner::run`.
 - `src/infra/runner.rs`: the event loop, its source tasks (terminal input, tick, the `ask` socket, the registry watcher), `Runtime` (ADR 0002); `run` keeps only the terminal's effects (draw, clipboard, `/log`'s editor, quit). `src/infra/runner/effects.rs`: `Runtime::inbound` (redaction and routing before the app sees an event) and `Runtime::effect` (every other effect: turns, chats, compaction, records, mirrors).
-- `src/lib.rs`: the library (all logic); `main.rs` only runs the terminal.
+- `src/lib.rs`: the library (all logic), exporting only `runner` and `mcp`; `main.rs` only runs the terminal.
 - `src/adapters/agent.rs`: Claude Code and Codex adapters: the command line and the JSON parser (ADR 0004).
 - `src/infra/process.rs`: one turn's CLI process: its own process group, the prompt on stdin (and approval answers), cancel (SIGTERM, then SIGKILL), reap, the stderr tail.
 - `tests/fixtures/`: recorded CLI output per version (`claude-<ver>-turnN.jsonl`, `codex-<ver>-turnN.jsonl`), stripped of paths and account fields.
 - `src/domain/registry.rs`: `models.toml` parsing and validation (all or nothing), default file, identities (FNV-1a), comment-keeping edits (ADR 0011).
 - `src/application/commands.rs`: the slash-command table (`/help` and completion come from it) (ADR 0008).
 - `src/adapters/mcp.rs`: `roundtable mcp`, the stdio MCP server giving Claude the `ask` tool, and its socket client (ADR 0007).
-- `src/infra/limits.rs`: plan limits (ADR 0014): Claude's `rate_limit_event`, Codex's session file (`token_count` lines), the `/usage` block and status warnings; `App::limits`, saved to `<data>/limits.json`.
+- `src/domain/limits.rs`: plan limits (ADR 0014): Claude's `rate_limit_event`, Codex's session file (`token_count` lines), the `/usage` block and status warnings; `App::limits`, saved to `<data>/limits.json`.
 - `src/domain/log.rs`: `/log`'s Markdown render of a thread from its transcript (ADR 0024), as `entries` that `/handoff` (ADR 0020, `App::handoff*`) fits and checks one by one; the loop writes the temp file and hands the terminal to `editor` (`leave_screen`/`enter_screen`).
 - `src/adapters/openai.rs`: OpenAI-compatible chat: streaming SSE, history fitting, retries, key resolution (ADR 0005).
 - `src/infra/worktree.rs`: the read-only agents' mirrors (ADR 0016): create, sync (the writer's index via `write-tree`/`read-tree --reset -u`, then changed and untracked files copied, listed in `<id>.copied`), list, remove; git runs with hooks and fsmonitor off, in its own process group.
