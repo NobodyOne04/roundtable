@@ -23,14 +23,12 @@ IO_CRATES = {"tokio", "reqwest", "crossterm", "ratatui", "notify_debouncer_mini"
 IO_STD = {"fs", "process", "net", "os", "env"}
 # The clock is input too: `App::update` and the domain get the time in an event or argument.
 # Matched by type name, however it was imported.
-CLOCK = {"SystemTime", "Instant", "Ulid"}
-# Known clock reads, each marked `shortcut:` in the code: how many each file may hold. One more
-# fails the check; take the time from an event instead, or mark it and raise the count here.
-CLOCK_ALLOWED = {
-    "src/application/app.rs": 1,
-    "src/application/app/asks.rs": 1,
-    "src/application/app/models.rs": 1,
-}
+# Matched by the call, however its type was imported. A `// shortcut:` comment up to three lines
+# above excuses exactly one such call (the known ones in `application`).
+# shortcut: a renamed import (`use std::time::Instant as T`) escapes; parse Rust if that happens.
+CLOCK = re.compile(
+    r"(?<![\w$])(?:(?:SystemTime|Instant)\s*::\s*now|Ulid\s*::\s*(?:new|generate)|Generator\s*::\s*new)(?!\w)"
+)
 ROOTS = ("crate", "std") + tuple(sorted(IO_CRATES))
 
 
@@ -161,8 +159,11 @@ def breaches(layer, module, code, here="crate"):
     out = []
     if layer in ("domain", "application"):
         # By name, however it was imported (`use std::time;` then `time::Instant::now()`).
-        for m in re.finditer(r"(?<![\w$])(" + "|".join(sorted(CLOCK)) + r")(?!\w)", code):
-            out.append((code.count("\n", 0, m.start()) + 1, m.group(1), f"{layer} reads no clock"))
+        for m in CLOCK.finditer(code):
+            line = code.count("\n", 0, m.start()) + 1
+            col = m.start() - code.rfind("\n", 0, m.start())
+            call = re.sub(r"\s", "", m.group(0))
+            out.append((line, f"{call} (col {col})", f"{layer} reads no clock"))
     for line, path in paths_in(code, here):
         t = target(path)
         if layer in ("domain", "application") and is_io(path):
@@ -178,6 +179,19 @@ def breaches(layer, module, code, here="crate"):
     return sorted(set(out))
 
 
+def unmarked(found, raw):
+    """Drops the clock reads a `// shortcut:` comment excuses: one each, up to 3 lines below it."""
+    markers = [i + 1 for i, l in enumerate(raw.splitlines()) if re.match(r"\s*//\s*shortcut:", l)]
+    out = []
+    for b in found:
+        near = [m for m in markers if b[0] - 3 <= m < b[0]] if b[2].endswith("reads no clock") else []
+        if near:
+            markers.remove(near[-1])
+        else:
+            out.append(b)
+    return out
+
+
 def check_tree():
     failed = False
     for layer in LAYERS:
@@ -191,10 +205,7 @@ def check_tree():
             module = mods[0] if mods else None
             here = "::".join(["crate", layer] + mods)
             code = drop_test_modules(blank(f.read_text()))
-            found = breaches(layer, module, code, here)
-            clock = [b for b in found if b[2].endswith("reads no clock")]
-            if len(clock) <= CLOCK_ALLOWED.get(str(f), 0):
-                found = [b for b in found if b not in clock]
+            found = unmarked(breaches(layer, module, code, here), f.read_text())
             for line, path, why in found:
                 print(f"{f}:{line}: {path}   <- {why}")
                 failed = True
@@ -233,13 +244,16 @@ def self_test():
         ("domain", None, "fn f() { a::std::fs::x(); }", 0),
         ("domain", None, "use std::env;", 1),
         ("application", None, "fn f() { let _ = std::env::var(\"X\"); }", 1),
-        ("domain", None, "use std::time::{Duration, SystemTime};", 1),
+        ("domain", None, "use std::time::{Duration, SystemTime};\nfn f() { SystemTime::now(); }", 1),
         ("application", None, "fn f() { std::time::Instant::now(); }", 1),
         ("domain", None, "use std::time::Duration;", 0),
         ("application", None, "use std::time;\nfn f() { time::Instant::now(); }", 1),
         ("domain", None, "use std::time;\nfn f(d: time::Duration) {}", 0),
         ("domain", None, "// SystemTime is mentioned only here\nfn f() {}", 0),
         ("application", None, "fn f() { let _ = ulid::Ulid::generate(); }", 1),
+        ("domain", None, "fn f(s: &str) -> Option<ulid::Ulid> { s.parse().ok() }", 0),
+        ("application", None, "fn f() { ulid::Generator::new().generate(); }", 1),
+        ("application", None, "fn f() { (Ulid::new(), Ulid::new()); }", 2),
         ("application", None, "#[rustfmt::skip]\nfn f() { use tokio::{process}; }", 1),
         ("domain", None, "macro_rules! m { (use $p:path) => { use $p; }; }", 0),
     ]
@@ -256,6 +270,17 @@ def self_test():
         if len(got) != want:
             bad += 1
             print(f"self-test: {layer}/{module}: {code!r}: want {want}, got {got}")
+    marked = [  # (code, expected breaches left after `shortcut:` markers)
+        ("// shortcut: x\nfn f() { Ulid::new(); }", 0),
+        ("// shortcut: x\nfn f() { (Ulid::new(), Ulid::new()); }", 1),
+        ("// shortcut: x\n\n\n\nfn f() { Ulid::new(); }", 1),
+        ("// shortcut: x\nuse std::fs;", 1),
+    ]
+    for code, want in marked:
+        got = unmarked(breaches("application", None, drop_test_modules(blank(code))), code)
+        if len(got) != want:
+            bad += 1
+            print(f"self-test: marked {code!r}: want {want}, got {got}")
     print("self-test: ok" if not bad else f"self-test: {bad} failed")
     return 1 if bad else 0
 
