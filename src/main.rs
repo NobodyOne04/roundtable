@@ -44,7 +44,7 @@ async fn start() -> Result<()> {
         return Ok(());
     };
     // Before the terminal is taken over, so errors such as "already running" print plainly.
-    let (app, runtime) = runner::prepare(outside_repo)?;
+    let prepared = runner::prepare(outside_repo)?;
 
     // Enters raw mode and the alternate screen, and installs a panic hook that restores the
     // terminal first, so a crash never leaves the user's shell broken.
@@ -56,7 +56,7 @@ async fn start() -> Result<()> {
         let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
         restore_hook(info);
     }));
-    let result = runner::run(terminal, app, runtime).await;
+    let result = runner::run(terminal, prepared).await;
     let _ = crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     result

@@ -23,7 +23,14 @@ IO_CRATES = {"tokio", "reqwest", "crossterm", "ratatui", "notify_debouncer_mini"
 IO_STD = {"fs", "process", "net", "os", "env"}
 # The clock is input too: `App::update` and the domain get the time in an event or argument.
 # Matched by type name, however it was imported.
-CLOCK = {"SystemTime", "Instant"}
+CLOCK = {"SystemTime", "Instant", "Ulid"}
+# Known clock reads, each marked `shortcut:` in the code: how many each file may hold. One more
+# fails the check; take the time from an event instead, or mark it and raise the count here.
+CLOCK_ALLOWED = {
+    "src/application/app.rs": 1,
+    "src/application/app/asks.rs": 1,
+    "src/application/app/models.rs": 1,
+}
 ROOTS = ("crate", "std") + tuple(sorted(IO_CRATES))
 
 
@@ -184,7 +191,11 @@ def check_tree():
             module = mods[0] if mods else None
             here = "::".join(["crate", layer] + mods)
             code = drop_test_modules(blank(f.read_text()))
-            for line, path, why in breaches(layer, module, code, here):
+            found = breaches(layer, module, code, here)
+            clock = [b for b in found if b[2].endswith("reads no clock")]
+            if len(clock) <= CLOCK_ALLOWED.get(str(f), 0):
+                found = [b for b in found if b not in clock]
+            for line, path, why in found:
                 print(f"{f}:{line}: {path}   <- {why}")
                 failed = True
     if not failed:
@@ -228,6 +239,7 @@ def self_test():
         ("application", None, "use std::time;\nfn f() { time::Instant::now(); }", 1),
         ("domain", None, "use std::time;\nfn f(d: time::Duration) {}", 0),
         ("domain", None, "// SystemTime is mentioned only here\nfn f() {}", 0),
+        ("application", None, "fn f() { let _ = ulid::Ulid::generate(); }", 1),
         ("application", None, "#[rustfmt::skip]\nfn f() { use tokio::{process}; }", 1),
         ("domain", None, "macro_rules! m { (use $p:path) => { use $p; }; }", 0),
     ]

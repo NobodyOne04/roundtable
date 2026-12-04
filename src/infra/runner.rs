@@ -45,9 +45,16 @@ const TICK: Duration = Duration::from_millis(33);
 /// How long quitting waits for cancelled turns to stop and be recorded.
 const QUIT_GRACE: Duration = Duration::from_secs(5);
 
+/// The app and its runtime between `prepare` and `run`. Its fields are private, so `App` is not
+/// part of the library's public surface and the compiler reports its unused members.
+pub struct Prepared {
+    app: App,
+    runtime: Runtime,
+}
+
 /// Everything before the terminal is taken over: the data lock, logging, the checkout and its
 /// writer lock, the registry and the app's first notes. `main.rs` owns the terminal (ADR 0037).
-pub fn prepare(outside_repo: bool) -> Result<(App, Runtime)> {
+pub fn prepare(outside_repo: bool) -> Result<Prepared> {
     let root = data_root()?;
     init_logging(&root)?;
     // Before the terminal is taken over, so "already running" prints plainly.
@@ -144,7 +151,7 @@ pub fn prepare(outside_repo: bool) -> Result<(App, Runtime)> {
         );
     }
 
-    Ok((app, runtime))
+    Ok(Prepared { app, runtime })
 }
 
 /// Hands the terminal to another program: what `ratatui::init` and bracketed paste set up,
@@ -273,7 +280,7 @@ fn now_ms() -> u64 {
 }
 
 /// What the loop owns besides `App`: handles that do I/O.
-pub struct Runtime {
+pub(crate) struct Runtime {
     store: Store,
     /// Opened on the first message, so starting and quitting leaves no empty thread.
     thread: Option<Thread>,
@@ -793,7 +800,11 @@ impl Runtime {
     }
 }
 
-pub async fn run(mut terminal: DefaultTerminal, mut app: App, mut rt: Runtime) -> Result<()> {
+pub async fn run(mut terminal: DefaultTerminal, prepared: Prepared) -> Result<()> {
+    let Prepared {
+        mut app,
+        runtime: mut rt,
+    } = prepared;
     let (tx, mut rx) = mpsc::channel(CHANNEL_CAPACITY);
     // Events the loop raises itself: handled before the channel, never dropped (a full
     // channel must not lose, say, the `Done` of a turn that never started). The first is
