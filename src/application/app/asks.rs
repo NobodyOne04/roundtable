@@ -975,7 +975,7 @@ impl App {
 fn fenced(replies: &[Owed]) -> String {
     let mut text = String::new();
     for owed in replies {
-        // shortcut: a random fence from inside the app (see `App::new`'s `run`).
+        // shortcut: a clock read, a random fence from inside the app (see `App::new`'s `run`).
         let fence = ulid::Ulid::generate();
         let mut line = json!({
             "type": "REPLY",

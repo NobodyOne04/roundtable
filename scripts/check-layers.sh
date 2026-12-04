@@ -23,15 +23,15 @@ IO_CRATES = {"tokio", "reqwest", "crossterm", "ratatui", "notify_debouncer_mini"
 IO_STD = {"fs", "process", "net", "os", "env"}
 # The clock is input too: `App::update` and the domain get the time in an event or argument.
 # Matched by type name, however it was imported.
-# Matched by the call, however its type was imported. A `// shortcut:` comment up to three lines
-# above excuses exactly one such call (the known ones in `application`).
+# Matched by the call, however its type was imported. A `// shortcut:` comment that mentions the
+# clock, up to three lines above, excuses exactly one such call (the known ones in `application`).
 # shortcut: a renamed import (`use std::time::Instant as T`) escapes; parse Rust if that happens.
 # shortcut: `generate`, `generate_with_source` and `elapsed` match any method of that name, called
-# as `x.m(` or `T::m(`; fine while no pure code in these layers has one.
+# or passed (`x.m`, `T::m`); fine while no pure code in these layers has one.
 CLOCK = re.compile(
     r"(?<![\w$])(?:SystemTime|Instant)\s*::\s*now(?!\w)"
     r"|(?<![\w$])Ulid\s*::\s*(?:new|with_source)(?!\w)"
-    r"|(?:\.|::)\s*(?:generate|generate_with_source|elapsed)\s*\("
+    r"|(?:\.|::)\s*(?:generate|generate_with_source|elapsed)(?!\w)"
 )
 ROOTS = ("crate", "std") + tuple(sorted(IO_CRATES))
 
@@ -51,7 +51,7 @@ def blank(text, markers=None):
             j = text.find("\n", i)
             j = n if j < 0 else j
             own_line = text[text.rfind("\n", 0, i) + 1:i].strip() == ""
-            if markers is not None and own_line and re.match(r"//\s*shortcut:", text[i:j]):
+            if markers is not None and own_line and re.match(r"//\s*shortcut:.*\bclock\b", text[i:j]):
                 markers.append(text.count("\n", 0, i) + 1)
             out.append(keep(text[i:j])); i = j
         elif text.startswith("/*", i):
@@ -144,8 +144,8 @@ def paths_in(code, here="crate"):
             continue  # not an import after all (a macro body); inline paths are still read
         for p in paths:
             found.append((line_of(m.start()), resolve(p, here)))
-    for m in re.finditer(r"(?<!\w)(?<!::)(?:::)?(" + "|".join(ROOTS) + r")((?:::\w+)+)", code):
-        found.append((line_of(m.start()), m.group(1) + m.group(2)))
+    for m in re.finditer(r"(?<!\w)(?<!::)(?:::)?(" + "|".join(ROOTS) + r")((?:\s*::\s*\w+)+)", code):
+        found.append((line_of(m.start()), m.group(1) + re.sub(r"\s", "", m.group(2))))
     return found
 
 
@@ -272,6 +272,9 @@ def self_test():
         ("application", None, "fn f(t: &Instant) { Instant::elapsed(t); }", 1),
         ("application", None, "fn f(g: &mut G) { ulid::Generator::generate(g); }", 1),
         ("application", None, "fn f(g: &mut G, r: &mut R) { g.generate_with_source(r); }", 1),
+        ("application", None, "fn f(o: Option<Ulid>) { o.unwrap_or_else(ulid::Ulid::generate); }", 1),
+        ("application", None, "fn f(g: &mut G) { g.generate_with_source::<R>(r); }", 1),
+        ("domain", None, "fn f() { std /* x */ ::env::var(\"HOME\"); }", 1),
         ("application", None, "fn f() { (Ulid::new(), Ulid::new()); }", 2),
         ("application", None, "#[rustfmt::skip]\nfn f() { use tokio::{process}; }", 1),
         ("domain", None, "macro_rules! m { (use $p:path) => { use $p; }; }", 0),
@@ -290,18 +293,19 @@ def self_test():
             bad += 1
             print(f"self-test: {layer}/{module}: {code!r}: want {want}, got {got}")
     marked = [  # (code, expected breaches left after `shortcut:` markers)
-        ("// shortcut: x\nfn f() { Ulid::new(); }", 0),
-        ("// shortcut: x\nfn f() { (Ulid::new(), Ulid::new()); }", 1),
-        ("// shortcut: x\n\n\n\nfn f() { Ulid::new(); }", 1),
-        ("// shortcut: x\nuse std::fs;", 1),
+        ("// shortcut: clock\nfn f() { Ulid::new(); }", 0),
+        ("// shortcut: logging\nfn f() { Ulid::new(); }", 1),
+        ("// shortcut: clock\nfn f() { (Ulid::new(), Ulid::new()); }", 1),
+        ("// shortcut: clock\n\n\n\nfn f() { Ulid::new(); }", 1),
+        ("// shortcut: clock\nuse std::fs;", 1),
     ]
     marked += [
-        ("const S: &str = \"\n// shortcut: x\n\";\nfn f() { Ulid::new(); }", 1),
-        ("// shortcut: a\n// shortcut: b\nfn f() { Ulid::new(); }\n\nfn g() { Ulid::new(); }", 0),
-        ("fn f() { Ulid::new(); } // shortcut: x\nfn g() { Ulid::new(); }", 2),
+        ("const S: &str = \"\n// shortcut: clock\n\";\nfn f() { Ulid::new(); }", 1),
+        ("// shortcut: clock a\n// shortcut: clock b\nfn f() { Ulid::new(); }\n\nfn g() { Ulid::new(); }", 0),
+        ("fn f() { Ulid::new(); } // shortcut: clock\nfn g() { Ulid::new(); }", 2),
     ]
     marked += [
-        ("#[cfg(test)]\nmod tests {\n    // shortcut: x\n}\nfn f() { Ulid::new(); }", 1),
+        ("#[cfg(test)]\nmod tests {\n    // shortcut: clock\n}\nfn f() { Ulid::new(); }", 1),
     ]
     for code, want in marked:
         markers, spans = [], []
