@@ -1,0 +1,133 @@
+# Security Report
+
+## Latest audit
+- **Date**: 2026-12-04 (first audit).
+- **Scope**: the whole repository at `b539966`: `src/`, `scripts/`, `.github/`,
+  `Cargo.toml`/`Cargo.lock`, and the ADRs that set security rules (0007, 0010, 0011, 0012, 0016,
+  0018, 0035, 0039).
+- **Overall assessment**: no critical or high-severity issues found. The rules that matter
+  most are written into the code and tested:
+  - only the writer is writable;
+  - bypass modes are refused;
+  - read-only turns get none of your MCP servers, hooks, plugins or settings;
+  - the `ask` socket takes a token that is issued for one turn and dies with it;
+  - your secrets are hidden in output.
+
+  One medium-severity issue remains: API keys referenced as `env:` reach every CLI process
+  (SEC-001).
+- **Methodology and tools**:
+  - Manual code reading of each attack surface (below).
+  - `gitleaks` 8.x over the git history (148 commits) and the working tree. No leaks were
+    found; all output was redacted.
+  - The ratatui-core 0.1.2 source, to check how it filters control characters.
+- **Limitations**:
+  - **Codex's independent audit didn't run:** `Codex: skipped (codex usage limit reached)`.
+    It should run when the limit resets.
+  - **No dependency check (SCA):** `cargo-audit`, `cargo-deny` and `osv-scanner` aren't
+    installed, so known CVEs in `Cargo.lock` were not checked (SEC-004).
+  - **Not installed:** `semgrep` and `trivy`.
+  - **No live tests:** no DAST, and nothing was run against a live roundtable.
+  - **Not audited:** Claude Code and Codex themselves. Their plan mode and read-only sandbox
+    are taken as given.
+
+### Attack surface checked
+| Area | Result |
+|---|---|
+| `ask` Unix socket and `roundtable mcp` (ADR 0007) | Socket in a `0700` folder in the temp dir, checked for owner, mode and symlinks (`owned_private_dir`). Requests are capped at 1 MiB. Each turn's token is a ULID (80 random bits) bound to its caller and removed when the turn ends. Every ask is answered once. See SEC-002. |
+| Read-only vs writable turns (ADR 0004, 0018) | **Claude:** `--permission-mode plan --strict-mcp-config --setting-sources ""`, and only `mcp__roundtable__ask` is allowed. **Codex:** `--ignore-user-config` and `sandbox_mode="read-only"`. The registry refuses bypass or full-access modes with a fixed allowlist. The writer always gets an explicit mode. Nothing found. |
+| Process spawning | `cmd` must be the claude or codex CLI. The prompt goes on stdin (never visible in `ps`). Arguments are passed as an array, never through a shell, and `$EDITOR` is split by `shell-words`. See SEC-001. |
+| Worktree mirrors (ADR 0016) | Every folder on the way is checked with `symlink_metadata`, and copies never write through a symlink. Git runs with `core.hooksPath=/dev/null` and `core.fsmonitor=false`, and the repo's environment variables are removed. Nothing found. |
+| Files at rest (ADR 0010, 0012) | Folders are `0700`, files `0600` and created fresh (`create_new`). Writes are atomic, and the transcript is append-only. See SEC-005. |
+| Secrets | Keys are written only as `env:`/`keyring:` references, and literal keys are refused. A key shorter than 8 characters is refused so it can always be hidden. Output, errors, compaction and model lists are redacted before the app sees them. Logs record no prompt or provider text. See SEC-001 for when a key is hidden. |
+| OpenAI-compatible HTTP (ADR 0005) | Redirects are off, so a prompt or key never reaches another origin. URLs with `user@host` or control characters are refused. A key over plain `http` is refused unless the host is local. Size caps: an SSE event 1 MiB, a reply 4 MiB, an error body 64 KiB, a model list 8 MiB. Nothing found. |
+| Terminal escape injection | Model and tool text reaches the screen only through ratatui. ratatui drops every grapheme containing a control character (`char::is_control`, covering ESC and the C1 range) in both `Span::styled_graphemes` and `Buffer::set_stringn`. Copying to the clipboard (OSC 52) sends the text base64-encoded. Nothing found. |
+| CI/CD | `permissions: contents: read`, no secrets used, and no `pull_request_target`. See SEC-003. |
+| Dependencies | Not scanned (SEC-004). |
+
+## Findings
+
+### SEC-001: API keys referenced as `env:` are inherited by every CLI turn, read-only ones included
+- **Severity**: Medium · **Confidence**: High · **Status**: Open
+- **First detected**: 2026-12-04 · **Last verified**: 2026-12-04
+- **Component**: `src/adapters/agent.rs` `command`; `src/adapters/openai.rs` `resolve_key`
+- **Evidence**:
+  - `command` starts each Claude or Codex child with roundtable's whole environment. It removes
+    only the repository variables (`REPO_ENV`), and only for turns in a mirror.
+  - A model reachable through roundtable can use `key = "env:VAR"`, and that variable stays set
+    in every child.
+  - A key joins the redaction list only once that model first makes a request
+    (`Event::KeyResolved`), so before that it isn't hidden.
+- **Attack scenario**:
+  1. A file in the repository, or an asked model's reply, tells a read-only Codex turn to run
+     `env` or `printenv VAR`. The read-only sandbox allows reading commands.
+  2. The key goes into the Codex turn's context and so to its provider.
+  3. If that OpenAI-compatible model hasn't been used yet this session, the key also shows in
+     the chat unredacted and is written to the transcript.
+- **Impact**: the key of a third-party provider is disclosed to another provider, and possibly
+  stored in `events.jsonl`.
+- **Prerequisites**:
+  - an OpenAI-compatible model with an `env:` key (the current `models.toml` has none);
+  - a prompt injection, or a model that misbehaves.
+
+  `keyring:` keys are not affected.
+- **Remediation, to discuss**:
+  - remove every variable named by an `env:` reference from CLI children, unless that CLI
+    needs it itself (Codex may use `OPENAI_API_KEY` for its own login);
+  - resolve all keys at startup, so redaction covers them from the first message.
+- **References**: CWE-526 (exposure of sensitive information through environment variables),
+  CWE-200, OWASP LLM01 (prompt injection).
+
+### SEC-002: other turns' `ask` tokens can be read by any process of the same user
+- **Severity**: Low · **Confidence**: Medium (theoretical) · **Status**: Open
+- **First detected**: 2026-12-04 · **Last verified**: 2026-12-04
+- **Component**: `src/infra/runner.rs` `ask_bridge`; `src/adapters/agent.rs` (Codex token
+  environment variable)
+- **Evidence**:
+  - A Claude turn's token is in `<data>/mcp/<ulid>.json` (`0600`, folder `0700`).
+  - A Codex turn's token is in the environment of the `codex` process.
+  - Both can be read by any process of the same user, which includes the shell commands of a
+    read-only Codex turn whose sandbox allows reads.
+- **Attack scenario**: a prompt-injected Codex turn reads another running turn's token. If its
+  sandbox lets it connect to the Unix socket (not verified), it can send an `ask` as that
+  caller. That gets around the `[talk] allow` matrix for the length of that turn.
+- **Impact**: low. Asked turns are never writable, the token dies with its turn, and the
+  current config already lets everyone ask everyone.
+- **Remediation, optional**: bind a token to the connecting process. For example, check that
+  the peer PID (`getpeereid`/`SO_PEERCRED`) descends from that turn's process group.
+- **References**: CWE-522, CWE-639.
+
+### SEC-003: CI actions are pinned to tags, not commit SHAs
+- **Severity**: Low · **Confidence**: High · **Status**: Open
+- **First detected**: 2026-12-04 · **Last verified**: 2026-12-04
+- **Component**: `.github/workflows/check.yml` lines 16, 45, 48
+- **Evidence**: `actions/checkout@v4` and `taiki-e/install-action@nextest` are mutable tags.
+- **Attack scenario**: if an upstream action were compromised, the attacker's code would run in
+  CI. The workflow holds only `contents: read` and no secrets, so the main risk is a
+  manipulated check result.
+- **Remediation**: pin each action to a full commit SHA, with the tag in a comment.
+- **References**: CWE-829; GitHub's security hardening guide for Actions.
+
+### SEC-004: dependency vulnerabilities are not checked
+- **Severity**: Informational · **Confidence**: High · **Status**: Open
+- **First detected**: 2026-12-04 · **Last verified**: 2026-12-04
+- **Component**: `Cargo.lock`, CI
+- **Evidence**: no `cargo audit` or `cargo deny` locally or in CI. The lockfile is enforced
+  (`--locked`).
+- **Remediation**: install `cargo-audit`, run it now, and add it to CI. Optionally add
+  `cargo-deny` to check licenses and where crates come from.
+- **References**: OWASP A06 (vulnerable and outdated components).
+
+### SEC-005: transcripts and sessions are stored unencrypted
+- **Severity**: Informational · **Confidence**: High · **Status**: Open
+- **First detected**: 2026-12-04 · **Last verified**: 2026-12-04
+- **Component**: `src/infra/transcript.rs` (ADR 0010)
+- **Evidence**: prompts and replies are stored as plain JSONL under the data folder, with
+  owner-only modes. That's by design: ADR 0010 chose plain files.
+- **Note**: anything a model was told is kept on disk until the thread is deleted. Full-disk
+  encryption (FileVault) is the expected protection.
+- **References**: CWE-312.
+
+## Audit history
+- **2026-12-04**: the first full audit, of `b539966`. New: SEC-001 (Medium), SEC-002 (Low),
+  SEC-003 (Low), SEC-004 (Info), SEC-005 (Info). Codex's independent audit was skipped because
+  its usage limit was reached. Dependency scanning was not available.

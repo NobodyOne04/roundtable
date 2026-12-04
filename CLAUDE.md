@@ -32,6 +32,7 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 - `rust-toolchain.toml`: pinned toolchain.
 - `docs/adr/`: architecture decisions (`NNNN-title.adr`), index and statuses in `docs/adr/README.md`.
 - `README.md`: user-facing overview, config preview, roadmap.
+- `docs/security/SECURITY_REPORT.md`: the Security Report (findings `SEC-NNN`, audit history); update it in place on each audit.
 - `AGENTS.md`: Codex context (its role here, state, pending tasks); keep "Pending for Codex" current.
 
 ## Conventions
