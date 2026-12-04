@@ -83,15 +83,21 @@
     records every variable an `env:` key names and puts its value on the redaction list
     straight away. Reading the environment never blocks; `keyring:` keys stay resolved when
     first needed.
-  - Each CLI turn gets that list (`Turn::scrub_env`), and `agent::command` removes those
-    variables from the child. The exception is a variable the CLI logs in with itself
-    (`Kind::own_env`: Anthropic's variables for Claude, `OPENAI_API_KEY`/`CODEX_API_KEY` for
-    Codex), which that CLI already holds.
+  - Every read-only CLI turn reads that list just before its CLI starts, after any mirror
+    sync (`Turn::scrub_env`), and `agent::command` removes those variables from the child. The
+    exception is a variable the CLI logs in with itself (`Kind::own_env`: Anthropic's
+    variables for Claude, `OPENAI_API_KEY`/`CODEX_API_KEY` for Codex), which that CLI already
+    holds.
   - Covered by the tests `other_models_env_keys_are_removed_but_a_clis_own_login_stays` and
     `env_keys_are_hidden_and_kept_from_cli_turns_before_their_first_use`.
-  - **Remaining limit**: an `env:` key that reuses a CLI's own login variable (say
-    `env:OPENAI_API_KEY` for an OpenAI-compatible model) still reaches that CLI. It is hidden
-    in output from the start, though.
+  - **Remaining limits**:
+    - The writer keeps its environment. It runs with the owner's own CLI setup (ADR 0018), and
+      that setup's model provider may log in with one of these variables.
+    - An `env:` key that reuses a CLI's own login variable (say `env:OPENAI_API_KEY`) still
+      reaches that CLI.
+
+    In both cases the key is hidden in output from the start. For full protection, use a
+    `keyring:` reference: it is never in the environment.
 - **References**: CWE-526 (exposure of sensitive information through environment variables),
   CWE-200, OWASP LLM01 (prompt injection).
 
