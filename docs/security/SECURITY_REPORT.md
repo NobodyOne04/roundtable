@@ -13,19 +13,23 @@
   - the `ask` socket takes a token that is issued for one turn and dies with it;
   - your secrets are hidden in output.
 
-  One medium-severity issue remains: API keys referenced as `env:` reach every CLI process
-  (SEC-001).
+  A medium-severity issue was found and fixed in the same change: API keys referenced as
+  `env:` reached every CLI process (SEC-001). With the fixes, SEC-002 (Low) and SEC-005
+  (Informational) remain open.
 - **Methodology and tools**:
   - Manual code reading of each attack surface (below).
   - `gitleaks` 8.x over the git history (148 commits) and the working tree. No leaks were
     found; all output was redacted.
+  - `cargo audit` (RustSec), installed with the owner's OK, over 413 crates:
+    - no known vulnerabilities;
+    - unmaintained: `zbus_names`, `zvariant` and `zvariant_derive` (RUSTSEC-2026-0370 to
+      0372), pulled in only by `keyring`'s Linux Secret Service backend, with no fixed release;
+    - yanked: `pin-project-lite 0.2.18`, updated to 0.2.19.
   - The ratatui-core 0.1.2 source, to check how it filters control characters.
 - **Limitations**:
   - **Codex's independent audit didn't run:** `Codex: skipped (codex usage limit reached)`.
     It should run when the limit resets.
-  - **No dependency check (SCA):** `cargo-audit`, `cargo-deny` and `osv-scanner` aren't
-    installed, so known CVEs in `Cargo.lock` were not checked (SEC-004).
-  - **Not installed:** `semgrep` and `trivy`.
+  - **Not installed:** `cargo-deny`, `osv-scanner`, `semgrep` and `trivy`.
   - **No live tests:** no DAST, and nothing was run against a live roundtable.
   - **Not audited:** Claude Code and Codex themselves. Their plan mode and read-only sandbox
     are taken as given.
@@ -42,12 +46,12 @@
 | OpenAI-compatible HTTP (ADR 0005) | Redirects are off, so a prompt or key never reaches another origin. URLs with `user@host` or control characters are refused. A key over plain `http` is refused unless the host is local. Size caps: an SSE event 1 MiB, a reply 4 MiB, an error body 64 KiB, a model list 8 MiB. Nothing found. |
 | Terminal escape injection | Model and tool text reaches the screen only through ratatui. ratatui drops every grapheme containing a control character (`char::is_control`, covering ESC and the C1 range) in both `Span::styled_graphemes` and `Buffer::set_stringn`. Copying to the clipboard (OSC 52) sends the text base64-encoded. Nothing found. |
 | CI/CD | `permissions: contents: read`, no secrets used, and no `pull_request_target`. See SEC-003. |
-| Dependencies | Not scanned (SEC-004). |
+| Dependencies | `cargo audit`: no vulnerabilities; three unmaintained crates, Linux-only through `keyring`. Now run in CI (SEC-004). |
 
 ## Findings
 
 ### SEC-001: API keys referenced as `env:` are inherited by every CLI turn, read-only ones included
-- **Severity**: Medium · **Confidence**: High · **Status**: Open
+- **Severity**: Medium · **Confidence**: High · **Status**: Resolved (verified 2026-12-04)
 - **First detected**: 2026-12-04 · **Last verified**: 2026-12-04
 - **Component**: `src/adapters/agent.rs` `command`; `src/adapters/openai.rs` `resolve_key`
 - **Evidence**:
@@ -74,6 +78,20 @@
   - remove every variable named by an `env:` reference from CLI children, unless that CLI
     needs it itself (Codex may use `OPENAI_API_KEY` for its own login);
   - resolve all keys at startup, so redaction covers them from the first message.
+- **Fix**:
+  - `Runtime::track_env_keys` runs whenever `models.toml` is loaded, reloaded or written. It
+    records every variable an `env:` key names and puts its value on the redaction list
+    straight away. Reading the environment never blocks; `keyring:` keys stay resolved when
+    first needed.
+  - Each CLI turn gets that list (`Turn::scrub_env`), and `agent::command` removes those
+    variables from the child. The exception is a variable the CLI logs in with itself
+    (`Kind::own_env`: Anthropic's variables for Claude, `OPENAI_API_KEY`/`CODEX_API_KEY` for
+    Codex), which that CLI already holds.
+  - Covered by the tests `other_models_env_keys_are_removed_but_a_clis_own_login_stays` and
+    `env_keys_are_hidden_and_kept_from_cli_turns_before_their_first_use`.
+  - **Remaining limit**: an `env:` key that reuses a CLI's own login variable (say
+    `env:OPENAI_API_KEY` for an OpenAI-compatible model) still reaches that CLI. It is hidden
+    in output from the start, though.
 - **References**: CWE-526 (exposure of sensitive information through environment variables),
   CWE-200, OWASP LLM01 (prompt injection).
 
@@ -97,24 +115,29 @@
 - **References**: CWE-522, CWE-639.
 
 ### SEC-003: CI actions are pinned to tags, not commit SHAs
-- **Severity**: Low · **Confidence**: High · **Status**: Open
+- **Severity**: Low · **Confidence**: High · **Status**: Resolved (verified 2026-12-04)
 - **First detected**: 2026-12-04 · **Last verified**: 2026-12-04
-- **Component**: `.github/workflows/check.yml` lines 16, 45, 48
+- **Component**: `.github/workflows/check.yml`
 - **Evidence**: `actions/checkout@v4` and `taiki-e/install-action@nextest` are mutable tags.
 - **Attack scenario**: if an upstream action were compromised, the attacker's code would run in
   CI. The workflow holds only `contents: read` and no secrets, so the main risk is a
   manipulated check result.
 - **Remediation**: pin each action to a full commit SHA, with the tag in a comment.
+- **Fix**: every `uses:` is now a full commit SHA with the tag in a comment
+  (`actions/checkout` v4, `taiki-e/install-action` nextest and cargo-audit).
 - **References**: CWE-829; GitHub's security hardening guide for Actions.
 
 ### SEC-004: dependency vulnerabilities are not checked
-- **Severity**: Informational · **Confidence**: High · **Status**: Open
+- **Severity**: Informational · **Confidence**: High · **Status**: Resolved (verified 2026-12-04)
 - **First detected**: 2026-12-04 · **Last verified**: 2026-12-04
 - **Component**: `Cargo.lock`, CI
 - **Evidence**: no `cargo audit` or `cargo deny` locally or in CI. The lockfile is enforced
   (`--locked`).
 - **Remediation**: install `cargo-audit`, run it now, and add it to CI. Optionally add
   `cargo-deny` to check licenses and where crates come from.
+- **Fix**: `cargo audit` now runs in the CI `check` job and fails it on a known
+  vulnerability; unmaintained or yanked crates only warn. A local run on 2026-12-04 found no
+  vulnerabilities and one yanked crate, which was updated.
 - **References**: OWASP A06 (vulnerable and outdated components).
 
 ### SEC-005: transcripts and sessions are stored unencrypted
@@ -130,4 +153,6 @@
 ## Audit history
 - **2026-12-04**: the first full audit, of `b539966`. New: SEC-001 (Medium), SEC-002 (Low),
   SEC-003 (Low), SEC-004 (Info), SEC-005 (Info). Codex's independent audit was skipped because
-  its usage limit was reached. Dependency scanning was not available.
+  its usage limit was reached. `cargo audit` found no vulnerabilities.
+  - Resolved the same day, with the owner's approval: SEC-001, SEC-003 and SEC-004.
+  - SEC-002 is left open (owner's choice). SEC-005 is by design.

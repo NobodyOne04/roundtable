@@ -103,6 +103,7 @@ pub fn prepare(outside_repo: bool) -> Result<Prepared> {
         // same folder reached through another link must give the same ones (ADR 0016).
         data_root: root.canonicalize().unwrap_or_else(|_| root.clone()),
         secrets: vec![],
+        env_keys: vec![],
         ask_socket: ask_socket_path(&root)?,
         ask_tokens: HashMap::new(),
         ask_files: HashMap::new(),
@@ -318,6 +319,8 @@ pub(crate) struct Runtime {
     /// Resolved API keys with their references, redacted from everything shown or written
     /// (ADR 0010). Values only ever live in memory.
     secrets: Vec<(String, String)>,
+    /// Variables named by `env:` key references, kept out of every CLI turn (SEC-001).
+    env_keys: Vec<String>,
     /// `ask` (ADR 0007): the socket `roundtable mcp` connects to, the one-time token of each
     /// running turn that may ask (token -> caller), and the connections waiting for answers.
     ask_socket: PathBuf,
@@ -409,6 +412,7 @@ impl Runtime {
         };
         self.models_hash = Some(registry::fingerprint(&text));
         let registry = Registry::parse(&text)?;
+        self.track_env_keys(&registry);
         let checks = self.checks(&registry);
         Ok((registry, checks))
     }
@@ -425,6 +429,7 @@ impl Runtime {
         }
         self.models_hash = Some(hash);
         Some(Registry::parse(&text).map(|registry| {
+            self.track_env_keys(&registry);
             let checks = self.checks(&registry);
             (registry, checks)
         }))
@@ -486,7 +491,27 @@ impl Runtime {
     fn write_models(&mut self, text: String) -> Result<String, String> {
         transcript::write_atomic(&self.models_path, text.as_bytes()).map_err(|e| e.to_string())?;
         self.models_hash = Some(registry::fingerprint(&text));
+        if let Ok(registry) = Registry::parse(&text) {
+            self.track_env_keys(&registry);
+        }
         Ok(text)
+    }
+
+    /// SEC-001: the variables `env:` keys name are kept out of CLI turns (only ever added, so
+    /// a key once named stays hidden this session), and their values join the redaction list
+    /// now, not at that model's first request. Reading the environment never blocks, unlike
+    /// the keychain, so `keyring:` keys stay resolved per request.
+    fn track_env_keys(&mut self, registry: &Registry) {
+        for reference in registry.env_keys() {
+            if let Ok(value) = openai::resolve_key(&reference) {
+                self.add_secret(value, reference.clone());
+            }
+            if let Some(var) = reference.strip_prefix("env:")
+                && !self.env_keys.iter().any(|v| v == var)
+            {
+                self.env_keys.push(var.to_string());
+            }
+        }
     }
 
     /// Takes the checkout lock and writes the crash marker for a writable turn of `id`,

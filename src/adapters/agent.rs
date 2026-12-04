@@ -52,6 +52,9 @@ pub struct Turn {
     pub mirror: bool,
     /// Codex only: `auto_review = true` in the registry (ADR 0018).
     pub auto_review: bool,
+    /// Variables holding other models' API keys (`env:` references): removed from the CLI's
+    /// environment, except the ones it logs in with itself (SEC-001).
+    pub scrub_env: Vec<String>,
 }
 
 /// What a turn needs to reach roundtable's `ask` tool: the CLI launches `exe mcp`, which
@@ -95,6 +98,11 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
     cmd.current_dir(&turn.cwd);
     if turn.mirror {
         for var in crate::domain::cli::REPO_ENV {
+            cmd.env_remove(var);
+        }
+    }
+    for var in &turn.scrub_env {
+        if !kind.own_env().contains(&var.as_str()) {
             cmd.env_remove(var);
         }
     }

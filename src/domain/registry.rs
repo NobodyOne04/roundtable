@@ -219,6 +219,15 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// Every `env:VAR` key reference, enabled or not (SEC-001).
+    pub fn env_keys(&self) -> Vec<String> {
+        self.participants
+            .iter()
+            .filter_map(|p| p.key.clone())
+            .filter(|k| k.starts_with("env:"))
+            .collect()
+    }
+
     /// Nothing configured: the start when the file is rejected (ADR 0011).
     pub fn empty() -> Self {
         Registry {

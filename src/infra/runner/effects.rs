@@ -418,6 +418,7 @@ impl Runtime {
             note: ask.as_ref().and(note),
             ask,
             mirror: mirror.is_some(),
+            scrub_env: self.env_keys.clone(),
         };
         let tx = tx.clone();
         let (data, checkout) = (self.data_root.clone(), self.checkout.clone());

@@ -26,6 +26,19 @@ impl Kind {
     pub fn cmd(self) -> &'static str {
         self.id()
     }
+
+    /// Variables the CLI itself may log in with: kept even when a model's `env:` key names
+    /// one (SEC-001), since the CLI needs it and already holds it.
+    pub fn own_env(self) -> &'static [&'static str] {
+        match self {
+            Kind::Claude => &[
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "CLAUDE_CODE_OAUTH_TOKEN",
+            ],
+            Kind::Codex => &["OPENAI_API_KEY", "CODEX_API_KEY"],
+        }
+    }
 }
 
 /// Repository overrides (an index, an object store, config) that would point git at another

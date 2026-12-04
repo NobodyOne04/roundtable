@@ -22,6 +22,7 @@ fn runtime(root: &std::path::Path) -> Runtime {
         writers: HashMap::new(),
         data_root: root.into(),
         secrets: vec![],
+        env_keys: vec![],
         ask_socket: root.join("ask.sock"),
         ask_tokens: HashMap::new(),
         ask_files: HashMap::new(),
@@ -282,4 +283,27 @@ fn a_cut_front_never_shows_the_end_of_a_key() {
 
 fn roundtable_error(text: &str) -> crate::agent::PEvent {
     crate::agent::PEvent::Error(text.into())
+}
+
+#[test]
+fn env_keys_are_hidden_and_kept_from_cli_turns_before_their_first_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    // A name no other test uses: the environment is shared by the test threads.
+    let var = "ROUNDTABLE_TEST_SEC001_KEY";
+    // SAFETY: no other test reads or writes this variable.
+    unsafe { std::env::set_var(var, "sk-test-sec001-value") };
+    let registry = Registry::parse(&format!(
+        "[[model]]\nid = \"free\"\nkind = \"openai\"\nbase_url = \"https://example.com/v1\"\n\
+         model = \"m\"\nkey = \"env:{var}\"\n"
+    ))
+    .unwrap();
+    rt.track_env_keys(&registry);
+    rt.track_env_keys(&registry);
+    assert_eq!(rt.env_keys, vec![var.to_string()], "named once");
+    assert_eq!(
+        redact_text("leaked: sk-test-sec001-value".into(), &rt.secrets),
+        format!("leaked: [redacted:env:{var}]")
+    );
+    unsafe { std::env::remove_var(var) };
 }
