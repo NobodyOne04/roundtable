@@ -31,7 +31,7 @@ IO_STD = {"fs", "process", "net", "os", "env"}
 # or passed (`x.m`, `T::m`); fine while no pure code in these layers has one.
 CLOCK = re.compile(
     r"(?<![\w$])(?:SystemTime|Instant)\s*>?\s*::\s*now(?!\w)"
-    r"|(?<![\w$])Ulid\s*::\s*(?:new|with_source)(?!\w)"
+    r"|(?<![\w$])Ulid\s*>?\s*::\s*(?:new|with_source)(?!\w)"
     r"|(?:\.|::)\s*(?:generate|generate_with_source|elapsed)(?!\w)"
 )
 ROOTS = ("crate", "std") + tuple(sorted(IO_CRATES))
@@ -279,6 +279,7 @@ def self_test():
         ("application", None, "fn f(g: &mut G) { g.generate_with_source::<R>(r); }", 1),
         ("domain", None, "fn f() { std /* x */ ::env::var(\"HOME\"); }", 1),
         ("application", None, "fn f() { <std::time::Instant>::now(); }", 1),
+        ("domain", None, "fn f() { <ulid::Ulid>::new(); }", 1),
         ("application", None, "fn f() { (Ulid::new(), Ulid::new()); }", 2),
         ("application", None, "#[rustfmt::skip]\nfn f() { use tokio::{process}; }", 1),
         ("domain", None, "macro_rules! m { (use $p:path) => { use $p; }; }", 0),
@@ -315,14 +316,15 @@ def self_test():
         markers, spans = [], []
         cleaned = drop_test_modules(blank(code, markers), spans)
         got = unmarked(breaches("application", None, cleaned), markers, spans)
-    markers, spans = [], []
-    code = "// shortcut: clock\nfn f() { Ulid::new(); }"
-    if len(unmarked(breaches("domain", None, drop_test_modules(blank(code, markers), spans)), markers, spans, "domain")) != 1:
-        bad += 1
-        print("self-test: a marked clock read in the domain must still fail")
         if len(got) != want:
             bad += 1
             print(f"self-test: marked {code!r}: want {want}, got {got}")
+    markers, spans = [], []
+    code = "// shortcut: clock\nfn f() { Ulid::new(); }"
+    cleaned = drop_test_modules(blank(code, markers), spans)
+    if len(unmarked(breaches("domain", None, cleaned), markers, spans, "domain")) != 1:
+        bad += 1
+        print("self-test: a marked clock read in the domain must still fail")
     print("self-test: ok" if not bad else f"self-test: {bad} failed")
     return 1 if bad else 0
 
