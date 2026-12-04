@@ -86,8 +86,8 @@
   - Every read-only CLI turn reads that list just before its CLI starts, after any mirror
     sync (`Turn::scrub_env`), and `agent::command` removes those variables from the child. The
     exception is a variable the CLI logs in with itself (`Kind::own_env`: Anthropic's
-    variables for Claude, `OPENAI_API_KEY`/`CODEX_API_KEY` for Codex), which that CLI already
-    holds.
+    and Bedrock's login variables for Claude, `OPENAI_API_KEY`/`CODEX_API_KEY` for Codex),
+    which that CLI already holds.
   - Covered by the tests `other_models_env_keys_are_removed_but_a_clis_own_login_stays` and
     `env_keys_are_hidden_and_kept_from_cli_turns_before_their_first_use`.
   - **Remaining limits**:
@@ -95,6 +95,9 @@
       that setup's model provider may log in with one of these variables.
     - An `env:` key that reuses a CLI's own login variable (say `env:OPENAI_API_KEY`) still
       reaches that CLI.
+    - A key added to `models.toml` in the moment between a turn reading the list and its CLI
+      starting reaches that one CLI. The window is that short and a lock across the process
+      start costs more than it saves, so it is accepted.
 
     In both cases the key is hidden in output from the start. For full protection, use a
     `keyring:` reference: it is never in the environment.
