@@ -26,10 +26,11 @@ IO_STD = {"fs", "process", "net", "os", "env"}
 # Matched by the call, however its type was imported. A `// shortcut:` comment that mentions the
 # clock, up to three lines above, excuses exactly one such call (the known ones in `application`).
 # shortcut: a renamed import (`use std::time::Instant as T`) escapes; parse Rust if that happens.
+# shortcut: the path matcher reads `x:: /* */ std ::fs` as `std::fs` (a false alarm only).
 # shortcut: `generate`, `generate_with_source` and `elapsed` match any method of that name, called
 # or passed (`x.m`, `T::m`); fine while no pure code in these layers has one.
 CLOCK = re.compile(
-    r"(?<![\w$])(?:SystemTime|Instant)\s*::\s*now(?!\w)"
+    r"(?<![\w$])(?:SystemTime|Instant)\s*>?\s*::\s*now(?!\w)"
     r"|(?<![\w$])Ulid\s*::\s*(?:new|with_source)(?!\w)"
     r"|(?:\.|::)\s*(?:generate|generate_with_source|elapsed)(?!\w)"
 )
@@ -190,9 +191,11 @@ def breaches(layer, module, code, here="crate"):
     return sorted(set(out))
 
 
-def unmarked(found, markers, spans):
+def unmarked(found, markers, spans, layer="application"):
     """Drops the clock reads a `// shortcut:` comment excuses: one each, up to 3 lines below it,
     the oldest marker first. Markers inside skipped test modules (`spans`) excuse nothing."""
+    if layer != "application":
+        return found  # the domain gets no waivers
     markers = sorted(m for m in markers if not any(a <= m <= b for a, b in spans))
     out = []
     for b in sorted(found):
@@ -218,7 +221,7 @@ def check_tree():
             here = "::".join(["crate", layer] + mods)
             markers, spans = [], []
             code = drop_test_modules(blank(f.read_text(), markers), spans)
-            found = unmarked(breaches(layer, module, code, here), markers, spans)
+            found = unmarked(breaches(layer, module, code, here), markers, spans, layer)
             for line, path, why in found:
                 print(f"{f}:{line}: {path}   <- {why}")
                 failed = True
@@ -275,6 +278,7 @@ def self_test():
         ("application", None, "fn f(o: Option<Ulid>) { o.unwrap_or_else(ulid::Ulid::generate); }", 1),
         ("application", None, "fn f(g: &mut G) { g.generate_with_source::<R>(r); }", 1),
         ("domain", None, "fn f() { std /* x */ ::env::var(\"HOME\"); }", 1),
+        ("application", None, "fn f() { <std::time::Instant>::now(); }", 1),
         ("application", None, "fn f() { (Ulid::new(), Ulid::new()); }", 2),
         ("application", None, "#[rustfmt::skip]\nfn f() { use tokio::{process}; }", 1),
         ("domain", None, "macro_rules! m { (use $p:path) => { use $p; }; }", 0),
@@ -311,6 +315,11 @@ def self_test():
         markers, spans = [], []
         cleaned = drop_test_modules(blank(code, markers), spans)
         got = unmarked(breaches("application", None, cleaned), markers, spans)
+    markers, spans = [], []
+    code = "// shortcut: clock\nfn f() { Ulid::new(); }"
+    if len(unmarked(breaches("domain", None, drop_test_modules(blank(code, markers), spans)), markers, spans, "domain")) != 1:
+        bad += 1
+        print("self-test: a marked clock read in the domain must still fail")
         if len(got) != want:
             bad += 1
             print(f"self-test: marked {code!r}: want {want}, got {got}")
