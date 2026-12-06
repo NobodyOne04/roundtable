@@ -857,7 +857,7 @@ impl App {
         let mut effects = vec![reply];
         // An ask's answer is not the handoff's own turn, even on the same seat (ADR 0035).
         let answering = self.seat_mut(id).is_some_and(|s| s.answering.is_some());
-        effects.extend(self.end_ask(id, outcome, &text, usage.map(|u| u.0 + u.1)));
+        effects.extend(self.end_ask(id, outcome, &text));
         if !answering {
             effects.extend(self.handoff_turn_done(id, origin, outcome, &text));
         }

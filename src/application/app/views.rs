@@ -73,7 +73,7 @@ impl App {
     /// against its limits.
     pub fn status_line(&self) -> String {
         let talk = &self.registry.talk;
-        let (turns, tokens) = self
+        let turns = self
             .origins
             .get(&self.last_origin)
             .copied()
@@ -84,10 +84,9 @@ impl App {
             ""
         };
         format!(
-            "talk:{} · {turns}/{} turns · {tokens}/{} tokens{edits}{waiting}",
+            "talk:{} · {turns}/{} turns{edits}{waiting}",
             if self.talk_on { "on" } else { "off" },
             talk.max_turns,
-            talk.budget_tokens,
             waiting = match self.approvals.len() {
                 0 => String::new(),
                 1 => " · 1 approval waiting (Ctrl-A)".into(),

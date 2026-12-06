@@ -206,7 +206,6 @@ pub enum FileEdit {
         from: String,
         targets: Vec<String>,
     },
-    Budget(u64),
     Turns(u32),
     /// `/model add` (ADR 0022): validated with the whole file before it is written.
     Add(crate::registry::NewModel),
@@ -577,8 +576,8 @@ struct Dialogue {
     /// Why and how the dialogue ends without a conclusion once its turn ends: a reply could not
     /// be written, or the dialogues were ended while that turn still ran.
     failed: Option<(String, String)>,
-    /// Tokens charged for its continuation while it waits in a queue (ADR 0039).
-    reserved: u64,
+    /// Its continuation waits in a queue and holds one of its message's turns (ADR 0039).
+    queued: bool,
 }
 
 /// The `ask` a queued message answers: its id, who asked, and how deep it is (ADR 0035).
@@ -698,8 +697,8 @@ struct Seat {
     /// The message the running turn answers, without the replies put in front of it: what a
     /// continuation repeats (ADR 0039).
     message: String,
-    /// Tokens charged to its message for this continuation before it reports usage (ADR 0039).
-    reserved: u64,
+    /// The running turn is a continuation: a model-to-model turn of its message (ADR 0039).
+    continuation: bool,
     /// A note about the table not yet recorded: written once the prompt reaches the CLI.
     brief: Option<String>,
     /// The identity the running turn was sent to. Its events belong to that destination,
@@ -873,8 +872,8 @@ pub struct App {
     quitting: bool,
     /// The global talk switch (`[talk] enabled`, `/talk on|off`).
     talk_on: bool,
-    /// Per user message: model-to-model turns started and tokens they used (ADR 0007).
-    origins: BTreeMap<u64, (u32, u64)>,
+    /// Per user message: model-to-model turns started (ADR 0007, 0040).
+    origins: BTreeMap<u64, u32>,
     /// Every ask between its acceptance and its settlement (ADR 0035, 0039).
     asks: Asks,
     /// The note each participant was last given about the table, recorded on change (ADR 0039).

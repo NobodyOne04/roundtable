@@ -60,7 +60,7 @@ impl App {
             let seat = self.seats.iter().find(|s| s.id == to);
             let must_wait = seat.is_some_and(|s| s.busy || s.held);
             let waiting = seat.map_or(0, |s| s.queue.iter().filter(|q| q.ask.is_some()).count());
-            let (turns, tokens) = *self.origins.get(&origin).unwrap_or(&(0, 0));
+            let turns = self.origins.get(&origin).copied().unwrap_or(0);
             // A dequeued ask already counts as one of its message's turns.
             let turns_used = if dequeued {
                 turns.saturating_sub(1)
@@ -73,11 +73,6 @@ impl App {
                 Some(format!(
                     "turn limit reached ({} model-to-model turns per message)",
                     talk.max_turns
-                ))
-            } else if tokens >= talk.budget_tokens {
-                Some(format!(
-                    "token budget used up ({} per message)",
-                    talk.budget_tokens
                 ))
             } else {
                 None
@@ -357,7 +352,7 @@ impl App {
                 },
             ];
         }
-        self.origins.entry(origin).or_default().0 += 1;
+        *self.origins.entry(origin).or_default() += 1;
         let identity = self
             .seats
             .iter()
@@ -636,38 +631,24 @@ impl App {
         }
     }
 
-    /// A turn ended: if it answered an `ask`, the reply is owed to its caller; count its
-    /// tokens against its message. Interrupting (Esc) is what cancels asks, not a turn ending.
-    pub(super) fn end_ask(
-        &mut self,
-        id: &str,
-        outcome: Outcome,
-        text: &str,
-        tokens: Option<u64>,
-    ) -> Vec<Effect> {
+    /// A turn ended: if it answered an `ask`, the reply is owed to its caller. Interrupting (Esc) is what cancels asks, not a turn ending.
+    pub(super) fn end_ask(&mut self, id: &str, outcome: Outcome, text: &str) -> Vec<Effect> {
         let mut effects = vec![];
-        let (origin, answering, turn, cancelled, reserved, heard) = match self.seat_mut(id) {
+        let (origin, answering, turn, cancelled, continuation, heard) = match self.seat_mut(id) {
             Some(seat) => (
                 seat.origin,
                 seat.answering.take(),
                 seat.delivery_key,
                 seat.cancelled,
-                std::mem::take(&mut seat.reserved),
+                std::mem::take(&mut seat.continuation),
                 seat.heard,
             ),
             None => return effects,
         };
-        // The talk budget counts model-to-model turns only (ADR 0007): an asked turn or a
-        // continuation (which always reserved its estimate), never the reply to the user.
-        let talk = answering.is_some() || reserved > 0;
-        // A continuation's estimate gives way to its real usage; with none reported, it stays.
-        // One that never reached its CLI (a failed sync) gives back its turn and tokens.
-        let used = self.origins.entry(origin).or_default();
-        if talk && reserved > 0 && !heard && outcome != Outcome::Complete {
-            used.0 = used.0.saturating_sub(1);
-            used.1 = used.1.saturating_sub(reserved);
-        } else if talk {
-            used.1 = used.1.saturating_sub(reserved) + tokens.unwrap_or(reserved);
+        // A continuation that never reached its CLI (a failed sync) gives back its turn.
+        if continuation && !heard && outcome != Outcome::Complete {
+            let used = self.origins.entry(origin).or_default();
+            *used = used.saturating_sub(1);
         }
         // A turn that asked concludes once its asks are answered (ADR 0039); an ask it was
         // answering itself waits for that conclusion. A failed or interrupted turn does not
@@ -724,7 +705,7 @@ impl App {
             exited: false,
             answering: None,
             failed: None,
-            reserved: 0,
+            queued: false,
         };
         self.asks
             .dialogues
@@ -770,15 +751,13 @@ impl App {
         let behind = seat.queue.iter().rposition(|q| q.ask.is_none());
         let at = behind.map_or(0, |i| i + 1);
         if seat.busy || seat.held || user_first.is_some() || behind.is_some() {
-            if let Some(why) = self.conclusion_refusal(&d, &prompt, false) {
+            if let Some(why) = self.conclusion_refusal(&d, false) {
                 return self.no_conclusion(d, &why, "refused");
             }
-            // Reserved now: a queued continuation is one of its message's turns, and its tokens.
+            // Reserved now: a queued continuation is one of its message's turns.
             let mut d = d;
-            d.reserved = crate::domain::compaction::estimate(&(fenced(&d.replies) + &prompt));
-            let used = self.origins.entry(d.origin).or_default();
-            used.0 += 1;
-            used.1 += d.reserved;
+            d.queued = true;
+            *self.origins.entry(d.origin).or_default() += 1;
             let caller = d.caller.clone();
             if let Some(seat) = self.seat_mut(&caller) {
                 seat.queue.insert(
@@ -801,17 +780,16 @@ impl App {
     }
 
     /// Why `d`'s caller may not conclude now (ADR 0039), checked when queued and at start.
-    fn conclusion_refusal(&self, d: &Dialogue, prompt: &str, dequeued: bool) -> Option<String> {
+    fn conclusion_refusal(&self, d: &Dialogue, dequeued: bool) -> Option<String> {
         let talk = &self.registry.talk;
         let entry = self.registry.get(&d.caller);
-        let (turns, tokens) = *self.origins.get(&d.origin).unwrap_or(&(0, 0));
-        // A dequeued continuation already counts as one of its message's turns, and its tokens.
+        let turns = self.origins.get(&d.origin).copied().unwrap_or(0);
+        // A dequeued continuation already counts as one of its message's turns.
         let turns = if dequeued {
             turns.saturating_sub(1)
         } else {
             turns
         };
-        let tokens = tokens.saturating_sub(d.reserved);
         if self.quitting {
             Some("roundtable is quitting".into())
         } else if !self.talk_on {
@@ -827,13 +805,6 @@ impl App {
                 "turn limit reached ({} model-to-model turns per message)",
                 talk.max_turns
             ))
-        } else if tokens + crate::domain::compaction::estimate(&(fenced(&d.replies) + prompt))
-            >= talk.budget_tokens
-        {
-            Some(format!(
-                "token budget used up ({} per message)",
-                talk.budget_tokens
-            ))
         } else {
             None
         }
@@ -847,17 +818,12 @@ impl App {
         prompt: String,
         dequeued: bool,
     ) -> Vec<Effect> {
-        if let Some(why) = self.conclusion_refusal(&d, &prompt, dequeued) {
+        if let Some(why) = self.conclusion_refusal(&d, dequeued) {
             return self.no_conclusion(d, &why, "refused");
         }
         if !dequeued {
-            self.origins.entry(d.origin).or_default().0 += 1;
+            *self.origins.entry(d.origin).or_default() += 1;
         }
-        // Charged now, so two conclusions of one message can't both pass on the same budget;
-        // replaced by the real usage when it ends (`end_ask`).
-        let estimate = crate::domain::compaction::estimate(&(fenced(&d.replies) + &prompt));
-        let used = self.origins.entry(d.origin).or_default();
-        used.1 = used.1.saturating_sub(d.reserved) + estimate;
         let replies: Vec<u64> = d.replies.iter().map(|r| r.ask).collect();
         // Only this dialogue's replies go with it: others wait for the next prompted turn.
         let others = self
@@ -871,7 +837,7 @@ impl App {
             // Asking again from here repeats the message and this round's replies, not the
             // wrapper: a later round in a fresh session still has them.
             seat.message = fenced(&d.replies) + &d.prompt;
-            seat.reserved = estimate;
+            seat.continuation = true;
         }
         for e in &mut effects {
             if let Effect::Record { event, .. } = e
@@ -893,12 +859,10 @@ impl App {
         why: &str,
         status: &str,
     ) -> Vec<Effect> {
-        // What a queued continuation reserved, its turn and its tokens, goes back to its message.
-        let reserved = std::mem::take(&mut d.reserved);
-        if reserved > 0 {
+        // The turn a queued continuation reserved goes back to its message.
+        if std::mem::take(&mut d.queued) {
             let used = self.origins.entry(d.origin).or_default();
-            used.0 = used.0.saturating_sub(1);
-            used.1 = used.1.saturating_sub(reserved);
+            *used = used.saturating_sub(1);
         }
         self.push(
             &format!("{}{}", indent(d.depth), d.caller),
