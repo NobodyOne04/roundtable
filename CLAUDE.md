@@ -35,6 +35,14 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 - `docs/security/SECURITY_REPORT.md`: the Security Report (findings `SEC-NNN`, audit history); update it in place on each audit.
 - `AGENTS.md`: Codex context (its role here, state, pending tasks); keep "Pending for Codex" current.
 
+## Team at the roundtable (for now)
+When Opus works here inside roundtable (rt), the table has fixed jobs:
+- **Opus** (`opus`, the `writer`): runs the discussion, splits the work, decides with the owner, and is the only one that edits files, commits and opens PRs.
+- **Sonnet, Sonnet 2** (`sonnet`, `sonnet2`): write the code. Asked turns are read-only (ADR 0007, 0039), so they hand back a patch or exact edits in their reply; Opus applies it unchanged, or says why not, then runs the four CI checks.
+- **Luna, Luna 2** (`luna`, `luna2`): review each change (the diff and the code around it): correctness, tests, the conventions below. One per ADR or PR when there are two.
+- **Astra** (`astra`): reviews the whole (ADRs, design, the finished branch) and checks security on every change: secrets, redaction, the read-only and writer rules, trust boundaries. Findings go in `docs/security/SECURITY_REPORT.md`.
+- Order: ADR (Astra reviews) → owner accepts → Sonnets write → Lunas review → Astra checks the branch → Opus fixes, then pushes and opens the PR once the owner says so. A finding that is not fixed is named in the PR.
+
 ## Conventions
 - No `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!` in product code (ADR 0038, denied by `[lints.clippy]`). Return `Result`, add context, handle the `None` case. Tests may.
 - A new slash command goes in `commands::COMMANDS` and in `App::command`; `/help` and completion read the table.
