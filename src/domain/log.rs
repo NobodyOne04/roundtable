@@ -121,8 +121,12 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
             // A dialogue that ended without its caller's conclusion (ADR 0039).
             Kind::Settle if e.payload.get("dialogue").is_some() => {
                 message = false;
+                let what = match e.payload["dialogue"].as_str() {
+                    Some("paused") => "paused",
+                    _ => "no conclusion",
+                };
                 out += &format!(
-                    "\n> {}: no conclusion ({}) · {when}\n",
+                    "\n> {}: {what} ({}) · {when}\n",
                     to.join(", "),
                     e.payload["reason"].as_str().unwrap_or("?")
                 );

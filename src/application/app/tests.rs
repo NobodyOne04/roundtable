@@ -1831,16 +1831,25 @@ fn esc_and_limits_end_a_dialogue_without_a_conclusion() {
     step(&mut app, agent("codex", PEvent::Message("fine".into())));
     let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     assert!(started(&effects).is_empty(), "over the turn limit");
+    // ADR 0041: the turn limit pauses it; Esc still ends it.
     assert!(
-        last_text(&app).contains("no conclusion: turn limit"),
+        last_text(&app).contains("paused: turn limit (1/1) · /continue"),
         "{}",
         last_text(&app)
     );
     assert!(
         records(&effects)
             .iter()
-            .any(|e| e.kind == transcript::Kind::Settle && e.payload["dialogue"] == "refused")
+            .any(|e| e.kind == transcript::Kind::Settle && e.payload["dialogue"] == "paused")
     );
+    let effects = app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(
+        records(&effects)
+            .iter()
+            .any(|e| e.kind == transcript::Kind::Settle && e.payload["dialogue"] == "interrupted")
+    );
+    type_line(&mut app, "/continue");
+    assert!(last_text(&app).contains("nothing is paused"));
     // The reply isn't lost: it goes with claude's next prompt.
     let effects = type_line(&mut app, "@claude and?");
     assert!(turn_prompt(&effects, "claude").unwrap().0.contains("fine"));
@@ -1853,6 +1862,47 @@ fn esc_and_limits_end_a_dialogue_without_a_conclusion() {
     type_line(&mut app, "/talk off");
     let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     assert!(started(&effects).is_empty());
+}
+
+#[test]
+fn a_paused_dialogue_keeps_its_parent_open_and_continue_resumes_it() {
+    let mut app = App::default();
+    let file = DEFAULT_FILE
+        .replace("max_turns = 6", "max_turns = 2")
+        .replace("codex = [] }", "codex = [\"claude\"] }");
+    reload(&mut app, &file);
+    type_line(&mut app, "@claude go");
+    ask(&mut app, 1, "claude", "codex");
+    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    // codex asks claude back while answering: the message's second turn.
+    assert_eq!(started(&ask(&mut app, 2, "codex", "claude")), ["claude"]);
+    step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
+    step(
+        &mut app,
+        agent("claude", PEvent::Message("all good".into())),
+    );
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    // codex's conclusion would be a third turn: it pauses, and ask 1 stays open.
+    assert!(started(&effects).is_empty(), "{effects:?}");
+    assert!(
+        last_text(&app).contains("paused: turn limit (2/2)"),
+        "{}",
+        last_text(&app)
+    );
+    assert!(
+        !records(&effects)
+            .iter()
+            .any(|e| e.payload["type"] == "REPLY" && e.payload["ask"] == 1),
+        "no refusal cascades up"
+    );
+    let effects = type_line(&mut app, "/continue");
+    let (prompt, _) = turn_prompt(&effects, "codex").expect("codex concludes");
+    assert!(prompt.contains("all good"), "{prompt}");
+    assert!(
+        app.status_line().contains("3/4 turns"),
+        "{}",
+        app.status_line()
+    );
 }
 
 #[test]

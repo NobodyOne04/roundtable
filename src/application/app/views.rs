@@ -72,7 +72,6 @@ impl App {
     /// The status line: the talk switch and the latest message's model-to-model use
     /// against its limits.
     pub fn status_line(&self) -> String {
-        let talk = &self.registry.talk;
         let turns = self
             .origins
             .get(&self.last_origin)
@@ -86,7 +85,7 @@ impl App {
         format!(
             "talk:{} · {turns}/{} turns{edits}{waiting}",
             if self.talk_on { "on" } else { "off" },
-            talk.max_turns,
+            self.turn_limit(self.last_origin),
             waiting = match self.approvals.len() {
                 0 => String::new(),
                 1 => " · 1 approval waiting (Ctrl-A)".into(),

@@ -69,6 +69,7 @@ impl App {
                 vec![]
             }
             ["/talk", verb @ ("allow" | "deny"), pair] => self.set_allow(pair, *verb == "allow"),
+            ["/continue"] => self.continue_paused(),
             ["/turns", n] => match n.parse::<u32>() {
                 Ok(n) => {
                     self.registry.talk.max_turns = n;
@@ -147,6 +148,7 @@ impl App {
         }
         self.lines.clear();
         self.origins.clear();
+        self.rounds.clear();
         self.scroll = 0;
         self.read_only = None;
         self.archived = false;

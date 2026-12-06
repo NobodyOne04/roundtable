@@ -69,7 +69,7 @@ impl App {
             };
             if must_wait && !dequeued && waiting >= talk.queue_max as usize {
                 Some(format!("queue full: {to} has {waiting} messages waiting"))
-            } else if turns_used >= talk.max_turns {
+            } else if turns_used >= self.turn_limit(origin) {
                 Some(format!(
                     "turn limit reached ({} model-to-model turns per message)",
                     talk.max_turns
@@ -78,6 +78,12 @@ impl App {
                 None
             }
         }
+    }
+
+    /// The model-to-model turns `origin` may use: `max_turns` per round (ADR 0041).
+    pub(super) fn turn_limit(&self, origin: u64) -> u32 {
+        let rounds = 1 + self.rounds.get(&origin).copied().unwrap_or(0);
+        self.registry.talk.max_turns.saturating_mul(rounds)
     }
 
     /// A participant asked another (ADR 0007). A refusal is logged and answered at once. An
@@ -706,6 +712,7 @@ impl App {
             answering: None,
             failed: None,
             queued: false,
+            paused: None,
         };
         self.asks
             .dialogues
@@ -722,7 +729,7 @@ impl App {
             .asks
             .dialogues
             .get(&key)
-            .is_some_and(|d| d.exited && d.open.is_empty())
+            .is_some_and(|d| d.exited && d.open.is_empty() && d.paused.is_none())
         {
             return vec![];
         }
@@ -751,8 +758,11 @@ impl App {
         let behind = seat.queue.iter().rposition(|q| q.ask.is_none());
         let at = behind.map_or(0, |i| i + 1);
         if seat.busy || seat.held || user_first.is_some() || behind.is_some() {
-            if let Some(why) = self.conclusion_refusal(&d, false) {
+            if let Some(why) = self.conclusion_refusal(&d) {
                 return self.no_conclusion(d, &why, "refused");
+            }
+            if self.out_of_turns(&d, false) {
+                return self.pause(d);
             }
             // Reserved now: a queued continuation is one of its message's turns.
             let mut d = d;
@@ -780,16 +790,9 @@ impl App {
     }
 
     /// Why `d`'s caller may not conclude now (ADR 0039), checked when queued and at start.
-    fn conclusion_refusal(&self, d: &Dialogue, dequeued: bool) -> Option<String> {
-        let talk = &self.registry.talk;
+    /// The turn limit is not a refusal: it pauses the dialogue (`out_of_turns`, ADR 0041).
+    fn conclusion_refusal(&self, d: &Dialogue) -> Option<String> {
         let entry = self.registry.get(&d.caller);
-        let turns = self.origins.get(&d.origin).copied().unwrap_or(0);
-        // A dequeued continuation already counts as one of its message's turns.
-        let turns = if dequeued {
-            turns.saturating_sub(1)
-        } else {
-            turns
-        };
         if self.quitting {
             Some("roundtable is quitting".into())
         } else if !self.talk_on {
@@ -798,16 +801,72 @@ impl App {
             Some(format!("{} was removed or disabled", d.caller))
         } else if entry.map(|p| &p.identity) != d.identity.as_ref() {
             Some(format!("{} now points to another model", d.caller))
-        } else if let Some(why) = entry.and_then(|p| self.availability(p).err()) {
-            Some(format!("{} is unavailable: {why}", d.caller))
-        } else if turns >= talk.max_turns {
-            Some(format!(
-                "turn limit reached ({} model-to-model turns per message)",
-                talk.max_turns
-            ))
         } else {
-            None
+            entry
+                .and_then(|p| self.availability(p).err())
+                .map(|why| format!("{} is unavailable: {why}", d.caller))
         }
+    }
+
+    /// `d`'s message has used its turns: its continuation pauses (ADR 0041).
+    fn out_of_turns(&self, d: &Dialogue, dequeued: bool) -> bool {
+        let turns = self.origins.get(&d.origin).copied().unwrap_or(0);
+        // A dequeued continuation already counts as one of its message's turns.
+        let turns = if dequeued {
+            turns.saturating_sub(1)
+        } else {
+            turns
+        };
+        turns >= self.turn_limit(d.origin)
+    }
+
+    /// `d` waits for `/continue` (ADR 0041): kept with its replies, the ask it answers left
+    /// open so nothing above it is refused; a turn it reserved in a queue goes back once.
+    fn pause(&mut self, mut d: Dialogue) -> Vec<Effect> {
+        if std::mem::take(&mut d.queued) {
+            let used = self.origins.entry(d.origin).or_default();
+            *used = used.saturating_sub(1);
+        }
+        let used = self.origins.get(&d.origin).copied().unwrap_or(0);
+        let why = format!("turn limit ({used}/{})", self.turn_limit(d.origin));
+        self.push(
+            &format!("{}{}", indent(d.depth), d.caller),
+            format!("paused: {why} · /continue"),
+            LineKind::Info,
+        );
+        d.paused = Some(self.next_key());
+        let effect = self.settle_dialogue(&d, "paused", &why);
+        self.asks.dialogues.insert(d.key, d);
+        vec![effect]
+    }
+
+    /// `/continue` (ADR 0041): each message with a paused dialogue gets another round of
+    /// `max_turns`, and those dialogues wake in the order they paused.
+    pub(super) fn continue_paused(&mut self) -> Vec<Effect> {
+        let mut paused: Vec<(u64, u64, u64)> = self
+            .asks
+            .dialogues
+            .values()
+            .filter_map(|d| d.paused.map(|order| (order, d.key, d.origin)))
+            .collect();
+        if paused.is_empty() {
+            self.push("roundtable", "nothing is paused".into(), LineKind::Info);
+            return vec![];
+        }
+        paused.sort_unstable();
+        let origins: std::collections::BTreeSet<u64> = paused.iter().map(|p| p.2).collect();
+        for origin in origins {
+            *self.rounds.entry(origin).or_default() += 1;
+        }
+        // One list per command: a dialogue that pauses again waits for the next `/continue`.
+        let mut effects = vec![];
+        for (_, key, _) in paused {
+            if let Some(d) = self.asks.dialogues.get_mut(&key) {
+                d.paused = None;
+            }
+            effects.extend(self.wake(key));
+        }
+        effects
     }
 
     /// Starts `d`'s continuation on `p` (ADR 0039), rechecked first.
@@ -818,8 +877,11 @@ impl App {
         prompt: String,
         dequeued: bool,
     ) -> Vec<Effect> {
-        if let Some(why) = self.conclusion_refusal(&d, dequeued) {
+        if let Some(why) = self.conclusion_refusal(&d) {
             return self.no_conclusion(d, &why, "refused");
+        }
+        if self.out_of_turns(&d, dequeued) {
+            return self.pause(d);
         }
         if !dequeued {
             *self.origins.entry(d.origin).or_default() += 1;
@@ -871,27 +933,30 @@ impl App {
         );
         let caller = d.caller.clone();
         self.keep_replies(&mut d);
-        let link = Link {
-            key: self.next_key(),
-            turn: d.origin,
-            parent: d.key,
-        };
-        let party = self.party(&caller);
-        let mut effects = vec![
-            record(
-                router(),
-                vec![party],
-                transcript::Kind::Settle,
-                json!({ "dialogue": status, "reason": why }),
-            )
-            .durable()
-            .linked(link),
-        ];
+        let mut effects = vec![self.settle_dialogue(&d, status, why)];
         if let Some(a) = d.answering {
             let text = format!("{status}: {why}");
             effects.extend(self.owe_reply(&caller, text, true, status, &a, d.origin));
         }
         effects
+    }
+
+    /// The durable `settle` line of `d`'s dialogue: refused, interrupted or paused.
+    fn settle_dialogue(&mut self, d: &Dialogue, status: &str, why: &str) -> Effect {
+        let link = Link {
+            key: self.next_key(),
+            turn: d.origin,
+            parent: d.key,
+        };
+        let party = self.party(&d.caller);
+        record(
+            router(),
+            vec![party],
+            transcript::Kind::Settle,
+            json!({ "dialogue": status, "reason": why }),
+        )
+        .durable()
+        .linked(link)
     }
 
     /// Ends every dialogue (Esc, a new thread, quitting): nothing concludes; an ask a caller

@@ -36,6 +36,7 @@ impl App {
     fn leave_thread(&mut self, events: &[transcript::EventLine]) -> Vec<Effect> {
         self.lines.clear();
         self.origins.clear();
+        self.rounds.clear();
         self.handoff = None;
         self.scroll = 0;
         self.grants.clear();
@@ -241,7 +242,10 @@ impl App {
                     let who = format!("{}{caller}", indent(depth));
                     self.push(
                         &who,
-                        format!("no conclusion: {}", text("reason")),
+                        match e.payload["dialogue"].as_str() {
+                            Some("paused") => format!("paused: {}", text("reason")),
+                            _ => format!("no conclusion: {}", text("reason")),
+                        },
                         LineKind::Info,
                     );
                 }

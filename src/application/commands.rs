@@ -79,6 +79,11 @@ pub const COMMANDS: &[Command] = &[
         help: "model-to-model talk: the switch and who may ask whom",
     },
     Command {
+        name: "/continue",
+        args: "",
+        help: "give dialogues paused at the turn limit another round",
+    },
+    Command {
         name: "/turns",
         args: "<n>",
         help: "model-to-model turns per message",

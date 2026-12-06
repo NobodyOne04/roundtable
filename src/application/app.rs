@@ -578,6 +578,8 @@ struct Dialogue {
     failed: Option<(String, String)>,
     /// Its continuation waits in a queue and holds one of its message's turns (ADR 0039).
     queued: bool,
+    /// Stopped by the turn limit, in pause order: `wake` skips it until `/continue` (ADR 0041).
+    paused: Option<u64>,
 }
 
 /// The `ask` a queued message answers: its id, who asked, and how deep it is (ADR 0035).
@@ -874,6 +876,8 @@ pub struct App {
     talk_on: bool,
     /// Per user message: model-to-model turns started (ADR 0007, 0040).
     origins: BTreeMap<u64, u32>,
+    /// Per user message: extra rounds of `max_turns` that `/continue` granted (ADR 0041).
+    rounds: BTreeMap<u64, u32>,
     /// Every ask between its acceptance and its settlement (ADR 0035, 0039).
     asks: Asks,
     /// The note each participant was last given about the table, recorded on change (ADR 0039).
@@ -948,6 +952,7 @@ impl App {
             quitting: false,
             talk_on: true,
             origins: BTreeMap::new(),
+            rounds: BTreeMap::new(),
             asks: Asks::default(),
             briefed: BTreeMap::new(),
             archived: false,

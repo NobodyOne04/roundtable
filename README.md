@@ -46,7 +46,7 @@ the reply, and the tokens it cost.
 - Slash commands like Claude Code (`/help` lists them, `Tab` completes them and `@` ids):
   `/status`, `/usage [thread|today|all]`, `/context [id]`, `/models`,
   `/model add`, `/model enable|disable|use|test <id>`, `/talk on|off|show|allow a->b|deny a->b`,
-  `/turns`, `/clear`, `/resume [n|id]`, `/log`, `/handoff`, `/compact [id]`,
+  `/turns`, `/continue`, `/clear`, `/resume [n|id]`, `/log`, `/handoff`, `/compact [id]`,
   `/exit`, `/quiet`. `Alt-Enter` adds a line, `PgUp`/`PgDn` scroll, `\/` sends a literal
   slash. `/fork` comes later ([ADR 0008](docs/adr/0008-slash-commands-and-mentions.adr)).
 - `/model add` adds a free model one question at a time
@@ -206,7 +206,8 @@ type `/quiet`. Outside a git checkout nobody edits, and if git can't tell the ch
 **Models asking each other.** Claude and Codex seats get an `ask` tool: one can put a
 question to another participant mid-turn; the reply comes back and the asker finishes its
 answer in a follow-up turn (ADR 0039). That follow-up is a turn of its own: if `max_turns`
-is used up, the chat says `no conclusion: …` instead. It is read-only,
+is used up, the dialogue pauses (`paused: turn limit (6/6) · /continue`) and `/continue`
+gives it another round (ADR 0041). It is read-only,
 the writer's too: to act on the advice, send it a new message. Each exchange shows inline (`claude → codex`) and
 is kept in the transcript, blocked ones too. Who may ask whom is the `[talk] allow` matrix
 (default: nobody); `max_turns` caps the model-to-model turns
@@ -391,7 +392,7 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 | 33 | [0038](docs/adr/0038-no-panics-in-product-code.adr) | Product code never panics: clippy denies `unwrap`, `expect`, `panic!` | done |
 | 34 | [0039](docs/adr/0039-dialogues-return-to-depth-0.adr) | Model dialogues run to an answer and return to depth 0 | done |
 | 35 | [0040](docs/adr/0040-no-token-budget.adr) | No token budget for model-to-model talk | done |
-| 36 | [0041](docs/adr/0041-paused-dialogues-continue.adr) | A dialogue stopped by the turn limit pauses; `/continue` resumes it | next |
+| 36 | [0041](docs/adr/0041-paused-dialogues-continue.adr) | A dialogue stopped by the turn limit pauses; `/continue` resumes it | done |
 
 ### Waiting
 
