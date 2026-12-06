@@ -79,11 +79,6 @@ pub const COMMANDS: &[Command] = &[
         help: "model-to-model talk: the switch and who may ask whom",
     },
     Command {
-        name: "/budget",
-        args: "<tokens>",
-        help: "model-to-model token budget per message",
-    },
-    Command {
         name: "/turns",
         args: "<n>",
         help: "model-to-model turns per message",

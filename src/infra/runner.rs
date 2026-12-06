@@ -473,7 +473,6 @@ impl Runtime {
             }
             FileEdit::Talk(on) => registry::set_talk_enabled(&text, *on),
             FileEdit::Allow { from, targets } => registry::set_allow(&text, from, targets),
-            FileEdit::Budget(n) => registry::set_talk_number(&text, "budget_tokens", *n as i64),
             FileEdit::Turns(n) => registry::set_talk_number(&text, "max_turns", i64::from(*n)),
             // The whole candidate is validated as any reload is; nothing is written if it
             // fails (ADR 0022).
