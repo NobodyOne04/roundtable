@@ -1,0 +1,80 @@
+# 0040. No token budget for model-to-model talk (amends 0007)
+
+- Status: Accepted (owner, 2026-12-07)
+- Date: 2026-12-03
+- Amends: [0007](0007-model-to-model-communication.adr) check 6 (token budget), its reservation
+  and the `budget_tokens` key; [0008](0008-slash-commands-and-mentions.adr) `/budget`;
+  [0009](0009-tui-layout.adr) the budget in the status line;
+  [0035](0035-shared-space-and-point-to-point-messages.adr) open point A's `budget_tokens`;
+  [0039](0039-dialogues-return-to-depth-0.adr) decision 2's token estimate for a continuation
+  and its implementation note on replacing and refunding it.
+
+The owner removes the per-message token budget (`budget_tokens`, `/budget`): model-to-model
+talk is bounded by the turn limit, the depth limit, the policy matrix and `/talk off`, not by
+a token count.
+
+## Technical details
+**Why.** The budget is a soft admission gate, not a cap: before an ask or a continuation runs,
+roundtable compares the message's model-to-model tokens so far (reported usage where the CLI
+reports it, an estimate of a continuation's prompt until it does) with `budget_tokens`, and
+refuses past it. Roundtable gives a CLI turn no token ceiling, so a turn that starts can spend
+any amount. CLI agents send 20-50k tokens per turn, so the 50 000 default refused a dialogue
+after one or two turns, and the owner had to raise it to 400 000 to see models talk. What is
+left after removing it is a limit on turn count (`max_turns`), not on tokens; `/usage` and
+`/context` keep reporting the usage roundtable has (reported, or estimated where marked).
+
+**Decision.**
+- The token checks go: `App::ask_refusal` no longer compares the message's tokens with a budget,
+  and `conclusion_refusal` (0039) no longer refuses a continuation for its estimate. The other
+  checks of both functions keep their current order; a refusal can no longer say `budget`.
+- Token accounting per message goes: the token half of `App::origins` (now turns and tokens per
+  user message) is removed, with the tokens `end_ask` books there (its `tokens` argument, passed
+  from `turns.rs`) and the estimate a continuation charges when queued or started.
+  `domain::compaction::estimate` stays: `/compact` and `/context` use it. Per-model usage
+  (`Seat::thread_tokens`, `/usage`) is untouched, and `origins` is still reset by `/clear` and
+  `/resume`, now for turns only.
+- Turn reservations stay exactly as they are: a continuation takes one of `max_turns` when it is
+  queued or started and gives it back if it never runs. Today the token fields also mark that,
+  so two flags replace them:
+  - `Dialogue.reserved: u64` becomes `Dialogue.queued: bool`: set when `wake` queues the
+    continuation (and took its turn). `no_conclusion` gives one turn back only when it is set;
+    a refusal before anything was reserved gives back nothing. `conclude` with `dequeued` does
+    not take the turn again, as now.
+  - `Seat.reserved: u64` becomes `Seat.continuation: bool`: set by `conclude`, cleared by
+    `start`, taken by `end_ask`. A model-to-model turn is `answering.is_some() || continuation`
+    (it was `|| reserved > 0`). A continuation that never reached its CLI (`!heard`) and did not
+    complete gives its turn back, as now. `answering` still settles the parent ask.
+- `/budget` is removed from `commands::COMMANDS`, `App::command`, `FileEdit::Budget` and its
+  arm in `Runtime::edit_registry`. `/talk show` and the status line show turns only
+  (`talk:on · 2/6 turns`). The default file, `fifty_k` and the `set_talk_number` doc comment
+  drop the key; the README drops `/budget`, the key in the config preview and the sentence
+  that calls it a token cap.
+- Config: `[talk]` keeps `deny_unknown_fields`, and `budget_tokens` stays in `Talk` as an
+  optional `u64` that is read only for its presence (so a typo'd value still fails to load, as
+  any malformed file does). One parser serves startup, hot reload and edit validation. Each
+  time a registry with the key is applied (startup, or a hot reload of a file that has it)
+  roundtable shows one info line, not an error: `models.toml: budget_tokens is no longer used;
+  you can delete it`. Roundtable never deletes the line itself: comment-keeping edits change
+  only what the owner asked for, and they keep this line and its comments.
+- Transcripts: no replayed state depends on a budget; a past `blocked: … budget …` refusal
+  replays as the text it was.
+
+**Consequences.**
+- One message's talk can cost more tokens than before; the owner watches `/usage` and has
+  `/turns`, `max_depth`, the policy matrix and `/talk off` to bound it.
+- Less state to keep in step: no token amount to charge, replace or give back across `asked`,
+  `wake`, `conclude`, `no_conclusion` and `end_ask`; two booleans say what the amounts used to.
+- Tests: budget-refusal and token-reservation tests are removed; mixed tests (per-message
+  limits, talk commands, status line, registry edits) and the UI snapshots showing the status
+  line are updated in place. New tests: a file with `budget_tokens` loads and shows the notice;
+  a queued continuation refused at dequeue gives back its one turn; a refusal before queueing
+  gives back none; a continuation that never reached its CLI gives back its turn.
+
+## Technologies and alternatives
+- Alternatives:
+  - Raise the default (400 000): keeps a gate that refuses at a point the owner can't predict.
+  - `budget_tokens = 0` means off: keeps the code and its bookkeeping for a limit the owner
+    doesn't want.
+  - Count reported usage only, no estimate: still refuses a dialogue midway, after the cost is
+    paid.
+  - Refuse `budget_tokens` as an unknown key: the owner's file would stop loading at start.

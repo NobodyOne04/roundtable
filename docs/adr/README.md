@@ -44,9 +44,13 @@ Implementation order: see the note under the table.
 | [0037](0037-code-layout.adr) | Code layout: domain, application, adapters, infra | Accepted |
 | [0038](0038-no-panics-in-product-code.adr) | Product code never panics: errors are handled and carry context | Accepted |
 | [0039](0039-dialogues-return-to-depth-0.adr) | Model dialogues run to an answer and return to depth 0 (amends 0035); threaded layout (amended 2026-12-03) | Accepted |
+| [0040](0040-no-token-budget.adr) | No token budget for model-to-model talk (amends 0007) | Accepted |
+| [0041](0041-paused-dialogues-continue.adr) | A dialogue stopped by a limit pauses; `/continue` resumes it (amends 0039) | Accepted |
 
 Implementation order follows dependencies, not numbers: 0001, 0002, 0010, 0004, 0011,
 0005, 0007, 0008, 0009; 0012 lands with the writer fixes (0010 and 0011 replace earlier numbers that others depend on).
+
+0040 then 0041 (accepted 2026-12-07): 0041 builds on 0040.
 
 0039 is built (2026-12-02); Codex's side waits for its live round trip (decision 5).
 
