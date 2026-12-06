@@ -249,12 +249,12 @@
 - **References**: CWE-190.
 
 ### SEC-012: the talk token budget doesn't reserve the next ask's cost
-- **Severity**: Informational · **Confidence**: High · **Status**: Open · **found by: Codex**
-- **First detected**: 2026-12-04 · **Last verified**: 2026-12-04
+- **Severity**: Informational · **Confidence**: High · **Status**: Resolved (verified 2026-12-07) · **found by: Codex**
+- **First detected**: 2026-12-04 · **Last verified**: 2026-12-07
 - **Component**: `src/application/app/asks.rs`
-- **Note**: several asks can start before any of them reports usage. ADR 0040 (proposed)
-  removes the token budget and keeps `max_turns` as the guard. If that ADR is accepted, this
-  finding no longer applies.
+- **Note**: several asks could start before any of them reported usage. ADR 0040 (accepted
+  and built 2026-12-07) removed the token budget; `max_turns` is the guard, charged per turn
+  before it starts, so nothing is left to reserve.
 
 ### SEC-013: retries of a `NOTE`, and requests with no request id, aren't de-duplicated
 - **Severity**: Low · **Confidence**: High · **Status**: Open · **found by: Codex**
