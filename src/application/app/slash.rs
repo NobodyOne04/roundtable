@@ -69,16 +69,6 @@ impl App {
                 vec![]
             }
             ["/talk", verb @ ("allow" | "deny"), pair] => self.set_allow(pair, *verb == "allow"),
-            ["/budget", n] => match n.parse::<u64>() {
-                Ok(n) => {
-                    self.registry.talk.budget_tokens = n;
-                    self.talk_changed(
-                        format!("token budget per message is now {n}"),
-                        FileEdit::Budget(n),
-                    )
-                }
-                Err(_) => self.usage_error("/budget <tokens>"),
-            },
             ["/turns", n] => match n.parse::<u32>() {
                 Ok(n) => {
                     self.registry.talk.max_turns = n;
@@ -254,10 +244,9 @@ impl App {
     pub(super) fn talk_text(&self) -> String {
         let talk = &self.registry.talk;
         let mut rows = vec![format!(
-            "talk is {}; per message: {} turns, {} tokens",
+            "talk is {}; per message: {} turns",
             if self.talk_on { "on" } else { "off" },
-            talk.max_turns,
-            talk.budget_tokens
+            talk.max_turns
         )];
         for p in &self.registry.participants {
             let targets = talk.allow.get(&p.id).filter(|t| !t.is_empty());

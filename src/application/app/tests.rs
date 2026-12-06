@@ -2173,29 +2173,19 @@ fn esc_read_after_a_nested_askers_exit_still_interrupts_its_ask() {
 }
 
 #[test]
-fn the_talk_budget_counts_model_to_model_turns_only() {
-    let usage = |input| PEvent::Usage {
-        input,
-        output: 400,
-        cost_usd: None,
-        estimated: false,
-    };
+fn the_turn_limit_counts_model_to_model_turns_only() {
     let mut app = App::default();
     type_line(&mut app, "@claude go");
     ask(&mut app, 1, "claude", "codex");
-    // The reply to the user is big (Claude Code's own prompt), and not talk.
-    step(&mut app, agent("claude", usage(81_000)));
     step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
-    step(&mut app, agent("codex", usage(18_000)));
     let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     assert!(
         turn_prompt(&effects, "claude").is_some(),
         "{}",
         last_text(&app)
     );
-    // The asked turn counted (with the continuation's estimate); the reply to the user not.
-    let used = app.origins.values().map(|o| o.1).max().unwrap_or(0);
-    assert!((18_400..81_000).contains(&used), "{used}");
+    // The asked turn and the continuation counted; the reply to the user did not.
+    assert_eq!(app.origins.values().max(), Some(&2));
 }
 
 #[test]
@@ -2310,23 +2300,29 @@ fn limits_count_per_user_message() {
     type_line(&mut app, "@claude again");
     assert_eq!(started(&ask(&mut app, 4, "claude", "codex")), ["codex"]);
 
-    let file = DEFAULT_FILE.replace("budget_tokens = 50000", "budget_tokens = 100");
+    // ADR 0040: an old file with a token budget still loads, says it is unused, and never
+    // refuses for tokens.
+    let file = DEFAULT_FILE.replace("max_turns = 6", "max_turns = 6\nbudget_tokens = 100");
     let mut app = App::default();
     reload(&mut app, &file);
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.text.contains("budget_tokens is no longer used"))
+    );
     type_line(&mut app, "@claude go");
     ask(&mut app, 1, "claude", "codex");
     app.update(agent(
         "codex",
         PEvent::Usage {
-            input: 90,
+            input: 90_000,
             output: 20,
             cost_usd: None,
             estimated: false,
         },
     ));
     app.update(agent("codex", PEvent::Done(Outcome::Complete)));
-    let (_, text, _) = answer(&ask(&mut app, 2, "claude", "codex")).unwrap();
-    assert!(text.contains("budget"), "{text}");
+    assert_eq!(started(&ask(&mut app, 2, "claude", "codex")), ["codex"]);
 }
 
 #[test]
@@ -2646,11 +2642,13 @@ fn talk_policy_commands_edit_memory_and_file() {
     assert!(last_text(&app).contains("codex may ask no one"));
     assert!(type_line(&mut app, "/talk allow codex->ghost").is_empty());
     assert!(
-        type_line(&mut app, "/budget 1000").contains(&Effect::EditRegistry(FileEdit::Budget(1000)))
+        !type_line(&mut app, "/budget 1000")
+            .iter()
+            .any(|e| matches!(e, Effect::EditRegistry(_)))
     );
     assert!(type_line(&mut app, "/turns 2").contains(&Effect::EditRegistry(FileEdit::Turns(2))));
     type_line(&mut app, "/talk show");
-    assert!(last_text(&app).contains("per message: 2 turns, 1000 tokens"));
+    assert!(last_text(&app).contains("per message: 2 turns"));
     assert!(type_line(&mut app, "/turns lots").is_empty());
 }
 
@@ -3441,7 +3439,7 @@ fn approvals_wait_for_the_owner_and_answer_only_after_ctrl_a() {
         logged[0]["grant"],
         json!({"tool": "Bash", "rule": "cargo test:*"})
     );
-    assert!(!app.approving && app.status_line().ends_with("tokens"));
+    assert!(!app.approving && app.status_line().ends_with("turns"));
     assert!(
         app.lines
             .iter()
@@ -3521,7 +3519,7 @@ fn approvals_wait_for_the_owner_and_answer_only_after_ctrl_a() {
             .any(|p| p["decision"] == "expired")
     );
     assert!(
-        app.status_line().ends_with("tokens"),
+        app.status_line().ends_with("turns"),
         "nothing waits any more"
     );
 }
@@ -3710,7 +3708,7 @@ fn status_line_and_context_rows() {
     reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
     type_line(&mut app, "@claude go");
     ask(&mut app, 1, "claude", "codex");
-    assert_eq!(app.status_line(), "talk:on · 1/6 turns · 0/50000 tokens");
+    assert_eq!(app.status_line(), "talk:on · 1/6 turns");
     let rows = app.context_rows();
     let claude = rows.iter().find(|r| r.id == "claude").unwrap();
     assert_eq!(

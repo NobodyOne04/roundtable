@@ -46,7 +46,7 @@ the reply, and the tokens it cost.
 - Slash commands like Claude Code (`/help` lists them, `Tab` completes them and `@` ids):
   `/status`, `/usage [thread|today|all]`, `/context [id]`, `/models`,
   `/model add`, `/model enable|disable|use|test <id>`, `/talk on|off|show|allow a->b|deny a->b`,
-  `/budget`, `/turns`, `/clear`, `/resume [n|id]`, `/log`, `/handoff`, `/compact [id]`,
+  `/turns`, `/clear`, `/resume [n|id]`, `/log`, `/handoff`, `/compact [id]`,
   `/exit`, `/quiet`. `Alt-Enter` adds a line, `PgUp`/`PgDn` scroll, `\/` sends a literal
   slash. `/fork` comes later ([ADR 0008](docs/adr/0008-slash-commands-and-mentions.adr)).
 - `/model add` adds a free model one question at a time
@@ -127,7 +127,6 @@ enabled = true
 [talk]
 enabled = true
 max_turns = 6
-budget_tokens = 50000
 allow = { claude = ["codex", "llama"], codex = [] }
 ```
 
@@ -207,11 +206,11 @@ type `/quiet`. Outside a git checkout nobody edits, and if git can't tell the ch
 **Models asking each other.** Claude and Codex seats get an `ask` tool: one can put a
 question to another participant mid-turn; the reply comes back and the asker finishes its
 answer in a follow-up turn (ADR 0039). That follow-up is a turn of its own: if `max_turns`
-(or the token budget) is used up, the chat says `no conclusion: …` instead. It is read-only,
+is used up, the chat says `no conclusion: …` instead. It is read-only,
 the writer's too: to act on the advice, send it a new message. Each exchange shows inline (`claude → codex`) and
 is kept in the transcript, blocked ones too. Who may ask whom is the `[talk] allow` matrix
-(default: nobody); `max_turns` and `budget_tokens` cap the model-to-model turns and tokens
-per message you send; `/talk off` stops it all. An asked model never edits files, `Esc`
+(default: nobody); `max_turns` caps the model-to-model turns
+per message you send (there is no token cap, ADR 0040); `/talk off` stops it all. An asked model never edits files, `Esc`
 cancels the whole chain, and a busy model's asks wait in its queue. Setting it up, step by
 step: [Setting up the table](#setting-up-the-table).
 
@@ -282,7 +281,7 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
    and further along a chain (if `opus` may ask `astra` and `astra` may ask a hosted model,
    your question to `opus` can travel there), so check where a seat can reach before sending
    anything sensitive. The asks actually made (with the asker's follow-up turns) are what
-   count against each message's `max_turns` (and `budget_tokens` while it exists).
+   count against each message's `max_turns`.
 4. **Static check.** `/models` (who is seated and available), `/talk show` (the edges you
    configured, including ones that can't run now, such as a seat with `ask = false`). A
    refused ask says why (`blocked: …`); a missing tool says nothing (step 3).
@@ -391,8 +390,8 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 | 32 | [0037](docs/adr/0037-code-layout.adr) | Code layout: domain, application, adapters, infra; the layer rule checked in CI | done |
 | 33 | [0038](docs/adr/0038-no-panics-in-product-code.adr) | Product code never panics: clippy denies `unwrap`, `expect`, `panic!` | done |
 | 34 | [0039](docs/adr/0039-dialogues-return-to-depth-0.adr) | Model dialogues run to an answer and return to depth 0 | done |
-| 35 | [0040](docs/adr/0040-no-token-budget.adr) | No token budget for model-to-model talk | next |
-| 36 | [0041](docs/adr/0041-paused-dialogues-continue.adr) | A dialogue stopped by the turn limit pauses; `/continue` resumes it | planned |
+| 35 | [0040](docs/adr/0040-no-token-budget.adr) | No token budget for model-to-model talk | done |
+| 36 | [0041](docs/adr/0041-paused-dialogues-continue.adr) | A dialogue stopped by the turn limit pauses; `/continue` resumes it | next |
 
 ### Waiting
 

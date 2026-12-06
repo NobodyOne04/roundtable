@@ -1,5 +1,5 @@
 ---
-source: src/main.rs
+source: src/adapters/ui/tests.rs
 expression: "render(&App::default(), 60, 8)"
 ---
 "╭ roundtable ──────────────────────────────────────────────╮"
@@ -9,4 +9,4 @@ expression: "render(&App::default(), 60, 8)"
 "╭──────────────────────────────────────────────────────────╮"
 "│>                                                         │"
 "╰ Enter send · Alt-Enter new line · Esc normal mode · /help╯"
-" -- INSERT -- · talk:on · 0/6 turns · 0/50000 tokens        "
+" -- INSERT -- · talk:on · 0/6 turns                         "

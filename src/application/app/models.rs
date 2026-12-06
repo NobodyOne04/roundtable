@@ -655,7 +655,7 @@ impl App {
                     history: Default::default(),
                     prompt: None,
                     message: String::new(),
-                    reserved: 0,
+                    continuation: false,
                     brief: None,
                     turn_identity: None,
                     thread_tokens: (0, 0),
@@ -664,6 +664,8 @@ impl App {
             }
         }
         let warnings = next.warnings.clone();
+        // ADR 0040: the key still parses, so an old file loads; it only says it is unused.
+        let unused_budget = next.talk.budget_tokens.is_some();
         // The file is the truth for the talk switch too.
         let off = self.talk_on && !next.talk.enabled;
         self.talk_on = next.talk.enabled;
@@ -677,6 +679,13 @@ impl App {
                 self.push("roundtable", note.clone(), LineKind::Info);
                 effects.push(status(note));
             }
+        }
+        if unused_budget {
+            self.push(
+                "roundtable",
+                "models.toml: budget_tokens is no longer used; you can delete it".into(),
+                LineKind::Info,
+            );
         }
         for warning in warnings {
             self.push("roundtable", warning, LineKind::Error);
