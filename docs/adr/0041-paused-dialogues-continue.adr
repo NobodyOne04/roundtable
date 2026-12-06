@@ -1,0 +1,79 @@
+# 0041. A dialogue stopped by the turn limit pauses, and `/continue` resumes it (amends 0039)
+
+- Status: Accepted (owner, 2026-12-07)
+- Date: 2026-12-07
+- Amends: [0039](0039-dialogues-return-to-depth-0.adr) decision 2 ("Limits": a continuation
+  refused by a limit settles as `refused: limit`); [0008](0008-slash-commands-and-mentions.adr)
+  adds `/continue`. Builds on [0040](0040-no-token-budget.adr) (built first: with no token
+  budget, the turn limit is the only limit a continuation can pause on).
+
+The owner runs a team at the table (a manager, two coders, two reviewers, a second reviewer
+of the whole). One round of asks and the manager's conclusion already use `max_turns = 6`. In
+thread `01M93DRY…` eight conclusions were refused with `turn limit reached` and two with the
+token budget: each refusal settled its parent `ASK` as refused, those refusals woke the callers
+above, whose conclusions were refused too, and the whole dialogue ended. Nothing can pick it up
+again. The owner wants to continue the thread.
+
+## Decisions
+1. **The turn limit pauses a continuation instead of refusing it.** When the only reason
+   `conclusion_refusal` refuses a continuation is the turn limit, the dialogue is kept, not
+   settled:
+   - it stays in `App::asks.dialogues`, marked paused with a pause order (a counter), so every
+     path that finds waiting dialogues (Esc, `/clear`, `/resume`, quit, `end_dialogues_of`)
+     finds it too. `wake` skips paused dialogues;
+   - a queued continuation that pauses when it is dequeued gives back the turn it reserved,
+     exactly once, before it is marked;
+   - the `ASK` it answers stays open, so the dialogue above it keeps waiting instead of being
+     woken with a refusal (no cascade);
+   - the chat shows one info line at its depth: `paused: turn limit (6/6) · /continue`;
+   - a durable `settle` line `{"dialogue": "paused", "reason": …}` records it.
+   Every other refusal (caller gone, repointed, unavailable, `/talk off`, quitting) settles as
+   today.
+2. **`/continue` gives each paused message another round.** It does not reset what a message
+   has used: each message with a paused dialogue gets `max_turns` more turns of allowance, so
+   charges and refunds still outstanding (a queued continuation cancelled later, a running
+   turn's reservation) keep counting against the right total. It takes the list of paused
+   dialogues once, in pause order, clears each mark and wakes it through `wake`: same queue
+   order, same rechecks, read-only as before. A dialogue that pauses again during that round
+   waits for the next `/continue`. With nothing paused it says so. `/continue` takes no
+   argument.
+3. **Ending still ends everything.** Esc, `x`, `/clear`, `/resume`, `/talk off` and quitting end
+   paused dialogues as they end waiting ones (`end_dialogues`), and so does removing,
+   disabling or repointing their caller (`end_dialogues_of`): `no_conclusion` once each, the
+   replies to the inbox, the parent `ASK` settled. A new user message does not end or resume
+   them.
+4. **Asks refused by a limit at ask time are unchanged.** The asking model gets the refusal in
+   its turn, as now, and may say so in its answer; only continuations pause.
+5. **Transcript.** A paused dialogue is not replayed on `/resume` (0039: nothing is), and
+   `/resume` ends it first. A later conclusion's delivery or a `settle` line closes the `paused`
+   one; `/log` shows the `paused` line as an info line.
+
+## Consequences
+- A team dialogue stops at the limit and waits for one command, instead of collapsing; the user
+  sees how far it got and decides whether it may spend another round.
+- `max_turns` stays the bound per round; the total is the user's choice, one `/continue` at a
+  time.
+- A paused dialogue holds its replies in memory until `/continue` or an end; quitting loses it
+  (as any waiting dialogue today).
+
+## Technologies and alternatives
+- Involved: `Dialogue`, `conclusion_refusal`, `wake`, `conclude`, `no_conclusion`,
+  `end_dialogues_of` in `application/app/asks.rs`; `App::origins`; `commands::COMMANDS` and
+  `App::command`; `Kind::Settle` records; `/log`.
+- Alternatives:
+  - **Only raise `max_turns`** (`/turns 30`). No code, but a dialogue that reaches the new limit
+    still collapses for good.
+  - **A separate `paused` map.** Every ending path would need a second lookup; a marker on the
+    dialogue reuses them (Astra's review).
+  - **Reset the message's count to zero.** Loses outstanding charges: a later refund would take
+    back a turn of the new round (Astra's review).
+  - **No per-message limit.** Removes the guard against two models asking each other forever.
+  - **The next user message resumes paused dialogues.** Implicit; a message meant for something
+    else would spend another round. Rejected for an explicit command.
+  - **Pause asks refused at ask time too.** The asking turn has already ended by the time a new
+    round exists; replaying its ask would need a new turn of the asker. Not needed for the case.
+
+## Review
+Astra (2026-12-07): reset → extra allowance; token refusals stay terminal (moot after 0040);
+refund a dequeued reservation once on pause; pause order and a snapshot per `/continue`;
+`end_dialogues_of` reaches paused dialogues; a marker instead of a second map. All taken.
