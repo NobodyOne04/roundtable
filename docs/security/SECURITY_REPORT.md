@@ -254,8 +254,9 @@
 - **Component**: `src/application/app/asks.rs`
 - **Note**: several asks could start before any of them reported usage. ADR 0040 (accepted
   and built 2026-12-07) removed the token budget, and ADR 0042 (accepted 2026-12-07) the turn
-  limit, so nothing is left to reserve. What bounds talk now: Esc (ends dialogues, cancels
-  running and queued turns), `/talk off` (refuses new asks; running and queued ones go on), the
+  limit, so nothing is left to reserve. What bounds talk now: Esc or `x` (ends dialogues,
+  cancels running and queued turns), `/talk off` (refuses new asks; running turns go on, and a
+  queued ask is rechecked when its target frees up, so it starts only if talk is on again), the
   policy matrix, `queue_max` and `max_depth`. Accepted risk (owner, ADR 0042): two models can
   keep asking each other until the owner presses Esc or a plan limit stops the CLI.
 
