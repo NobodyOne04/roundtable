@@ -389,6 +389,7 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 | 34 | [0039](docs/adr/0039-dialogues-return-to-depth-0.adr) | Model dialogues run to an answer and return to depth 0 | done |
 | 35 | [0040](docs/adr/0040-no-token-budget.adr) | No token budget for model-to-model talk | done |
 | 36 | [0042](docs/adr/0042-no-turn-limit.adr) | No turn limit for model-to-model talk (deprecates 0041) | done |
+| 37 | [0043](docs/adr/0043-keychain-zbus6.adr) | Keychain keys read directly: secret-service 6 (zbus 6) on Linux, Security framework on macOS | done |
 
 ### Waiting
 

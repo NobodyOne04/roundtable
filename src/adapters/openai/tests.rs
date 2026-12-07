@@ -93,6 +93,48 @@ fn keys_resolve_from_env_and_never_from_text() {
     assert!(resolve_key("sk-literal").is_err());
 }
 
+/// ADR 0043: what a keychain read answers without a keychain to ask.
+#[test]
+fn keychain_answers_without_a_keychain() {
+    // A bare `keyring:` is refused before any lookup, and the error names the entry.
+    let err = resolve_key("keyring:").unwrap_err();
+    assert!(
+        err.contains("roundtable/") && err.contains("needs a name"),
+        "{err}"
+    );
+    assert_eq!(utf8(b"sk-12345678".to_vec()).unwrap(), "sk-12345678");
+    assert!(utf8(vec![0xff, 0xfe]).unwrap_err().contains("UTF-8"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_keychain_search_must_find_exactly_one_entry() {
+    assert_eq!(keychain::one_match(0).unwrap_err(), NO_ENTRY);
+    assert!(keychain::one_match(1).is_ok());
+    assert!(
+        keychain::one_match(2)
+            .unwrap_err()
+            .contains("more than one")
+    );
+}
+
+/// A dismissed prompt, or an item still locked, is an answer (`locked`) that keeps the
+/// service; a failing unlock or check drops it; a "no prompt" error over an unlocked item reads.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unlock_is_settled_by_the_check_after_it() {
+    use keychain::{Fail, settle};
+    use secret_service::Error;
+    let answer = |r: Result<(), Fail>| matches!(r, Err(Fail::Answer(why)) if why == "locked");
+    let dropped = |r: Result<(), Fail>| matches!(r, Err(Fail::Service(_)));
+    assert!(answer(settle(Err(Error::Prompt), Err(Error::NoResult))));
+    assert!(answer(settle(Ok(()), Ok(true))));
+    assert!(settle(Ok(()), Ok(false)).is_ok());
+    assert!(settle(Err(Error::NoResult), Ok(false)).is_ok());
+    assert!(dropped(settle(Err(Error::NoResult), Ok(true))));
+    assert!(dropped(settle(Ok(()), Err(Error::NoResult))));
+}
+
 /// A fake provider: answers each connection with the next canned response and hands
 /// back the request bodies and authorization headers it got.
 async fn fake(responses: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<(Value, String)>>) {

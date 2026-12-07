@@ -47,11 +47,17 @@ Implementation order: see the note under the table.
 | [0040](0040-no-token-budget.adr) | No token budget for model-to-model talk (amends 0007) | Accepted |
 | [0041](0041-paused-dialogues-continue.adr) | A dialogue stopped by a limit pauses; `/continue` resumes it (amends 0039) | Deprecated by [0042](0042-no-turn-limit.adr) |
 | [0042](0042-no-turn-limit.adr) | No turn limit for model-to-model talk (amends 0007, 0035, 0040; deprecates 0041) | Accepted |
+| [0043](0043-keychain-zbus6.adr) | Read keychain keys directly: secret-service 6 on Linux, Security framework on macOS (amends 0005, 0011) | Accepted |
 
 Implementation order follows dependencies, not numbers: 0001, 0002, 0010, 0004, 0011,
 0005, 0007, 0008, 0009; 0012 lands with the writer fixes (0010 and 0011 replace earlier numbers that others depend on).
 
 0040 is built; 0041 was deprecated by 0042 (accepted 2026-12-07) before it was built.
+
+0043 is built (2026-12-07). It differs from its text in how, not what: `secret-service` 6's
+`blocking` wrapper borrows the service for its own lifetime, so it can't be kept in a `static`;
+the code drives the async `SecretService` with `zruntime::block_on` (what the wrapper does) and
+keeps that, one connection and one session, as the ADR says.
 
 0039 is built (2026-12-02); Codex's side waits for its live round trip (decision 5).
 

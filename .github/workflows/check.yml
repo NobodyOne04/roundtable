@@ -63,3 +63,11 @@ jobs:
         run: cargo audit
       - if: needs.changes.outputs.code != 'true'
         run: 'echo "docs only, no code changed, nothing to check"'
+  # ADR 0043: the macOS keychain code compiles only on macOS; the job above runs on Linux.
+  macos:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: cargo check --all-targets --locked

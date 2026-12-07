@@ -23,7 +23,9 @@
   - `cargo audit` (RustSec), installed with the owner's OK, over 413 crates:
     - no known vulnerabilities;
     - unmaintained: `zbus_names`, `zvariant` and `zvariant_derive` (RUSTSEC-2026-0370 to
-      0372), pulled in only by `keyring`'s Linux Secret Service backend, with no fixed release;
+      0372), pulled in only by `keyring`'s Linux Secret Service backend, with no fixed release
+      (resolved 2026-12-07 by ADR 0043: `keyring` removed, keys read through `secret-service` 6
+      / `zbus` 6 on Linux and the Security framework on macOS);
     - yanked: `pin-project-lite 0.2.18`, updated to 0.2.19.
   - The ratatui-core 0.1.2 source, to check how it filters control characters.
 - **Limitations**:
@@ -47,7 +49,7 @@
 | OpenAI-compatible HTTP (ADR 0005) | Redirects are off, so a prompt or key never reaches another origin. URLs with `user@host` or control characters are refused. A key over plain `http` is refused unless the host is local. Size caps: an SSE event 1 MiB, a reply 4 MiB, an error body 64 KiB, a model list 8 MiB. Nothing found. |
 | Terminal escape injection | Model and tool text reaches the screen only through ratatui. ratatui drops every grapheme containing a control character (`char::is_control`, covering ESC and the C1 range) in both `Span::styled_graphemes` and `Buffer::set_stringn`. Copying to the clipboard (OSC 52) sends the text base64-encoded. Nothing found. |
 | CI/CD | `permissions: contents: read`, no secrets used, and no `pull_request_target`. See SEC-003. |
-| Dependencies | `cargo audit`: no vulnerabilities; three unmaintained crates, Linux-only through `keyring`. Now run in CI (SEC-004). |
+| Dependencies | `cargo audit`: no vulnerabilities and no warnings since ADR 0043 removed `keyring` (2026-12-07). Run in CI (SEC-004). `dbus-secret-service` was rejected for its non-cryptographic RNG (ADR 0043). |
 
 ## Findings
 
@@ -361,6 +363,19 @@
   terminal.
 - **Remediation**: replace control characters other than newline and tab when rendering.
 - **References**: CWE-150.
+
+### SEC-023: a keychain lookup has no deadline, and a few failures inside it panic
+- **Severity**: Informational · **Confidence**: High · **Status**: Accepted (owner, ADR 0043) · **found by: Codex**
+- **First detected**: 2026-12-07 · **Last verified**: 2026-12-07
+- **Component**: `src/adapters/openai.rs` `keychain_read` (Linux: `secret-service` 6, `zruntime`)
+- **Evidence**: D-Bus calls and an unlock prompt wait with no deadline; an unanswered prompt
+  keeps its lookup thread and, on Linux, the kept connection's mutex, so later lookups wait
+  for it. `/model test` and `/model add` wait on it with no cancel. `getrandom` failing during
+  the session's key exchange, or `zruntime`'s helper thread failing to start, panics inside
+  the library; the panic hook then restores the terminal while the UI loop goes on. All of
+  this was true of `keyring` too, except the `zruntime` helper.
+- **Remediation**: a lookup deadline and a cancel for one-off lookups, if a hang is ever seen.
+- **References**: CWE-400.
 
 ## Audit history
 - **2026-12-04**: the first full audit, of `b539966`. New: SEC-001 (Medium), SEC-002 (Low),

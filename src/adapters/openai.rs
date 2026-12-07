@@ -837,9 +837,7 @@ pub fn resolve_key(reference: &str) -> Result<String, String> {
     let key = if let Some(var) = reference.strip_prefix("env:") {
         std::env::var(var).map_err(|_| format!("environment variable {var} is not set"))?
     } else if let Some(name) = reference.strip_prefix("keyring:") {
-        keyring::Entry::new("roundtable", name)
-            .and_then(|entry| entry.get_password())
-            .map_err(|e| format!("keychain entry roundtable/{name}: {e}"))?
+        keychain_read(name).map_err(|e| format!("keychain entry roundtable/{name}: {e}"))?
     } else {
         return Err(format!("`{reference}` is not a key reference"));
     };
@@ -851,6 +849,185 @@ pub fn resolve_key(reference: &str) -> Result<String, String> {
         ));
     }
     Ok(key)
+}
+
+/// Reads `roundtable/<name>` from the OS keychain (ADR 0043). Blocking, and only ever called
+/// from a plain thread (both callers of `resolve_key` spawn one): on Linux it drives
+/// `zruntime::block_on`, which panics if entered from inside its own runtime.
+fn keychain_read(name: &str) -> Result<String, String> {
+    if name.is_empty() {
+        return Err("`keyring:` needs a name".into());
+    }
+    keychain::read(name).and_then(utf8)
+}
+
+const NO_ENTRY: &str = "no such entry";
+
+/// A key is text, as `keyring`'s `get_password` required.
+fn utf8(secret: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(secret).map_err(|_| "the entry is not UTF-8 text".into())
+}
+
+/// Linux: the Secret Service, through `secret-service` 6 (`zbus` 6), the session encrypted.
+/// Its async API is driven with `zruntime::block_on` (what its `blocking` wrapper does), since
+/// only the async `SecretService` can be kept between lookups: the wrapper borrows the service
+/// for its own lifetime.
+#[cfg(target_os = "linux")]
+mod keychain {
+    use secret_service::{EncryptionType, Error, Item, SecretService};
+    use std::collections::HashMap;
+    use std::sync::{Mutex, PoisonError};
+
+    /// The kept service: one bus connection and one negotiated session, reused, so lookups
+    /// leave no sessions behind and a service that scopes unlocks to a client doesn't prompt
+    /// again. Dropped on any error that isn't an answer about the entry; a failure is never
+    /// kept.
+    static SERVICE: Mutex<Option<SecretService<'static>>> = Mutex::new(None);
+
+    /// A search may find the entry once; none or several is an answer, not a key.
+    pub(super) fn one_match(found: usize) -> Result<(), String> {
+        match found {
+            0 => Err(super::NO_ENTRY.into()),
+            1 => Ok(()),
+            _ => Err("more than one entry; keep one".into()),
+        }
+    }
+
+    /// Why a lookup failed: an answer about the entry keeps the service, anything else
+    /// drops it.
+    #[derive(Debug)]
+    pub(super) enum Fail {
+        Answer(String),
+        Service(Error),
+    }
+
+    pub(super) fn read(name: &str) -> Result<Vec<u8>, String> {
+        let mut kept = SERVICE.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut unlock_called = false;
+        let mut retried = false;
+        loop {
+            if kept.is_none() {
+                match zruntime::block_on(SecretService::connect(EncryptionType::Dh)) {
+                    Ok(service) => *kept = Some(service),
+                    Err(e) if retried => return Err(e.to_string()),
+                    Err(_) => {
+                        retried = true;
+                        continue;
+                    }
+                }
+            }
+            let Some(service) = kept.as_ref() else {
+                return Err("no Secret Service connection".into());
+            };
+            let found = zruntime::block_on(lookup(service, name, &mut unlock_called));
+            match found {
+                Ok(secret) => return Ok(secret),
+                Err(Fail::Answer(why)) => return Err(why),
+                Err(Fail::Service(e)) => {
+                    *kept = None;
+                    // Once more on a fresh connection (a stale session), unless a prompt may
+                    // have shown: a cancelled turn's lookup must not open a second one.
+                    if retried || unlock_called {
+                        return Err(e.to_string());
+                    }
+                    retried = true;
+                }
+            }
+        }
+    }
+
+    async fn lookup(
+        service: &SecretService<'_>,
+        name: &str,
+        unlock_called: &mut bool,
+    ) -> Result<Vec<u8>, Fail> {
+        let attributes = HashMap::from([("service", "roundtable"), ("username", name)]);
+        let found = service
+            .search_items(attributes)
+            .await
+            .map_err(Fail::Service)?;
+        one_match(found.unlocked.len() + found.locked.len()).map_err(Fail::Answer)?;
+        if let Some(item) = found.locked.first() {
+            *unlock_called = true;
+            unlock(item).await?;
+            return secret(item).await;
+        }
+        match found.unlocked.first() {
+            Some(item) => secret(item).await,
+            None => Err(Fail::Answer(super::NO_ENTRY.into())),
+        }
+    }
+
+    /// A dismissed prompt is `locked` at once; otherwise the lock is checked again, since
+    /// `unlock()` discards the service's answer and can fail on a "no prompt" reply.
+    async fn unlock(item: &Item<'_>) -> Result<(), Fail> {
+        let unlocked = item.unlock().await;
+        if matches!(unlocked, Err(Error::Prompt)) {
+            return Err(locked());
+        }
+        settle(unlocked, item.is_locked().await)
+    }
+
+    /// What an unlock and the lock check after it mean (ADR 0043): `locked` is an answer and
+    /// keeps the service; any other failure drops it.
+    pub(super) fn settle(
+        unlocked: Result<(), Error>,
+        still_locked: Result<bool, Error>,
+    ) -> Result<(), Fail> {
+        match (unlocked, still_locked) {
+            (Err(Error::Prompt), _) | (Ok(()), Ok(true)) => Err(locked()),
+            (_, Ok(false)) => Ok(()),
+            (Ok(()), Err(e)) | (Err(e), _) => Err(Fail::Service(e)),
+        }
+    }
+
+    async fn secret(item: &Item<'_>) -> Result<Vec<u8>, Fail> {
+        item.get_secret().await.map_err(|e| match &e {
+            // The item locked again between the unlock and the read.
+            Error::Zbus(zbus::Error::MethodError(err, _, _))
+                if err.as_str() == "org.freedesktop.Secret.Error.IsLocked" =>
+            {
+                locked()
+            }
+            _ => Fail::Service(e),
+        })
+    }
+
+    fn locked() -> Fail {
+        Fail::Answer("locked".into())
+    }
+}
+
+/// macOS: the user's default keychain only, as `keyring`'s store searched it, so a duplicate
+/// entry in another keychain on the search list can't change which key is sent.
+#[cfg(target_os = "macos")]
+mod keychain {
+    use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
+    use security_framework::os::macos::passwords::find_generic_password;
+
+    /// `errSecItemNotFound`.
+    const NOT_FOUND: i32 = -25300;
+
+    pub(super) fn read(name: &str) -> Result<Vec<u8>, String> {
+        let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User)
+            .map_err(|e| e.to_string())?;
+        find_generic_password(Some(&[keychain]), "roundtable", name)
+            .map(|(password, _)| password.to_owned())
+            .map_err(|e| {
+                if e.code() == NOT_FOUND {
+                    super::NO_ENTRY.into()
+                } else {
+                    e.to_string()
+                }
+            })
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+mod keychain {
+    pub(super) fn read(_name: &str) -> Result<Vec<u8>, String> {
+        Err("`keyring:` references are not supported on this platform; use `env:`".into())
+    }
 }
 
 #[cfg(test)]
