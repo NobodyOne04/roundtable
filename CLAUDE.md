@@ -22,13 +22,13 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 - `src/adapters/mcp.rs`: `roundtable mcp`, the stdio MCP server giving Claude the `ask` tool, and its socket client (ADR 0007).
 - `src/domain/limits.rs`: plan limits (ADR 0014): Claude's `rate_limit_event`, Codex's session file (`token_count` lines), the `/usage` block and status warnings; `App::limits`, saved to `<data>/limits.json`.
 - `src/domain/log.rs`: `/log`'s Markdown render of a thread from its transcript (ADR 0024), as `entries` that `/handoff` (ADR 0020, `App::handoff*`) fits and checks one by one; the loop writes the temp file and hands the terminal to `editor` (`leave_screen`/`enter_screen`).
-- `src/adapters/openai.rs`: OpenAI-compatible chat: streaming SSE, history fitting, retries, key resolution (ADR 0005).
+- `src/adapters/openai.rs`: OpenAI-compatible chat: streaming SSE, history fitting, retries, key resolution (ADR 0005); `keyring:` keys read per platform in its `keychain` modules (ADR 0043: `secret-service` 6 on Linux, type-checked only by CI's Linux job; Security framework on macOS).
 - `src/infra/worktree.rs`: the read-only agents' mirrors (ADR 0016): create, sync (the writer's index via `write-tree`/`read-tree --reset -u`, then changed and untracked files copied, listed in `<id>.copied`), list, remove; git runs with hooks and fsmonitor off, in its own process group.
 - `src/infra/writer_lock.rs`: checkout resolution (git root, git dir) and the writer lock and crash marker (ADR 0012).
 - `src/infra/transcript.rs`: transcript files, single-instance lock, atomic writes (ADR 0010).
 - `src/application/app.rs`: `App` state, `Event`, `Effect` and `App::update`, the only place state changes (ADR 0002).
 - `src/application/app/*.rs`: the rest of `impl App`, one file per feature (`keys`, `views`, `slash`, `threads` (`/resume`), `models`, `turns`, `asks`, `approvals`, `compaction`, `handoff`); methods used across files are `pub(super)`. A new feature method goes in its feature's file.
-- `.github/workflows/check.yml`: CI (fmt, clippy, layer check, nextest, `cargo audit`), required check `check` on `main`; actions pinned to commit SHAs.
+- `.github/workflows/check.yml`: CI (fmt, clippy, layer check, nextest, `cargo audit`), required check `check` on `main`; a `macos` job runs `cargo check` for the macOS-only code (ADR 0043); actions pinned to commit SHAs.
 - `rust-toolchain.toml`: pinned toolchain.
 - `docs/adr/`: architecture decisions (`NNNN-title.adr`), index and statuses in `docs/adr/README.md`.
 - `README.md`: user-facing overview, config preview, roadmap.

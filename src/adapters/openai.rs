@@ -837,9 +837,7 @@ pub fn resolve_key(reference: &str) -> Result<String, String> {
     let key = if let Some(var) = reference.strip_prefix("env:") {
         std::env::var(var).map_err(|_| format!("environment variable {var} is not set"))?
     } else if let Some(name) = reference.strip_prefix("keyring:") {
-        keyring::Entry::new("roundtable", name)
-            .and_then(|entry| entry.get_password())
-            .map_err(|e| format!("keychain entry roundtable/{name}: {e}"))?
+        keychain_read(name).map_err(|e| format!("keychain entry roundtable/{name}: {e}"))?
     } else {
         return Err(format!("`{reference}` is not a key reference"));
     };
@@ -851,6 +849,170 @@ pub fn resolve_key(reference: &str) -> Result<String, String> {
         ));
     }
     Ok(key)
+}
+
+/// Reads `roundtable/<name>` from the OS keychain (ADR 0043). Blocking, and only ever called
+/// from a plain thread (both callers of `resolve_key` spawn one): on Linux it drives
+/// `zruntime::block_on`, which panics if entered from inside its own runtime.
+fn keychain_read(name: &str) -> Result<String, String> {
+    if name.is_empty() {
+        return Err("`keyring:` needs a name".into());
+    }
+    keychain::read(name).and_then(utf8)
+}
+
+const NO_ENTRY: &str = "no such entry";
+
+/// A key is text, as `keyring`'s `get_password` required.
+fn utf8(secret: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(secret).map_err(|_| "the entry is not UTF-8 text".into())
+}
+
+/// Linux: the Secret Service, through `secret-service` 6 (`zbus` 6), the session encrypted.
+#[cfg(target_os = "linux")]
+mod keychain {
+    use secret_service::blocking::{Item, SecretService};
+    use secret_service::{EncryptionType, Error};
+    use std::collections::HashMap;
+    use std::sync::{Mutex, PoisonError};
+
+    /// The kept bus connection: one client to the Secret Service, so a service that scopes
+    /// unlocks to a client doesn't prompt again per lookup. Dropped on any error that isn't an
+    /// answer about the entry; a failure is never kept.
+    static BUS: Mutex<Option<zbus::Connection>> = Mutex::new(None);
+
+    /// A search may find the entry once; none or several is an answer, not a key.
+    pub(super) fn one_match(found: usize) -> Result<(), String> {
+        match found {
+            0 => Err(super::NO_ENTRY.into()),
+            1 => Ok(()),
+            _ => Err("more than one entry; keep one".into()),
+        }
+    }
+
+    /// Why a lookup failed: an answer about the entry keeps the connection, anything else
+    /// drops it.
+    enum Fail {
+        Answer(String),
+        Service(Error),
+    }
+
+    pub(super) fn read(name: &str) -> Result<Vec<u8>, String> {
+        let mut bus = BUS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut unlock_called = false;
+        let mut retried = false;
+        loop {
+            let conn = match bus.clone() {
+                Some(conn) => conn,
+                None => {
+                    let conn = zruntime::block_on(zbus::Connection::session())
+                        .map_err(|e| e.to_string())?;
+                    *bus = Some(conn.clone());
+                    conn
+                }
+            };
+            let found = SecretService::connect_with_existing(EncryptionType::Dh, conn)
+                .map_err(Fail::Service)
+                .and_then(|ss| lookup(&ss, name, &mut unlock_called));
+            match found {
+                Ok(secret) => return Ok(secret),
+                Err(Fail::Answer(why)) => return Err(why),
+                Err(Fail::Service(e)) => {
+                    *bus = None;
+                    // Once more on a fresh connection (a stale session), unless a prompt may
+                    // have shown: a cancelled turn's lookup must not open a second one.
+                    if retried || unlock_called {
+                        return Err(e.to_string());
+                    }
+                    retried = true;
+                }
+            }
+        }
+    }
+
+    fn lookup<'a>(
+        ss: &'a SecretService<'a>,
+        name: &str,
+        unlock_called: &mut bool,
+    ) -> Result<Vec<u8>, Fail> {
+        let attributes = HashMap::from([("service", "roundtable"), ("username", name)]);
+        let found = ss.search_items(attributes).map_err(Fail::Service)?;
+        one_match(found.unlocked.len() + found.locked.len()).map_err(Fail::Answer)?;
+        if let Some(item) = found.locked.first() {
+            *unlock_called = true;
+            unlock(item)?;
+            return secret(item);
+        }
+        found
+            .unlocked
+            .first()
+            .map_or_else(|| Err(Fail::Answer(super::NO_ENTRY.into())), secret)
+    }
+
+    /// A dismissed prompt is `locked` at once; otherwise the lock is checked again, since
+    /// `unlock()` discards the service's answer and can fail on a "no prompt" reply.
+    fn unlock(item: &Item<'_>) -> Result<(), Fail> {
+        match item.unlock() {
+            Err(Error::Prompt) => Err(locked()),
+            Ok(()) => match item.is_locked() {
+                Ok(false) => Ok(()),
+                Ok(true) => Err(locked()),
+                Err(e) => Err(Fail::Service(e)),
+            },
+            Err(e) => match item.is_locked() {
+                Ok(false) => Ok(()),
+                _ => Err(Fail::Service(e)),
+            },
+        }
+    }
+
+    fn secret(item: &Item<'_>) -> Result<Vec<u8>, Fail> {
+        item.get_secret().map_err(|e| match &e {
+            // The item locked again between the unlock and the read.
+            Error::Zbus(zbus::Error::MethodError(err, _, _))
+                if err.as_str() == "org.freedesktop.Secret.Error.IsLocked" =>
+            {
+                locked()
+            }
+            _ => Fail::Service(e),
+        })
+    }
+
+    fn locked() -> Fail {
+        Fail::Answer("locked".into())
+    }
+}
+
+/// macOS: the user's default keychain only, as `keyring`'s store searched it, so a duplicate
+/// entry in another keychain on the search list can't change which key is sent.
+#[cfg(target_os = "macos")]
+mod keychain {
+    use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
+    use security_framework::os::macos::passwords::find_generic_password;
+
+    /// `errSecItemNotFound`.
+    const NOT_FOUND: i32 = -25300;
+
+    pub(super) fn read(name: &str) -> Result<Vec<u8>, String> {
+        let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User)
+            .map_err(|e| e.to_string())?;
+        find_generic_password(Some(&[keychain]), "roundtable", name)
+            .map(|(password, _)| password.to_owned())
+            .map_err(|e| {
+                if e.code() == NOT_FOUND {
+                    super::NO_ENTRY.into()
+                } else {
+                    e.to_string()
+                }
+            })
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+mod keychain {
+    pub(super) fn read(_name: &str) -> Result<Vec<u8>, String> {
+        Err("`keyring:` references are not supported on this platform; use `env:`".into())
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,132 @@
+# 0043. Read keychain keys directly: secret-service 6 on Linux, Security framework on macOS
+
+- Status: Accepted (owner, 2026-12-07)
+- Date: 2026-12-07
+- Amends: [0005](0005-openai-compatible-models.adr) how a `keyring:` reference is read (the
+  `keyring` crate goes); what is read, and where, is unchanged;
+  [0011](0011-hot-model-registry.adr) its technology list (`keyring`).
+
+Roundtable reads a `keyring:<name>` key itself, in a few lines per platform, instead of through
+the `keyring` crate, whose Linux store pins `zbus` 5 and with it `zvariant`, `zbus_names` and
+`zvariant_derive`, unmaintained since 2026-10-16.
+
+## Technical details
+**Problem.** `cargo audit` reports RUSTSEC-2026-0370 (`zvariant`), 0371 (`zbus_names`) and
+0372 (`zvariant_derive`): unmaintained, no patched version, merged into `zbus` 6. They come from
+`keyring` 4.2 → `zbus-secret-service-keyring-store` 1.0.1 (newest) → `secret-service` 5 →
+`zbus` 5, and `keyring`'s `v1` API hard-wires that store on Linux, so no feature flag avoids it.
+CI passes (the warnings are allowed), but three unmaintained crates sit on the path that
+handles API keys. Roundtable only ever *reads* one key per lookup (`resolve_key`), so a full
+credential-store library is more than it needs.
+
+**Rejected first: the libdbus store.** `dbus-secret-service-keyring-store` 1.1 (no `zbus`) was
+drafted and dropped after Codex's critique, checked in the source: `dbus-secret-service` 4.2
+makes the session's Diffie-Hellman private key and the AES IVs with `fastrand`, not a CSPRNG
+(`session.rs:284, 317`), where `secret-service` 5 and 6 use `getrandom`. It also panics on a
+malformed IV while holding its store mutex, can wait on D-Bus with no deadline, may autolaunch
+a different bus than `zbus` connects to, and needs libdbus at build and run time.
+
+**Decision.**
+- `Cargo.toml`: `keyring` is removed. In its place, per platform:
+  - `[target.'cfg(target_os = "linux")'.dependencies]`
+    `secret-service = { version = "6", features = ["crypto-rust"] }`: `zbus` 6, its default
+    runtime `zruntime` driven by the `blocking` API, the session encrypted (`EncryptionType::Dh`)
+    with keys from `getrandom`, as today's store does.
+  - `[target.'cfg(target_os = "macos")'.dependencies]` `security-framework = "3"` (already in
+    the tree under `keyring`; same major).
+- Code: `resolve_key` (`src/adapters/openai.rs`) calls `keychain_read(name)`, one `cfg`'d
+  function per platform in the same file; its errors keep the
+  `keychain entry roundtable/{name}: {e}` text. An empty name (a bare `keyring:`) is refused
+  before any lookup, as today's macOS store refused an empty account (on Linux this is
+  stricter than today: an empty `username` was searched; such a reference is a config mistake).
+  - Linux: `blocking::SecretService::connect(EncryptionType::Dh)`, then
+    `search_items({"service": "roundtable", "username": name})` across all collections. The
+    locked and unlocked matches are counted together: none is `no such entry`, more than one is
+    `more than one entry; keep one` (today's `Ambiguous`). If the one match came back in the
+    search's `locked` list, it is unlocked on its own with `Item::unlock()` (shows the
+    keyring's prompt; `ensure_unlocked` only checks and would never prompt), then checked again
+    with `is_locked()` whether `unlock()` succeeded or failed, since it discards the service's
+    answer and can fail on a "no prompt" reply (`/`) even when the item unlocked; an unlocked match costs
+    no extra round trip. Then `get_secret`. Which result wins: a dismissed prompt (`Error::Prompt`) is
+    `locked` at once, with no recheck; any other `unlock()` error is followed by the recheck,
+    and if the item is still locked (or the recheck fails) that `unlock()` error is the
+    lookup's error, so it goes to the reconnect rule below; `unlock()` failing but the recheck
+    saying unlocked goes on to the read. After a successful `unlock()`, the recheck saying
+    locked is `locked`, and the recheck failing is the lookup's error (reconnect rule). `get_secret` failing with the Secret Service's
+    `org.freedesktop.Secret.Error.IsLocked` (the item relocked in between) is `locked`. Not `unlock_all`: with
+    a batch it skips the prompt when any item unlocked at once (`lib.rs:341`).
+  - macOS: `security_framework::os::macos::passwords::find_generic_password(
+    Some(&[SecKeychain::default_for_domain(SecPreferencesDomain::User)?]), "roundtable", name)`,
+    exactly today's call (`apple-native-keyring-store` `keychain.rs:84`, user domain): only the
+    user's default keychain is searched, so a duplicate entry in another keychain on the search
+    list can't win. It is the item the README's
+    `security add-generic-password -s roundtable -a <name> -w` creates.
+  - Both: the bytes must be UTF-8 (as `get_password` required).
+  - Other platforms: `keyring: references are not supported on this platform; use env:`.
+- Connection (Linux): a successful connection is kept in a `static Mutex<Option<…>>` and reused,
+  as today's store keeps its one (a service that scopes unlocks to a client then doesn't prompt
+  again per lookup). Every error except roundtable's own answers about the
+  entry (none, more than one, locked, not UTF-8) drops it and the lookup is tried once more on
+  a fresh connection, so a stale session (the service restarted) costs no failed lookup; the
+  retry happens only if the first try never called `unlock()` (`unlock()` doesn't say whether
+  a prompt appeared), so a lookup whose turn was cancelled while its prompt was open can't
+  open a second one. When the retry is skipped the connection is still dropped:
+  connection and session loss (`Zbus`, `ZbusFdo`, `PromptDisconnected`, a failed `connect`)
+  are among them, without having to tell them apart from an item-level failure. The price is
+  a needless reconnect (on a service that scopes unlocks to a client, maybe one more prompt)
+  after a rare item-level error on a healthy connection. A failure is never kept (no `OnceLock` holding an old
+  error). Lookups wait for each other on the mutex, as on today's
+  store mutex; a poisoned mutex is recovered (`into_inner`), not unwrapped.
+- Threads: lookups already run on a plain thread, never the async loop (`openai.rs` turn start,
+  `resolve_published`), so the `blocking` API and a prompt can't stall it, and a turn's cancel
+  still works. The `blocking` API drives `zruntime::block_on`, which panics if entered from
+  inside its own runtime: `keychain_read` is only called from those plain threads (a comment
+  says so).
+- Unchanged from today, not solved here: D-Bus calls and a prompt have no deadline (an
+  unanswered prompt keeps its thread; `/model test` and `/model add` wait on it); `getrandom`
+  failing during DH setup panics inside `secret-service`, as in v5; new with `zruntime`, its
+  helper thread failing to start panics too. A panic there runs on the lookup thread, where
+  the process-wide panic hook restores the terminal while the UI loop goes on. All are recorded
+  in the Security Report as known.
+- Same entries: `service` and `username` are the attributes today's store searches (it adds
+  `target` only when one is given; `keyring::Entry::new` gives none), so keys saved before the
+  change are found on the same session bus. No migration, nothing written.
+- Platforms: macOS and Linux, as the README says. Windows loses its keychain path (it was never
+  supported); `env:` works everywhere.
+- Docs: CHANGELOG; the Security Report records RUSTSEC-2026-0370/0371/0372 as resolved by this
+  ADR, and that the libdbus store was rejected for its RNG.
+
+**Consequences.**
+- `cargo audit` shows no warnings from this path; `keyring`, `keyring-core`, the store crates,
+  `zbus` 5 and the three unmaintained crates leave the tree; Linux gets `zbus` 6.
+- Roundtable owns about 40 lines of keychain reading (no writing, no key handling beyond
+  passing the bytes on): small, but its own to keep working.
+- One kept connection, as today: no extra D-Bus round trips for an unlocked entry; a locked
+  one adds the unlock prompt and one `is_locked()` call.
+- Tests: the macOS build is not compiled by CI (`ubuntu-latest`); `check.yml` gets a
+  `cargo check --locked` job on `macos-latest` (not `clippy`/tests, to keep the run short).
+  Unit tests cover what needs no service: the not-found, ambiguous, locked and non-UTF-8
+  messages, through a function that takes the matches' results. Lookups need a live Keychain
+  or Secret Service, so these are checked by hand before merge, each followed by `/model test`:
+  - macOS: an entry saved **before** the change, not re-saved; a missing entry; a duplicate in
+    a second keychain on the search list (the login keychain's one is used).
+  - Arch (gnome-keyring or KeePassXC): an entry saved before the change; the keyring locked,
+    then the prompt approved; dismissed (`locked`), then retried; a turn cancelled while the
+    prompt is open, then retried: expected to wait until that prompt is answered or dismissed
+    (its thread holds the connection), then go on; and the Secret Service restarted
+    (`systemctl --user restart gnome-keyring-daemon`, or KeePassXC quit and reopened) between
+    two lookups, the entry unlocked: the second fails on the stale session, reconnects once and
+    succeeds (a locked entry, which calls `unlock()`, fails that lookup and the next one
+    reconnects).
+
+## Technologies and alternatives
+- Involved: `secret-service` 6.0 (`crypto-rust`) → `zbus` 6; `security-framework` 3.
+- Alternatives:
+  - `dbus-secret-service-keyring-store` (libdbus): non-cryptographic RNG for the session key,
+    see above.
+  - Wait for a `zbus` 6 release of `zbus-secret-service-keyring-store`: no date; the warnings
+    stay allowed until then.
+  - `keyring-core` with `apple-native-keyring-store` and our own `secret-service` 6 store: the
+    same reading code plus a store trait roundtable doesn't need.
+  - `security_framework::passwords::generic_password` on macOS: searches the whole keychain
+    search list, so a duplicate elsewhere could change which key is sent (Codex's critique).
