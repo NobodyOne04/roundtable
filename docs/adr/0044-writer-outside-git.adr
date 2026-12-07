@@ -1,0 +1,68 @@
+# 0044. The writer may edit outside git too (amends 0012)
+
+- Status: Accepted (owner, 2026-12-07)
+- Date: 2026-12-07
+- Amends: [0012](0012-checkout-writer-lock.adr) ("Only git checkouts can have a writer")
+
+The owner starts `rt` in `~/projects`, a plain folder holding many repos. ADR 0012 makes
+every turn read-only outside git, so the writer (Opus) ran in plan mode on every message
+(thread `01M981GP…`): it planned a refactor of `~/projects/jobradar` and could not start
+it. Claude's own Shift+Tab can't help, since roundtable picks the mode per turn. The owner
+wants the writer to have the same access in a plain folder as in a repo.
+
+## Decisions
+1. **A plain folder is a checkout.** Outside git, the folder `rt` was started in (canonical
+   path) is the checkout. The writer gets writable turns there by exactly the rules it has
+   in a repo: ADR 0017 (any message that reaches it, `@all?` opts out), 0018 (`acceptEdits`
+   unless `permission_mode` says otherwise, approvals in the chat), one writable turn at a
+   time, the queued-turn recheck. Everyone else stays read-only, as now.
+2. **The lock lives in the data folder.** A plain folder has no git dir, so its lock
+   folder is `<data_root>/locks/<FNV-1a of the canonical path, hex>/`, with the same two
+   files and code as 0012 (`writer.lock` flock, `writer.json` crash marker, `/quiet`).
+   It does not move with a renamed folder and is not seen by a roundtable with another
+   data folder. These are the gaps 0012 closed for repos. For plain folders they are
+   accepted, because the alternative is no writer at all.
+3. **What still locks edits:** `GIT_DIR`/`GIT_WORK_TREE` set, a git error other than "not a
+   git repository", a broken worktree, an unfinished writer's marker. Same as 0012.
+4. **Read-only agents read the folder itself.** Mirrors (0016) need git, so outside git
+   there are none: read-only turns run in the folder and may see the writer's edits in
+   progress, which is how every turn worked before 0016.
+5. **Repos below the folder are not locked.** A writer started in `~/projects` can edit
+   `~/projects/jobradar`, while a second roundtable started in `jobradar` takes only
+   jobradar's own lock, so the two could edit it at once. At startup the chat says:
+   `not a git checkout: the writer may edit here; a roundtable inside a repo below won't see
+   it`. Locking every repo below would need a walk of the tree on each turn and could not
+   cover repos created later, so it is not done. The other direction is checked: at startup
+   and after each `/quiet`, an unfinished plain-folder writer in the launch folder or any
+   folder above it locks edits until `/quiet` clears its marker, also after a `git init` there.
+   A writer that crashed in a folder *below* the launch folder is not found.
+6. **Codex is unchanged.** It still needs `--outside-repo` outside git (its own repo check).
+   A Codex writer gets `workspace-write` on the folder, like in a repo.
+
+## Code
+- `writer_lock::resolve`: `Checkout::Outside` becomes `Checkout::Folder { root, lock }`, with
+  the lock folder from decision 2 (`data_root` passed in). `CheckoutLock` is reused as is.
+- `runner::prepare`: no `EditLock::OutsideGit` for a plain folder. The enum variant and
+  its texts go. The startup line from decision 5 is an info line.
+- `effects.rs` (the "`git init` since startup" check): unchanged. The checkout stays as
+  resolved at startup.
+- Tests: plain folder → writer writable, lock taken and released, crash marker blocks the
+  next writable turn until `/quiet`, two runtimes on one folder → second refused as busy.
+  `GIT_DIR` set outside git → still locked.
+
+## Consequences
+- `rt` in a folder of repos works the same as in a repo. This is what the owner asked for.
+- The writer's reach is now the whole folder. Claude's `acceptEdits` covers the working
+  folder, so edits anywhere below it go through without approval. The read-only flags of
+  everyone else (0004) don't change.
+- Decision 5's gap: two roundtables, one above a repo and one inside it, can both write
+  to it. The startup line names it.
+
+## Alternatives
+- Keep 0012 and start `rt` inside the repo: no code, but the owner works across repos
+  from one table and asked for this change.
+- A lock file in the folder itself (`.roundtable/` in it): moves with the folder and is
+  shared across data folders, but writes into the user's tree (0012 writes nothing
+  there).
+- An opt-in flag (`--write-outside-git` or a `models.toml` key): safer default. The owner
+  asked for the same access as in a repo, with no extra step.

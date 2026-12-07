@@ -48,6 +48,7 @@ Implementation order: see the note under the table.
 | [0041](0041-paused-dialogues-continue.adr) | A dialogue stopped by a limit pauses; `/continue` resumes it (amends 0039) | Deprecated by [0042](0042-no-turn-limit.adr) |
 | [0042](0042-no-turn-limit.adr) | No turn limit for model-to-model talk (amends 0007, 0035, 0040; deprecates 0041) | Accepted |
 | [0043](0043-keychain-zbus6.adr) | Read keychain keys directly: secret-service 6 on Linux, Security framework on macOS (amends 0005, 0011) | Accepted |
+| [0044](0044-writer-outside-git.adr) | The writer may edit outside git too (amends 0012) | Accepted |
 
 Implementation order follows dependencies, not numbers: 0001, 0002, 0010, 0004, 0011,
 0005, 0007, 0008, 0009; 0012 lands with the writer fixes (0010 and 0011 replace earlier numbers that others depend on).

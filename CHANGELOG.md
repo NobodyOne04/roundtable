@@ -51,6 +51,7 @@
 
 ### Changed
 - `keyring:` keys are read directly (ADR 0043): `secret-service` 6 on Linux, the Security framework on macOS; the `keyring` crate and the unmaintained `zvariant`, `zbus_names` and `zvariant_derive` are gone. Same entries as before; Windows is no longer covered
+- The writer may edit when roundtable runs outside git, its lock kept in the data folder (ADR 0044)
 - serde_json 1.0.157: RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (cargo audit)
 - The chat and the context pane show each instance by its name, with its `@id`, model and state; a removed instance shows `(removed)`; instances of one CLI share a colour (ADR 0036)
 - `/usage` groups tokens and cost by model rather than by model id (ADR 0033)

@@ -199,7 +199,10 @@ it, whatever its data folder: the lock and a crash marker live in the checkout's
 folder (`.git/roundtable/`), so they move with it if it is renamed. If roundtable dies while
 the writer works, the CLI may keep editing; on the next start in that checkout edits stay
 locked (every turn read-only) and the chat shows the marker. Check nothing is running, then
-type `/quiet`. Outside a git checkout nobody edits, and if git can't tell the checkout
+type `/quiet`. Outside a git checkout (say `~/projects`, a folder of repos) the writer edits
+the same way, its lock kept in roundtable's data folder; read-only agents then read that
+folder directly, with no mirrors, and a roundtable started inside a repo below it doesn't see
+that writer (ADR 0044). If git can't tell the checkout
 (git missing, a broken worktree, `GIT_DIR`/`GIT_WORK_TREE` set) edits stay locked.
 
 **Models asking each other.** Claude and Codex seats get an `ask` tool: one can put a
@@ -390,6 +393,7 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 | 35 | [0040](docs/adr/0040-no-token-budget.adr) | No token budget for model-to-model talk | done |
 | 36 | [0042](docs/adr/0042-no-turn-limit.adr) | No turn limit for model-to-model talk (deprecates 0041) | done |
 | 37 | [0043](docs/adr/0043-keychain-zbus6.adr) | Keychain keys read directly: secret-service 6 (zbus 6) on Linux, Security framework on macOS | done |
+| 38 | [0044](docs/adr/0044-writer-outside-git.adr) | The writer may edit outside git too | done |
 
 ### Waiting
 

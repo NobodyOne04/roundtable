@@ -140,8 +140,6 @@ pub enum EditLock {
     Crashed { text: String, key: String },
     /// The checkout can't be named reliably (a git problem): fix it and restart.
     Unknown(String),
-    /// Not a git checkout: nobody edits here.
-    OutsideGit,
 }
 
 /// Where an `ask`'s answer goes: the waiting `roundtable mcp` connection. The loop builds it
@@ -977,16 +975,8 @@ impl App {
                 "edits are locked: git can't tell this checkout ({why}), so a writer elsewhere \
                  in it could be missed. Fix that, then restart."
             ),
-            EditLock::OutsideGit => {
-                "not a git checkout: every turn is read-only here (ADR 0012)".to_string()
-            }
         };
-        let kind = if lock == EditLock::OutsideGit {
-            LineKind::Info
-        } else {
-            LineKind::Error
-        };
-        self.push("roundtable", text, kind);
+        self.push("roundtable", text, LineKind::Error);
         self.edit_lock = Some(lock);
     }
 
@@ -995,7 +985,7 @@ impl App {
         match self.edit_lock {
             Some(EditLock::Crashed { .. }) => "until /quiet",
             Some(EditLock::Unknown(_)) => "until the git problem is fixed and roundtable restarted",
-            Some(EditLock::OutsideGit) | None => "outside a git checkout",
+            None => "",
         }
     }
 

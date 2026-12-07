@@ -1,7 +1,8 @@
 //! The writer lock lives in the checkout (ADR 0012): `<git dir>/roundtable/` holds
 //! `writer.lock` (an exclusive lock held for one writable turn) and `writer.json` (the crash
 //! marker). Both are shared by every roundtable on the checkout, whatever its data folder,
-//! and move with the checkout when it is renamed.
+//! and move with the checkout when it is renamed. Outside git (ADR 0044) the same two files
+//! live in `<data_root>/locks/<path hash>/`: shared only within one data folder.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
@@ -15,14 +16,16 @@ use serde::{Deserialize, Serialize};
 pub enum Checkout {
     /// A git checkout: its root (for thread metadata) and its lock.
     Git { root: PathBuf, lock: CheckoutLock },
-    /// Not a git repository: nobody edits here (ADR 0012).
-    Outside,
+    /// Not a git repository (ADR 0044): the launch folder (canonical) is the checkout, its
+    /// lock in the data folder.
+    Folder { root: PathBuf, lock: CheckoutLock },
 }
 
 /// Finds the checkout around `cwd`. `Err` means it can't be named reliably, and edits must
 /// stay locked: no git, a broken worktree, a root that doesn't contain `cwd`, or a
 /// `GIT_DIR`/`GIT_WORK_TREE` override that could give one checkout two lock folders.
-pub fn resolve(cwd: &Path) -> Result<Checkout, String> {
+/// `data_root` holds a plain folder's lock; pass it canonical, so one folder gets one lock.
+pub fn resolve(cwd: &Path, data_root: &Path) -> Result<Checkout, String> {
     for var in ["GIT_DIR", "GIT_WORK_TREE"] {
         if std::env::var_os(var).is_some() {
             return Err(format!("{var} is set; unset it to let the writer edit"));
@@ -30,7 +33,25 @@ pub fn resolve(cwd: &Path) -> Result<Checkout, String> {
     }
     let root = match git_path(cwd, "--show-toplevel")? {
         Some(root) => root,
-        None => return Ok(Checkout::Outside),
+        None => {
+            let root = cwd
+                .canonicalize()
+                .map_err(|e| format!("naming {}: {e}", cwd.display()))?;
+            // Git says "no repository", but a `.git` here or above (even a dangling link) is a
+            // damaged or hidden one (`GIT_CEILING_DIRECTORIES`): a writer in it would miss
+            // that checkout's lock (ADR 0044).
+            if let Some(found) = root
+                .ancestors()
+                .find(|d| fs::symlink_metadata(d.join(".git")).is_ok())
+            {
+                return Err(format!(
+                    "{} has a .git that git can't read",
+                    found.display()
+                ));
+            }
+            let lock = folder_lock(&root, data_root);
+            return Ok(Checkout::Folder { root, lock });
+        }
     };
     let git_dir = git_path(cwd, "--absolute-git-dir")?
         .ok_or_else(|| "git found a worktree but no git dir".to_string())?;
@@ -39,6 +60,7 @@ pub fn resolve(cwd: &Path) -> Result<Checkout, String> {
             root,
             lock: CheckoutLock {
                 dir: git_dir.join("roundtable"),
+                in_data: false,
             },
         }),
         _ => Err(format!(
@@ -46,6 +68,17 @@ pub fn resolve(cwd: &Path) -> Result<Checkout, String> {
             root.display(),
             cwd.display()
         )),
+    }
+}
+
+/// The lock of a plain folder (ADR 0044); `root` canonical.
+pub fn folder_lock(root: &Path, data_root: &Path) -> CheckoutLock {
+    use std::os::unix::ffi::OsStrExt;
+    CheckoutLock {
+        dir: data_root
+            .join("locks")
+            .join(fingerprint(root.as_os_str().as_bytes())),
+        in_data: true,
     }
 }
 
@@ -135,23 +168,34 @@ pub enum Cleared {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckoutLock {
     dir: PathBuf,
+    /// A plain folder's lock (ADR 0044): creating it may create `locks/` too.
+    in_data: bool,
 }
 
 impl CheckoutLock {
     #[cfg(test)]
     pub fn at(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            in_data: false,
+        }
     }
 
     fn marker_path(&self) -> PathBuf {
         self.dir.join("writer.json")
     }
 
-    /// Creates the folder (owner-only) and makes its entry durable. The parent is synced
-    /// every time: an existing folder proves nothing if its creator died before syncing.
+    /// Creates the folder (owner-only) and makes its entry durable. The parent (and for a
+    /// plain folder's lock, the data folder holding `locks/` and the folder holding that,
+    /// both perhaps new on a first run) is synced every time: an existing folder proves
+    /// nothing if its creator died before syncing.
     fn ensure_dir(&self) -> io::Result<()> {
         crate::transcript::private_dir(&self.dir)?;
-        sync_dir(self.dir.parent().unwrap_or(&self.dir))
+        let depth = if self.in_data { 3 } else { 1 };
+        for dir in self.dir.ancestors().skip(1).take(depth) {
+            sync_dir(dir)?;
+        }
+        Ok(())
     }
 
     fn try_lock(&self) -> io::Result<Option<Held>> {
@@ -404,7 +448,7 @@ mod tests {
         let repo = dir.path().join("repo ");
         fs::create_dir_all(repo.join("src")).unwrap();
         git(&repo, &["init", "-q"]);
-        match resolve(&repo.join("src")).unwrap() {
+        match resolve(&repo.join("src"), Path::new("/data")).unwrap() {
             Checkout::Git { root, lock } => {
                 assert_eq!(root.canonicalize().unwrap(), repo.canonicalize().unwrap());
                 assert!(lock.dir.ends_with(".git/roundtable"), "{:?}", lock.dir);
@@ -412,16 +456,54 @@ mod tests {
             other => panic!("{other:?}"),
         }
         let outside = tempfile::tempdir().unwrap();
-        assert!(matches!(
-            resolve(outside.path()).unwrap(),
-            Checkout::Outside
-        ));
+        let data = tempfile::tempdir().unwrap();
+        let Checkout::Folder { root, lock } = resolve(outside.path(), data.path()).unwrap() else {
+            panic!("a plain folder is a checkout")
+        };
+        assert_eq!(root, outside.path().canonicalize().unwrap());
+        assert!(lock.dir.starts_with(data.path().join("locks")));
+        // Reached another way (a trailing `.`), the same folder gets the same lock.
+        let Checkout::Folder { lock: again, .. } =
+            resolve(&outside.path().join("."), data.path()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(again, lock);
+        let guard = lock.begin(&marker_for("T1", data.path())).unwrap();
+        assert_eq!(
+            again.begin(&marker_for("T2", data.path())).unwrap_err(),
+            Refusal::Busy,
+            "one writer per plain folder"
+        );
+        guard.finish().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let Checkout::Folder {
+            lock: elsewhere, ..
+        } = resolve(other.path(), data.path()).unwrap()
+        else {
+            panic!()
+        };
+        assert_ne!(elsewhere, lock, "another folder, another lock");
+
+        let damaged = dir.path().join("damaged");
+        fs::create_dir_all(damaged.join(".git")).unwrap();
+        assert!(
+            resolve(&damaged, data.path()).is_err(),
+            "a .git git can't read is not a plain folder"
+        );
+        let dangling = dir.path().join("dangling");
+        fs::create_dir(&dangling).unwrap();
+        std::os::unix::fs::symlink("/nonexistent/.git", dangling.join(".git")).unwrap();
+        assert!(
+            resolve(&dangling, data.path()).is_err(),
+            "a dangling .git link is not a plain folder"
+        );
 
         let broken = dir.path().join("broken");
         fs::create_dir(&broken).unwrap();
         fs::write(broken.join(".git"), "gitdir: /nonexistent/worktrees/x\n").unwrap();
         assert!(
-            resolve(&broken).is_err(),
+            resolve(&broken, Path::new("/data")).is_err(),
             "a broken worktree is not outside"
         );
     }
@@ -432,13 +514,13 @@ mod tests {
         let repo = dir.path().join("a");
         fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q"]);
-        let Checkout::Git { lock, .. } = resolve(&repo).unwrap() else {
+        let Checkout::Git { lock, .. } = resolve(&repo, Path::new("/data")).unwrap() else {
             panic!()
         };
         drop(lock.begin(&marker_for("T1", Path::new("/data"))).unwrap());
         let renamed = dir.path().join("b");
         fs::rename(&repo, &renamed).unwrap();
-        let Checkout::Git { lock, .. } = resolve(&renamed).unwrap() else {
+        let Checkout::Git { lock, .. } = resolve(&renamed, Path::new("/data")).unwrap() else {
             panic!()
         };
         assert!(
