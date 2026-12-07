@@ -206,7 +206,6 @@ pub enum FileEdit {
         from: String,
         targets: Vec<String>,
     },
-    Turns(u32),
     /// `/model add` (ADR 0022): validated with the whole file before it is written.
     Add(crate::registry::NewModel),
 }
@@ -576,8 +575,6 @@ struct Dialogue {
     /// Why and how the dialogue ends without a conclusion once its turn ends: a reply could not
     /// be written, or the dialogues were ended while that turn still ran.
     failed: Option<(String, String)>,
-    /// Its continuation waits in a queue and holds one of its message's turns (ADR 0039).
-    queued: bool,
 }
 
 /// The `ask` a queued message answers: its id, who asked, and how deep it is (ADR 0035).
@@ -697,8 +694,6 @@ struct Seat {
     /// The message the running turn answers, without the replies put in front of it: what a
     /// continuation repeats (ADR 0039).
     message: String,
-    /// The running turn is a continuation: a model-to-model turn of its message (ADR 0039).
-    continuation: bool,
     /// A note about the table not yet recorded: written once the prompt reaches the CLI.
     brief: Option<String>,
     /// The identity the running turn was sent to. Its events belong to that destination,
@@ -872,8 +867,6 @@ pub struct App {
     quitting: bool,
     /// The global talk switch (`[talk] enabled`, `/talk on|off`).
     talk_on: bool,
-    /// Per user message: model-to-model turns started (ADR 0007, 0040).
-    origins: BTreeMap<u64, u32>,
     /// Every ask between its acceptance and its settlement (ADR 0035, 0039).
     asks: Asks,
     /// The note each participant was last given about the table, recorded on change (ADR 0039).
@@ -890,8 +883,6 @@ pub struct App {
     /// Origins and transcript keys (`Link`) share this counter, so an origin is also the
     /// key of its user message.
     next_origin: u64,
-    /// The latest user message's origin: the status line shows its limits.
-    last_origin: u64,
     /// First Ctrl-C (or `q` in Normal mode) arms, the second quits.
     quit_armed: bool,
     /// Each CLI agent's plan limits as last reported (ADR 0014), by participant id.
@@ -947,7 +938,6 @@ impl App {
             show_context: true,
             quitting: false,
             talk_on: true,
-            origins: BTreeMap::new(),
             asks: Asks::default(),
             briefed: BTreeMap::new(),
             archived: false,
@@ -957,7 +947,6 @@ impl App {
             removed: Default::default(),
             removed_names: BTreeMap::new(),
             next_origin: 1,
-            last_origin: 0,
             quit_armed: false,
             pending_g: false,
             stashed_draft: None,

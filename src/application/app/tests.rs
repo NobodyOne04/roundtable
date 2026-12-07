@@ -1820,39 +1820,18 @@ fn esc_and_limits_end_a_dialogue_without_a_conclusion() {
         "Esc stops the dialogue: {effects:?}"
     );
 
-    let mut app = App::default();
-    reload(
-        &mut app,
-        &DEFAULT_FILE.replace("max_turns = 6", "max_turns = 1"),
-    );
-    type_line(&mut app, "@claude go");
-    ask(&mut app, 1, "claude", "codex");
-    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
-    step(&mut app, agent("codex", PEvent::Message("fine".into())));
-    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
-    assert!(started(&effects).is_empty(), "over the turn limit");
-    assert!(
-        last_text(&app).contains("no conclusion: turn limit"),
-        "{}",
-        last_text(&app)
-    );
-    assert!(
-        records(&effects)
-            .iter()
-            .any(|e| e.kind == transcript::Kind::Settle && e.payload["dialogue"] == "refused")
-    );
-    // The reply isn't lost: it goes with claude's next prompt.
-    let effects = type_line(&mut app, "@claude and?");
-    assert!(turn_prompt(&effects, "claude").unwrap().0.contains("fine"));
-
     // `/talk off` refuses a conclusion not yet started.
     let mut app = App::default();
     type_line(&mut app, "@claude go");
     ask(&mut app, 1, "claude", "codex");
     step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    step(&mut app, agent("codex", PEvent::Message("fine".into())));
     type_line(&mut app, "/talk off");
     let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     assert!(started(&effects).is_empty());
+    // The reply isn't lost: it goes with claude's next prompt.
+    let effects = type_line(&mut app, "@claude and?");
+    assert!(turn_prompt(&effects, "claude").unwrap().0.contains("fine"));
 }
 
 #[test]
@@ -2173,22 +2152,6 @@ fn esc_read_after_a_nested_askers_exit_still_interrupts_its_ask() {
 }
 
 #[test]
-fn the_turn_limit_counts_model_to_model_turns_only() {
-    let mut app = App::default();
-    type_line(&mut app, "@claude go");
-    ask(&mut app, 1, "claude", "codex");
-    step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
-    let effects = step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
-    assert!(
-        turn_prompt(&effects, "claude").is_some(),
-        "{}",
-        last_text(&app)
-    );
-    // The asked turn and the continuation counted; the reply to the user did not.
-    assert_eq!(app.origins.values().max(), Some(&2));
-}
-
-#[test]
 fn a_model_that_may_ask_is_told_whom_once_per_thread() {
     let mut app = App::default();
     let effects = type_line(&mut app, "@claude hi");
@@ -2284,25 +2247,44 @@ fn every_refusal_is_answered_and_logged() {
 }
 
 #[test]
-fn limits_count_per_user_message() {
-    let file = DEFAULT_FILE.replace("max_turns = 6", "max_turns = 2");
+fn no_limit_per_user_message() {
+    // ADR 0042: an old file with a turn limit still loads, says it is unused, and never
+    // refuses for turns; a dialogue past the old limit still concludes.
+    let file = DEFAULT_FILE.replace("[talk]\n", "[talk]\nmax_turns = 1\n");
     let mut app = App::default();
     reload(&mut app, &file);
+    assert!(
+        app.lines
+            .iter()
+            .any(|l| l.text.contains("max_turns is no longer used"))
+    );
     type_line(&mut app, "@claude go");
-    for n in 1..=2 {
+    for n in 1..=8 {
         assert_eq!(started(&ask(&mut app, n, "claude", "codex")), ["codex"]);
-        app.update(agent("codex", PEvent::Done(Outcome::Complete)));
+        step(&mut app, agent("codex", PEvent::Done(Outcome::Complete)));
     }
-    let (_, text, _) = answer(&ask(&mut app, 3, "claude", "codex")).unwrap();
-    assert!(text.contains("turn limit"), "{text}");
-    // A new message starts a fresh allowance.
-    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
-    type_line(&mut app, "@claude again");
-    assert_eq!(started(&ask(&mut app, 4, "claude", "codex")), ["codex"]);
+    let effects = step(&mut app, agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(
+        turn_prompt(&effects, "claude").is_some(),
+        "{}",
+        last_text(&app)
+    );
+
+    // `max_turns = 0` used to turn talk off, and still does; the notice says how to undo it.
+    let mut app = App::default();
+    reload(
+        &mut app,
+        &DEFAULT_FILE.replace("[talk]\n", "[talk]\nmax_turns = 0\n"),
+    );
+    assert!(app.lines.iter().any(|l| l.text.contains("keeps talk off")));
+    assert!(app.status_line().starts_with("talk:off"));
+    type_line(&mut app, "@claude go");
+    let (_, text, _) = answer(&ask(&mut app, 1, "claude", "codex")).unwrap();
+    assert!(text.contains("off"), "{text}");
 
     // ADR 0040: an old file with a token budget still loads, says it is unused, and never
     // refuses for tokens.
-    let file = DEFAULT_FILE.replace("max_turns = 6", "max_turns = 6\nbudget_tokens = 100");
+    let file = DEFAULT_FILE.replace("[talk]\n", "[talk]\nbudget_tokens = 100\n");
     let mut app = App::default();
     reload(&mut app, &file);
     assert!(
@@ -2646,10 +2628,11 @@ fn talk_policy_commands_edit_memory_and_file() {
             .iter()
             .any(|e| matches!(e, Effect::EditRegistry(_)))
     );
-    assert!(type_line(&mut app, "/turns 2").contains(&Effect::EditRegistry(FileEdit::Turns(2))));
-    type_line(&mut app, "/talk show");
-    assert!(last_text(&app).contains("per message: 2 turns"));
-    assert!(type_line(&mut app, "/turns lots").is_empty());
+    assert!(
+        !type_line(&mut app, "/turns 2")
+            .iter()
+            .any(|e| matches!(e, Effect::EditRegistry(_)))
+    );
 }
 
 #[test]
@@ -3439,7 +3422,7 @@ fn approvals_wait_for_the_owner_and_answer_only_after_ctrl_a() {
         logged[0]["grant"],
         json!({"tool": "Bash", "rule": "cargo test:*"})
     );
-    assert!(!app.approving && app.status_line().ends_with("turns"));
+    assert!(!app.approving && app.status_line() == "talk:on");
     assert!(
         app.lines
             .iter()
@@ -3518,10 +3501,7 @@ fn approvals_wait_for_the_owner_and_answer_only_after_ctrl_a() {
             .iter()
             .any(|p| p["decision"] == "expired")
     );
-    assert!(
-        app.status_line().ends_with("turns"),
-        "nothing waits any more"
-    );
+    assert!(app.status_line() == "talk:on", "nothing waits any more");
 }
 
 #[test]
@@ -3708,7 +3688,7 @@ fn status_line_and_context_rows() {
     reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
     type_line(&mut app, "@claude go");
     ask(&mut app, 1, "claude", "codex");
-    assert_eq!(app.status_line(), "talk:on · 1/6 turns");
+    assert_eq!(app.status_line(), "talk:on");
     let rows = app.context_rows();
     let claude = rows.iter().find(|r| r.id == "claude").unwrap();
     assert_eq!(

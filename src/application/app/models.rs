@@ -655,7 +655,6 @@ impl App {
                     history: Default::default(),
                     prompt: None,
                     message: String::new(),
-                    continuation: false,
                     brief: None,
                     turn_identity: None,
                     thread_tokens: (0, 0),
@@ -666,6 +665,8 @@ impl App {
         let warnings = next.warnings.clone();
         // ADR 0040: the key still parses, so an old file loads; it only says it is unused.
         let unused_budget = next.talk.budget_tokens.is_some();
+        // ADR 0042: the same for `max_turns`; 0 used to turn talk off, so that one says how now.
+        let unused_turns = next.talk.max_turns;
         // The file is the truth for the talk switch too.
         let off = self.talk_on && !next.talk.enabled;
         self.talk_on = next.talk.enabled;
@@ -686,6 +687,14 @@ impl App {
                 "models.toml: budget_tokens is no longer used; you can delete it".into(),
                 LineKind::Info,
             );
+        }
+        if let Some(n) = unused_turns {
+            let note = if n == 0 {
+                "models.toml: max_turns = 0 keeps talk off, as before; /talk on turns it on and removes the key"
+            } else {
+                "models.toml: max_turns is no longer used; you can delete it"
+            };
+            self.push("roundtable", note.into(), LineKind::Info);
         }
         for warning in warnings {
             self.push("roundtable", warning, LineKind::Error);

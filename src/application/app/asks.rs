@@ -18,12 +18,11 @@ impl App {
 
     /// Why an ask must be refused now (ADR 0007, 0035): the checks in the ADR's order, run when
     /// the ask arrives and again when it dispatches, since policy and targets may change while
-    /// the handoff is being written. `origin` is the user message the ask descends from.
+    /// the handoff is being written.
     pub(super) fn ask_refusal(
         &self,
         caller: &str,
         to: &str,
-        origin: u64,
         depth: u32,
         dequeued: bool,
     ) -> Option<String> {
@@ -60,20 +59,8 @@ impl App {
             let seat = self.seats.iter().find(|s| s.id == to);
             let must_wait = seat.is_some_and(|s| s.busy || s.held);
             let waiting = seat.map_or(0, |s| s.queue.iter().filter(|q| q.ask.is_some()).count());
-            let turns = self.origins.get(&origin).copied().unwrap_or(0);
-            // A dequeued ask already counts as one of its message's turns.
-            let turns_used = if dequeued {
-                turns.saturating_sub(1)
-            } else {
-                turns
-            };
             if must_wait && !dequeued && waiting >= talk.queue_max as usize {
                 Some(format!("queue full: {to} has {waiting} messages waiting"))
-            } else if turns_used >= talk.max_turns {
-                Some(format!(
-                    "turn limit reached ({} model-to-model turns per message)",
-                    talk.max_turns
-                ))
             } else {
                 None
             }
@@ -129,7 +116,7 @@ impl App {
         } else if cancelled {
             Some(format!("{caller} was interrupted"))
         } else {
-            self.ask_refusal(&caller, &to, origin.unwrap_or(0), depth, false)
+            self.ask_refusal(&caller, &to, depth, false)
         };
         let (from_party, to_party) = (self.party(&caller), self.party(&to));
         let handoff_link = Link {
@@ -323,7 +310,7 @@ impl App {
             origin,
             depth,
         } = pending;
-        if let Some(why) = self.ask_refusal(&caller, &to, origin, depth, false) {
+        if let Some(why) = self.ask_refusal(&caller, &to, depth, false) {
             let link = Link {
                 key: self.next_key(),
                 turn: origin,
@@ -352,7 +339,6 @@ impl App {
                 },
             ];
         }
-        *self.origins.entry(origin).or_default() += 1;
         let identity = self
             .seats
             .iter()
@@ -570,7 +556,7 @@ impl App {
     /// a refused reply instead of a turn.
     pub(super) fn start_queued(&mut self, p: &Participant, q: Queued) -> Vec<Effect> {
         if let Some(d) = q.conclusion {
-            return self.conclude(p, *d, q.prompt, true);
+            return self.conclude(p, *d, q.prompt);
         }
         let Some(ask) = q.ask else {
             // Rechecked: the writer or the lock may have changed while it waited.
@@ -578,7 +564,7 @@ impl App {
                 q.writable && self.registry.writer() == Some(p.id.as_str()) && !self.locked();
             return self.start(p, q.prompt, writable, q.origin);
         };
-        let refusal = self.ask_refusal(&ask.caller, &p.id, q.origin, ask.depth, true);
+        let refusal = self.ask_refusal(&ask.caller, &p.id, ask.depth, true);
         if let Some(why) = refusal {
             self.push(
                 &format!("{} → {}", ask.caller, p.id),
@@ -634,22 +620,15 @@ impl App {
     /// A turn ended: if it answered an `ask`, the reply is owed to its caller. Interrupting (Esc) is what cancels asks, not a turn ending.
     pub(super) fn end_ask(&mut self, id: &str, outcome: Outcome, text: &str) -> Vec<Effect> {
         let mut effects = vec![];
-        let (origin, answering, turn, cancelled, continuation, heard) = match self.seat_mut(id) {
+        let (origin, answering, turn, cancelled) = match self.seat_mut(id) {
             Some(seat) => (
                 seat.origin,
                 seat.answering.take(),
                 seat.delivery_key,
                 seat.cancelled,
-                std::mem::take(&mut seat.continuation),
-                seat.heard,
             ),
             None => return effects,
         };
-        // A continuation that never reached its CLI (a failed sync) gives back its turn.
-        if continuation && !heard && outcome != Outcome::Complete {
-            let used = self.origins.entry(origin).or_default();
-            *used = used.saturating_sub(1);
-        }
         // A turn that asked concludes once its asks are answered (ADR 0039); an ask it was
         // answering itself waits for that conclusion. A failed or interrupted turn does not
         // conclude: its replies go to its next prompt, as before.
@@ -705,7 +684,6 @@ impl App {
             exited: false,
             answering: None,
             failed: None,
-            queued: false,
         };
         self.asks
             .dialogues
@@ -751,13 +729,9 @@ impl App {
         let behind = seat.queue.iter().rposition(|q| q.ask.is_none());
         let at = behind.map_or(0, |i| i + 1);
         if seat.busy || seat.held || user_first.is_some() || behind.is_some() {
-            if let Some(why) = self.conclusion_refusal(&d, false) {
+            if let Some(why) = self.conclusion_refusal(&d) {
                 return self.no_conclusion(d, &why, "refused");
             }
-            // Reserved now: a queued continuation is one of its message's turns.
-            let mut d = d;
-            d.queued = true;
-            *self.origins.entry(d.origin).or_default() += 1;
             let caller = d.caller.clone();
             if let Some(seat) = self.seat_mut(&caller) {
                 seat.queue.insert(
@@ -776,20 +750,12 @@ impl App {
         let Some(p) = self.registry.get(&d.caller).cloned() else {
             return self.no_conclusion(d, "it was removed", "refused");
         };
-        self.conclude(&p, d, prompt, false)
+        self.conclude(&p, d, prompt)
     }
 
     /// Why `d`'s caller may not conclude now (ADR 0039), checked when queued and at start.
-    fn conclusion_refusal(&self, d: &Dialogue, dequeued: bool) -> Option<String> {
-        let talk = &self.registry.talk;
+    fn conclusion_refusal(&self, d: &Dialogue) -> Option<String> {
         let entry = self.registry.get(&d.caller);
-        let turns = self.origins.get(&d.origin).copied().unwrap_or(0);
-        // A dequeued continuation already counts as one of its message's turns.
-        let turns = if dequeued {
-            turns.saturating_sub(1)
-        } else {
-            turns
-        };
         if self.quitting {
             Some("roundtable is quitting".into())
         } else if !self.talk_on {
@@ -798,31 +764,17 @@ impl App {
             Some(format!("{} was removed or disabled", d.caller))
         } else if entry.map(|p| &p.identity) != d.identity.as_ref() {
             Some(format!("{} now points to another model", d.caller))
-        } else if let Some(why) = entry.and_then(|p| self.availability(p).err()) {
-            Some(format!("{} is unavailable: {why}", d.caller))
-        } else if turns >= talk.max_turns {
-            Some(format!(
-                "turn limit reached ({} model-to-model turns per message)",
-                talk.max_turns
-            ))
         } else {
-            None
+            entry
+                .and_then(|p| self.availability(p).err())
+                .map(|why| format!("{} is unavailable: {why}", d.caller))
         }
     }
 
     /// Starts `d`'s continuation on `p` (ADR 0039), rechecked first.
-    fn conclude(
-        &mut self,
-        p: &Participant,
-        d: Dialogue,
-        prompt: String,
-        dequeued: bool,
-    ) -> Vec<Effect> {
-        if let Some(why) = self.conclusion_refusal(&d, dequeued) {
+    fn conclude(&mut self, p: &Participant, d: Dialogue, prompt: String) -> Vec<Effect> {
+        if let Some(why) = self.conclusion_refusal(&d) {
             return self.no_conclusion(d, &why, "refused");
-        }
-        if !dequeued {
-            *self.origins.entry(d.origin).or_default() += 1;
         }
         let replies: Vec<u64> = d.replies.iter().map(|r| r.ask).collect();
         // Only this dialogue's replies go with it: others wait for the next prompted turn.
@@ -837,7 +789,6 @@ impl App {
             // Asking again from here repeats the message and this round's replies, not the
             // wrapper: a later round in a fresh session still has them.
             seat.message = fenced(&d.replies) + &d.prompt;
-            seat.continuation = true;
         }
         for e in &mut effects {
             if let Effect::Record { event, .. } = e
@@ -859,11 +810,6 @@ impl App {
         why: &str,
         status: &str,
     ) -> Vec<Effect> {
-        // The turn a queued continuation reserved goes back to its message.
-        if std::mem::take(&mut d.queued) {
-            let used = self.origins.entry(d.origin).or_default();
-            *used = used.saturating_sub(1);
-        }
         self.push(
             &format!("{}{}", indent(d.depth), d.caller),
             format!("no conclusion: {why}"),

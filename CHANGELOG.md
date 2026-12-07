@@ -30,6 +30,9 @@
 - AGENTS.md: Codex context with its role, state and pending review
 - Proposed ADR 0010 (JSONL files as the transcript) and 0011 (hot in-memory model registry)
 
+### Removed
+- The per-message turn limit (`max_turns`, `/turns`) and the turn count in the status line (ADR 0042): a team dialogue runs until it concludes; an old `max_turns = 0` still keeps talk off until `/talk on`. The token budget went in ADR 0040
+
 ### Fixed
 - Archived-thread check matches asks to replies per run, and retries are forgotten on `/clear` (ADR 0035)
 - Tool lines show the whole call when expanded: an Edit shows its old and new text with real newlines, not a 100-character cut of raw JSON; the collapsed line names the file or command
