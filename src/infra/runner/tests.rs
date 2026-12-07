@@ -19,6 +19,8 @@ fn runtime(root: &std::path::Path) -> Runtime {
         cwd: root.into(),
         checkout: root.into(),
         lock: None,
+        quiet_lock: None,
+        in_git: false,
         writers: HashMap::new(),
         data_root: root.into(),
         secrets: vec![],
@@ -311,4 +313,38 @@ fn env_keys_are_hidden_and_kept_from_cli_turns_before_their_first_use() {
         redact_text("leaked: sk-test-sec001-value".into(), &rt.secrets),
         format!("leaked: [redacted:env:{var}]")
     );
+}
+
+#[test]
+fn an_unfinished_writer_above_locks_edits_first_and_quiet_clears_it() {
+    let data = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    let parent = tree.path().canonicalize().unwrap();
+    let child = parent.join("repo");
+    std::fs::create_dir(&child).unwrap();
+    let own = writer_lock::folder_lock(&child, data.path());
+    assert!(matches!(
+        next_crash(&child, data.path(), &own),
+        (None, None)
+    ));
+
+    // A writer in the parent folder crashed: it may still be editing the child.
+    let above = writer_lock::folder_lock(&parent, data.path());
+    drop(
+        above
+            .begin(&writer_lock::marker_for("T1", data.path()))
+            .unwrap(),
+    );
+    let (Some(EditLock::Crashed { text, key }), Some(quiet)) =
+        next_crash(&child, data.path(), &own)
+    else {
+        panic!("the parent's crash is not seen")
+    };
+    assert!(text.contains(&parent.display().to_string()), "{text}");
+    assert_eq!(quiet, above);
+    quiet.clear(&key).unwrap();
+    assert!(matches!(
+        next_crash(&child, data.path(), &own),
+        (None, None)
+    ));
 }

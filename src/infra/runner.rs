@@ -65,19 +65,24 @@ pub fn prepare(outside_repo: bool) -> Result<Prepared> {
         let _ = fs::remove_file(file);
     }
     let cwd = std::env::current_dir().context("reading the current directory")?;
+    // Canonical: mirror paths, their records, session keys and a plain folder's lock are
+    // built from it, and the same folder reached through another link must give the same
+    // ones (ADR 0016, 0044).
+    let data_root = root.canonicalize().unwrap_or_else(|_| root.clone());
 
     let models_path = config_root()?.join("models.toml");
-    // The writer lock lives in the checkout (ADR 0012); anything short of a clear git
-    // checkout locks edits.
-    let resolved = writer_lock::resolve(&cwd);
+    // The writer lock lives in the checkout (ADR 0012), or in the data folder for a plain
+    // folder (ADR 0044); a git problem locks edits.
+    let resolved = writer_lock::resolve(&cwd, &data_root);
     let checkout_error = resolved.as_ref().err().cloned();
-    let (checkout, lock, edit_lock) = match resolved {
-        Ok(Checkout::Git { root, lock }) => {
-            let crashed = lock.crashed().map(marker_lock);
-            (root, Some(lock), crashed)
+    let in_git = matches!(resolved, Ok(Checkout::Git { .. }));
+    let plain = matches!(resolved, Ok(Checkout::Folder { .. }));
+    let (checkout, lock, edit_lock, quiet_lock) = match resolved {
+        Ok(Checkout::Git { root, lock } | Checkout::Folder { root, lock }) => {
+            let (crashed, quiet_lock) = next_crash(&cwd, &data_root, &lock);
+            (root, Some(lock), crashed, quiet_lock)
         }
-        Ok(Checkout::Outside) => (cwd.clone(), None, Some(EditLock::OutsideGit)),
-        Err(why) => (cwd.clone(), None, Some(EditLock::Unknown(why))),
+        Err(why) => (cwd.clone(), None, Some(EditLock::Unknown(why)), None),
     };
     let launch_sub = cwd.canonicalize().ok().and_then(|cwd| {
         let base = checkout.canonicalize().ok()?;
@@ -98,10 +103,10 @@ pub fn prepare(outside_repo: bool) -> Result<Prepared> {
         turns: HashMap::new(),
         checkout,
         lock,
+        quiet_lock,
+        in_git,
         writers: HashMap::new(),
-        // Canonical: mirror paths, their records and session keys are built from it, and the
-        // same folder reached through another link must give the same ones (ADR 0016).
-        data_root: root.canonicalize().unwrap_or_else(|_| root.clone()),
+        data_root,
         secrets: vec![],
         env_keys: Arc::default(),
         ask_socket: ask_socket_path(&root)?,
@@ -141,6 +146,14 @@ pub fn prepare(outside_repo: bool) -> Result<Prepared> {
             Ok(version) => app.note(format!("{id}: {version}"), false),
             Err(why) => app.note(format!("{id}: unavailable: {why}"), true),
         }
+    }
+    if plain {
+        app.note(
+            "not a git checkout: the writer may edit here; a roundtable inside a repo below \
+             won't see it (ADR 0044)"
+                .into(),
+            false,
+        );
     }
     if let Some(edit_lock) = edit_lock {
         app.lock_edits(edit_lock);
@@ -313,6 +326,11 @@ pub(crate) struct Runtime {
     /// The checkout's writer lock (ADR 0012); `None` outside git or when git failed, and
     /// then the app keeps edits locked.
     lock: Option<CheckoutLock>,
+    /// The lock whose crash marker `/quiet` clears when it isn't `lock`'s: a plain folder's
+    /// writer above or before `git init` (ADR 0044).
+    quiet_lock: Option<CheckoutLock>,
+    /// The checkout is a git one: read-only agents get mirrors only then (ADR 0016, 0044).
+    in_git: bool,
     /// The running writable turn's lock and marker, by participant id.
     writers: HashMap<String, WriterGuard>,
     data_root: PathBuf,
@@ -537,8 +555,9 @@ impl Runtime {
             .ok_or_else(|| Refusal::Failed("this checkout has no writer lock".into()))?;
         // The folder may have become a different checkout since start (say, a nested
         // `git init`): never lock one checkout while editing another.
-        match writer_lock::resolve(&self.cwd) {
-            Ok(Checkout::Git { lock: now, .. }) if now == *lock => {}
+        match writer_lock::resolve(&self.cwd, &self.data_root) {
+            Ok(Checkout::Git { lock: now, .. } | Checkout::Folder { lock: now, .. })
+                if now == *lock => {}
             _ => {
                 return Err(Refusal::Failed(
                     "the checkout changed since roundtable started; restart it".into(),
@@ -566,11 +585,16 @@ impl Runtime {
 
     /// `/quiet`: removes exactly the crash marker the user confirmed, durably (ADR 0012).
     fn confirm_quiet(&mut self, confirmed: &str, local: &mut VecDeque<Event>) -> Event {
-        let Some(lock) = &self.lock else {
+        let Some(lock) = self.quiet_lock.as_ref().or(self.lock.as_ref()) else {
             return Event::QuietDone(Err("this checkout has no writer lock".into()));
         };
         match lock.clear(confirmed) {
             Ok(Cleared::Removed(marker)) => {
+                // Another unfinished writer may cover this folder too: show it next.
+                let next = self.lock.as_ref().map_or((None, None), |own| {
+                    next_crash(&self.cwd, &self.data_root, own)
+                });
+                self.quiet_lock = next.1;
                 tracing::info!(?marker, "crash marker removed after /quiet");
                 // History: close the crashed turn in its own thread when it is in this data
                 // folder (through the live handle if it is the open thread, so sequence
@@ -613,7 +637,8 @@ impl Runtime {
                 if let Err(err) = result {
                     tracing::warn!(%err, "recording the recovery after /quiet failed");
                 }
-                Event::QuietDone(Ok(()))
+                // Still locked by the next marker: show it, never "edits unlocked".
+                next.0.map_or(Event::QuietDone(Ok(())), Event::LockEdits)
             }
             Ok(Cleared::Changed(state)) => {
                 local.push_back(Event::LockEdits(marker_lock(state)));
@@ -1143,6 +1168,40 @@ fn pick_thread<'a>(threads: &'a [transcript::Meta], which: &str) -> Option<&'a t
 
 /// The edit lock for a crash marker. One that can't be read can't be confirmed by `/quiet`
 /// either: it locks until it can be read.
+/// The first unfinished writer that may still be editing `cwd`, and the lock `/quiet` must
+/// clear for it when it isn't `own`: a plain-folder writer here or above (ADR 0044), even one
+/// that ran `git init` since, comes before `own`'s.
+fn next_crash(
+    cwd: &Path,
+    data_root: &Path,
+    own: &CheckoutLock,
+) -> (Option<EditLock>, Option<CheckoutLock>) {
+    let above = cwd.canonicalize().ok().and_then(|c| {
+        c.ancestors().find_map(|folder| {
+            let lock = writer_lock::folder_lock(folder, data_root);
+            let state = lock.crashed()?;
+            Some((folder.to_path_buf(), lock, state))
+        })
+    });
+    match above {
+        Some((_, lock, state)) if lock == *own => (Some(marker_lock(state)), None),
+        Some((folder, lock, state)) => {
+            let state = match state {
+                MarkerState::Present { text, key } => MarkerState::Present {
+                    text: format!(
+                        "(left in {}, which holds this folder; /quiet clears it)\n{text}",
+                        folder.display()
+                    ),
+                    key,
+                },
+                other => other,
+            };
+            (Some(marker_lock(state)), Some(lock))
+        }
+        None => (own.crashed().map(marker_lock), None),
+    }
+}
+
 fn marker_lock(state: MarkerState) -> EditLock {
     match state {
         MarkerState::Present { text, key } => EditLock::Crashed { text, key },

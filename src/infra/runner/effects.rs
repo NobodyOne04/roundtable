@@ -341,12 +341,15 @@ impl Runtime {
             None
         } else if let Some(why) = &self.checkout_error {
             Some(format!("no mirror, git can't name the checkout: {why}"))
-        } else if self.lock.is_none()
-            && !matches!(writer_lock::resolve(&self.cwd), Ok(Checkout::Outside))
+        } else if !self.in_git
+            && !matches!(
+                writer_lock::resolve(&self.cwd, &self.data_root),
+                Ok(Checkout::Folder { .. })
+            )
         {
             // Outside git at startup, but `git init` since: no running in it.
             Some("this folder is in a git checkout now: restart roundtable".into())
-        } else if self.lock.is_some() && self.launch_sub.is_none() {
+        } else if self.in_git && self.launch_sub.is_none() {
             Some("no mirror: the launch folder can't be placed in the checkout".into())
         } else if self.cleaning.contains(&id) {
             Some("its mirror is being removed (/worktrees clean); try again".into())
@@ -359,7 +362,8 @@ impl Runtime {
             local.push_back(Event::Agent(id, PEvent::Done(Outcome::Failed)));
             return;
         }
-        let mirror = (mirror && self.lock.is_some()).then(|| self.launch_sub.clone());
+        // Outside git there are no mirrors: read-only turns run in the folder (ADR 0044).
+        let mirror = (mirror && self.in_git).then(|| self.launch_sub.clone());
         let mirror = mirror.flatten();
         let cwd = match &mirror {
             Some(sub) => worktree::cwd(&self.data_root, &self.checkout, &id, sub),

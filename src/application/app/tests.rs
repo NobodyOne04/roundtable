@@ -626,22 +626,16 @@ fn a_broadcast_lets_the_writer_edit_unless_asked_not_to() {
 }
 
 #[test]
-fn git_problems_and_outside_git_lock_without_quiet() {
-    for lock in [
-        EditLock::Unknown("GIT_DIR is set".into()),
-        EditLock::OutsideGit,
-    ] {
-        let mut app = App::default();
-        app.lock_edits(lock.clone());
-        assert_eq!(
-            writable(&type_line(&mut app, "fix")),
-            [("claude".into(), false)],
-            "{lock:?}"
-        );
-        app.update(agent("claude", PEvent::Done(Outcome::Complete)));
-        assert!(type_line(&mut app, "/quiet").is_empty(), "{lock:?}");
-        assert!(last_text(&app).starts_with("/quiet can't help"), "{lock:?}");
-    }
+fn git_problems_lock_without_quiet() {
+    let mut app = App::default();
+    app.lock_edits(EditLock::Unknown("GIT_DIR is set".into()));
+    assert_eq!(
+        writable(&type_line(&mut app, "fix")),
+        [("claude".into(), false)]
+    );
+    app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(type_line(&mut app, "/quiet").is_empty());
+    assert!(last_text(&app).starts_with("/quiet can't help"));
 }
 
 #[test]
