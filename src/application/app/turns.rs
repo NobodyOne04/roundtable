@@ -94,7 +94,6 @@ impl App {
         }
         let to = targets.iter().map(|id| self.party(id)).collect();
         let origin = self.next_key();
-        self.last_origin = origin;
         let mut effects = vec![
             record(user(), to, transcript::Kind::Msg, json!({ "text": prompt })).linked(Link {
                 key: origin,

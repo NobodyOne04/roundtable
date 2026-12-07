@@ -69,24 +69,16 @@ impl App {
         self.registry.default() == Some("all")
     }
 
-    /// The status line: the talk switch and the latest message's model-to-model use
-    /// against its limits.
+    /// The status line: the talk switch, the edit lock and waiting approvals.
     pub fn status_line(&self) -> String {
-        let talk = &self.registry.talk;
-        let turns = self
-            .origins
-            .get(&self.last_origin)
-            .copied()
-            .unwrap_or_default();
         let edits = if self.locked() {
             " · edits locked"
         } else {
             ""
         };
         format!(
-            "talk:{} · {turns}/{} turns{edits}{waiting}",
+            "talk:{}{edits}{waiting}",
             if self.talk_on { "on" } else { "off" },
-            talk.max_turns,
             waiting = match self.approvals.len() {
                 0 => String::new(),
                 1 => " · 1 approval waiting (Ctrl-A)".into(),

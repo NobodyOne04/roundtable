@@ -35,7 +35,6 @@ impl App {
     /// back as effects. Also reads what the new thread says about itself: archived, briefs.
     fn leave_thread(&mut self, events: &[transcript::EventLine]) -> Vec<Effect> {
         self.lines.clear();
-        self.origins.clear();
         self.handoff = None;
         self.scroll = 0;
         self.grants.clear();

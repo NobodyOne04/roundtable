@@ -62,7 +62,6 @@ enabled = true
 # Model-to-model talk (ADR 0007).
 [talk]
 enabled = true
-max_turns = 6
 allow = { claude = ["codex"], codex = [] }
 # queue_max = 100                    # messages a busy model may hold (ADR 0035)
 # max_depth = 6                      # how deep asks may nest, per branch
@@ -113,8 +112,9 @@ fn yes() -> bool {
 pub struct Talk {
     #[serde(default = "yes")]
     pub enabled: bool,
-    #[serde(default = "six")]
-    pub max_turns: u32,
+    /// No longer used (ADR 0042): read only so an old file still loads, and to say so.
+    #[serde(default)]
+    pub max_turns: Option<u32>,
     /// No longer used (ADR 0040): read only so an old file still loads, and to say so.
     #[serde(default)]
     pub budget_tokens: Option<u64>,
@@ -129,6 +129,14 @@ pub struct Talk {
     pub max_depth: u32,
 }
 
+/// ADR 0042: `max_turns = 0` (the old `/turns 0`) blocked every ask, so it still means talk off.
+fn old_turns_off(mut talk: Talk) -> Talk {
+    if talk.max_turns == Some(0) {
+        talk.enabled = false;
+    }
+    talk
+}
+
 fn hundred() -> u32 {
     100
 }
@@ -141,7 +149,7 @@ impl Default for Talk {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_turns: six(),
+            max_turns: None,
             budget_tokens: None,
             allow: BTreeMap::new(),
             queue_max: hundred(),
@@ -296,7 +304,7 @@ impl Registry {
             default: raw.default,
             writer: raw.writer,
             editor,
-            talk: raw.talk,
+            talk: old_turns_off(raw.talk),
             warnings: vec![],
         };
         if let Some(id) = &reg.default
@@ -588,6 +596,13 @@ pub fn set_talk_enabled(text: &str, enabled: bool) -> Result<String, String> {
         doc["talk"] = toml_edit::table();
     }
     doc["talk"]["enabled"] = toml_edit::value(enabled);
+    // Turning talk on also drops an old `max_turns = 0`, which would keep it off (ADR 0042).
+    if enabled
+        && doc["talk"].get("max_turns").and_then(|v| v.as_integer()) == Some(0)
+        && let Some(talk) = doc["talk"].as_table_like_mut()
+    {
+        talk.remove("max_turns");
+    }
     Ok(doc.to_string())
 }
 
@@ -605,16 +620,6 @@ pub fn set_allow(text: &str, from: &str, targets: &[String]) -> Result<String, S
         list.push(target.as_str());
     }
     doc["talk"]["allow"][from] = toml_edit::value(list);
-    Ok(doc.to_string())
-}
-
-/// Sets a number in `[talk]` (`max_turns`), keeping comments and layout.
-pub fn set_talk_number(text: &str, key: &str, value: i64) -> Result<String, String> {
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
-    if doc.get("talk").is_none() {
-        doc["talk"] = toml_edit::table();
-    }
-    doc["talk"][key] = toml_edit::value(value);
     Ok(doc.to_string())
 }
 
@@ -1058,12 +1063,22 @@ mod tests {
         );
         assert!(set_enabled(DEFAULT_FILE, "ghost", true).is_err());
         let text = set_allow(DEFAULT_FILE, "codex", &["claude".into()]).unwrap();
-        let text = set_talk_number(&text, "max_turns", 3).unwrap();
         let reg = Registry::parse(&text).unwrap();
         assert_eq!(reg.talk.allow["codex"], ["claude"]);
         assert_eq!(reg.talk.allow["claude"], ["codex"], "others untouched");
-        assert_eq!(reg.talk.max_turns, 3);
         assert!(text.contains("# Model-to-model talk"), "comments kept");
+        // ADR 0042: an old `max_turns = 0` keeps talk off until `/talk on` drops it.
+        let old = DEFAULT_FILE.replace("[talk]\n", "[talk]\nmax_turns = 0\n");
+        assert!(!Registry::parse(&old).unwrap().talk.enabled);
+        let on = set_talk_enabled(&old, true).unwrap();
+        assert!(!on.contains("max_turns"));
+        assert!(Registry::parse(&on).unwrap().talk.enabled);
+        let kept = DEFAULT_FILE.replace("[talk]\n", "[talk]\nmax_turns = 6\n");
+        assert!(
+            set_talk_enabled(&kept, true)
+                .unwrap()
+                .contains("max_turns = 6")
+        );
     }
 }
 

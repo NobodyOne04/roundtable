@@ -1,0 +1,89 @@
+# 0042. No turn limit for model-to-model talk (amends 0007, 0035, 0040; deprecates 0041)
+
+- Status: Accepted (owner, 2026-12-07)
+- Date: 2026-12-07
+- Amends: [0007](0007-model-to-model-communication.adr) check 5 (turn limit) and the
+  `max_turns` key; [0008](0008-slash-commands-and-mentions.adr) `/turns`;
+  [0009](0009-tui-layout.adr) the turn count in the status line;
+  [0035](0035-shared-space-and-point-to-point-messages.adr) open point A (`max_turns` 6 stays);
+  [0039](0039-dialogues-return-to-depth-0.adr) decision 2's turn reservation for a continuation;
+  [0040](0040-no-token-budget.adr) the two flags that track that reservation.
+- Deprecates: [0041](0041-paused-dialogues-continue.adr) (never built: with no turn limit there
+  is nothing to pause on).
+
+The owner removes the per-message turn limit (`max_turns`, `/turns`): a team dialogue runs
+until it concludes, and the owner stops it by hand (Esc) when it should stop.
+
+## Technical details
+**Why.** With the token budget gone (0040), `max_turns = 6` is the last per-message cap, and a
+team round (manager, two coders, two reviewers, a second reviewer) uses it up before the
+manager can conclude. The chat then shows `no conclusion`: the replies wait in the caller's
+inbox for its next prompt, but the dialogue's automatic conclusion is lost (thread in 0041).
+Raising the limit with `/turns` only moves the wall; 0041's pause adds a command to press at each
+wall. The owner prefers no wall.
+
+**What still bounds talk.**
+- Esc (Insert mode) or `x` (Normal mode), and quit: end dialogues and cancel running and
+  queued turns. This is the full stop. `/clear` and `/resume <id>` refuse while replies run
+  (Esc first), so they only change threads after a cancel.
+- `/talk off`: refuses new asks and ends waiting dialogues (`talk_off`), but does not cancel
+  turns already running or `ASK`s already queued; turned back on before the target frees up,
+  a queued ask can still start.
+- The policy matrix (who may ask whom), the busy rule, `queue_max` (waiting asks only) and
+  `max_depth` (nesting per branch).
+
+**What no longer does.** Nothing counts rounds at the same depth: a continuation may ask again,
+be answered, conclude, and ask again; even a one-way policy (A may ask B, not back) allows A to
+ask B at depth 1 over and over. Each new continuation also carries the earlier replies forward,
+so prompts grow. `/usage` reports plan limits but enforces none, so a loop runs until the owner
+presses Esc or the provider's plan limit stops the CLI. This is the risk 0041 named when it
+rejected "no per-message limit"; the owner accepts it.
+
+**Decision.**
+- `App::ask_refusal` drops the `turns_used >= max_turns` check (the `dequeued` exception stays
+  for the queue cap), and `conclusion_refusal` drops `turns >= max_turns`. The other checks keep
+  their order; no refusal says `turn limit`.
+- Turn accounting goes: `App::origins` (turns per user message) and every charge and refund of a
+  turn: the ask's charge in `ask_saved`, `wake`, `conclude`, `no_conclusion`, `end_ask`, and the
+  reset on `/clear` and `/resume`. `Dialogue.queued` and `Seat.continuation` (0040) are read only
+  for refunds and go too: `Queued.conclusion` already marks a queued continuation, and the
+  transcript has its own `conclusion` marker. The status-only `last_origin` goes; per-turn
+  `origin` and `next_origin` stay (transcript links).
+- `/turns` is removed from `commands::COMMANDS`, `App::command`, `FileEdit::Turns` and its arm
+  in `Runtime::edit_registry`. `/talk show` and the status line drop the count (`talk:on`). The
+  default file and the `set_talk_number` doc comment drop the key (`set_talk_number` goes if
+  nothing else uses it); `six()` stays, as the `max_depth` default. The README drops `/turns`,
+  the key in the config preview and the sentences about turns counting against it.
+- Config, as 0040 did for `budget_tokens`: `max_turns` stays in `Talk` as an optional `u32` read
+  only for its presence; a file with it loads and shows one info line,
+  `models.toml: max_turns is no longer used; you can delete it`. Roundtable never deletes it.
+  A file with `max_turns = 0` (`/turns 0` blocked every ask) keeps talk off, so the old setting
+  stays in force on upgrade (amended 2026-12-07, owner, after a security review: a notice alone
+  would turn talk back on): `Registry::parse` sets `enabled = false` for it, and the line says
+  `models.toml: max_turns = 0 keeps talk off, as before; /talk on turns it on and removes the key`.
+  `/talk on` (`set_talk_enabled`) removes `max_turns = 0` with the switch, or the next reload
+  would turn talk off again; any other `max_turns` value is left alone.
+- 0041 is marked Deprecated (its index row, the `0040 then 0041` build order in the ADR index,
+  and the README roadmap's `next` entry).
+- Transcripts: a past `turn limit reached` refusal replays as the text it was.
+- Security Report: SEC-012's note that `max_turns` is the guard is updated to name the
+  remaining bounds and this accepted risk.
+
+**Consequences.**
+- A team dialogue concludes instead of being cut at 6 turns; no command to press mid-dialogue.
+- A dialogue can loop and spend tokens until the owner presses Esc; the owner watches the chat.
+- Less state: no per-message counter, no reservation or refund paths, two fewer flags.
+- Tests: turn-limit refusals and turn-reservation tests are removed; the test that replies wait
+  in the inbox after a refused conclusion is kept with another refusal reason; status line
+  snapshots and `/talk show` tests are updated; new tests: a file with `max_turns` loads and
+  shows the notice; `max_turns = 0` keeps talk off and `/talk on` removes it.
+
+## Technologies and alternatives
+- Alternatives:
+  - Build 0041 (pause + `/continue`): keeps a guard, but stops a working team every 6 turns.
+  - Raise the default (e.g. 30) and keep `/turns`: still cuts long dialogues off, at a point
+    the owner can't predict.
+  - `max_turns = 0` means off: keeps the counter and reservation code for a limit the owner
+    doesn't want; possible later if loops prove a problem.
+  - A loop detector (same pair asking the same thing repeatedly): new heuristics to tune; not
+    needed until a loop is seen.
