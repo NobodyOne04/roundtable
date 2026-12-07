@@ -50,6 +50,7 @@
 - Transcript, sessions and logs are readable by the owner only (data folder 0700, files 0600)
 
 ### Changed
+- serde_json 1.0.157: RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (cargo audit)
 - The chat and the context pane show each instance by its name, with its `@id`, model and state; a removed instance shows `(removed)`; instances of one CLI share a colour (ADR 0036)
 - `/usage` groups tokens and cost by model rather than by model id (ADR 0033)
 - Notes between models (NOTE), retry-safe asks, and archived threads after a restart (ADR 0035)
