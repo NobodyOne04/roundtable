@@ -37,7 +37,8 @@ unicode-width = "0.2"
 # ADR 0043: `keyring:` keys are read directly, one way per platform.
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service = { version = "6", features = ["crypto-rust"] }
-zbus = { version = "6", default-features = false }
+# The address types `zbus` 5 accepted and 6 gates behind features: same session bus as before.
+zbus = { version = "6", default-features = false, features = ["ibus", "unixexec"] }
 zruntime = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
