@@ -69,16 +69,6 @@ impl App {
                 vec![]
             }
             ["/talk", verb @ ("allow" | "deny"), pair] => self.set_allow(pair, *verb == "allow"),
-            ["/turns", n] => match n.parse::<u32>() {
-                Ok(n) => {
-                    self.registry.talk.max_turns = n;
-                    self.talk_changed(
-                        format!("model-to-model turns per message: {n}"),
-                        FileEdit::Turns(n),
-                    )
-                }
-                Err(_) => self.usage_error("/turns <n>"),
-            },
             ["/models"] => {
                 let text = self.models_table();
                 self.push("roundtable", text, LineKind::Info);
@@ -146,7 +136,6 @@ impl App {
             return vec![];
         }
         self.lines.clear();
-        self.origins.clear();
         self.scroll = 0;
         self.read_only = None;
         self.archived = false;
@@ -244,9 +233,8 @@ impl App {
     pub(super) fn talk_text(&self) -> String {
         let talk = &self.registry.talk;
         let mut rows = vec![format!(
-            "talk is {}; per message: {} turns",
-            if self.talk_on { "on" } else { "off" },
-            talk.max_turns
+            "talk is {}",
+            if self.talk_on { "on" } else { "off" }
         )];
         for p in &self.registry.participants {
             let targets = talk.allow.get(&p.id).filter(|t| !t.is_empty());

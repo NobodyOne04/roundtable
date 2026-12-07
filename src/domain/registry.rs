@@ -62,7 +62,6 @@ enabled = true
 # Model-to-model talk (ADR 0007).
 [talk]
 enabled = true
-max_turns = 6
 allow = { claude = ["codex"], codex = [] }
 # queue_max = 100                    # messages a busy model may hold (ADR 0035)
 # max_depth = 6                      # how deep asks may nest, per branch
@@ -113,8 +112,9 @@ fn yes() -> bool {
 pub struct Talk {
     #[serde(default = "yes")]
     pub enabled: bool,
-    #[serde(default = "six")]
-    pub max_turns: u32,
+    /// No longer used (ADR 0042): read only so an old file still loads, and to say so.
+    #[serde(default)]
+    pub max_turns: Option<u32>,
     /// No longer used (ADR 0040): read only so an old file still loads, and to say so.
     #[serde(default)]
     pub budget_tokens: Option<u64>,
@@ -141,7 +141,7 @@ impl Default for Talk {
     fn default() -> Self {
         Self {
             enabled: true,
-            max_turns: six(),
+            max_turns: None,
             budget_tokens: None,
             allow: BTreeMap::new(),
             queue_max: hundred(),
@@ -608,16 +608,6 @@ pub fn set_allow(text: &str, from: &str, targets: &[String]) -> Result<String, S
     Ok(doc.to_string())
 }
 
-/// Sets a number in `[talk]` (`max_turns`), keeping comments and layout.
-pub fn set_talk_number(text: &str, key: &str, value: i64) -> Result<String, String> {
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
-    if doc.get("talk").is_none() {
-        doc["talk"] = toml_edit::table();
-    }
-    doc["talk"][key] = toml_edit::value(value);
-    Ok(doc.to_string())
-}
-
 /// Sets the top-level `default`, keeping comments and layout.
 /// A CLI agent to add (ADR 0034).
 #[derive(Debug, Clone, PartialEq)]
@@ -1058,11 +1048,9 @@ mod tests {
         );
         assert!(set_enabled(DEFAULT_FILE, "ghost", true).is_err());
         let text = set_allow(DEFAULT_FILE, "codex", &["claude".into()]).unwrap();
-        let text = set_talk_number(&text, "max_turns", 3).unwrap();
         let reg = Registry::parse(&text).unwrap();
         assert_eq!(reg.talk.allow["codex"], ["claude"]);
         assert_eq!(reg.talk.allow["claude"], ["codex"], "others untouched");
-        assert_eq!(reg.talk.max_turns, 3);
         assert!(text.contains("# Model-to-model talk"), "comments kept");
     }
 }

@@ -79,11 +79,6 @@ pub const COMMANDS: &[Command] = &[
         help: "model-to-model talk: the switch and who may ask whom",
     },
     Command {
-        name: "/turns",
-        args: "<n>",
-        help: "model-to-model turns per message",
-    },
-    Command {
         name: "/quiet",
         args: "",
         help: "after a crash: confirm no writer is still running, unlock edits",

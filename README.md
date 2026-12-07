@@ -33,7 +33,7 @@ the reply, and the tokens it cost.
 │          │   ↳ claude → codex  [handoff ▸]            │ llama ██░ ~38%  │
 │          │ claude › applying fix  [tool: edit ▸]      │ (disabled)      │
 ├──────────┴────────────────────────────────────────────┴─────────────────┤
-│ > @codex review this                                    talk:on 2/6 turns│
+│ > @codex review this                                              talk:on│
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -46,7 +46,7 @@ the reply, and the tokens it cost.
 - Slash commands like Claude Code (`/help` lists them, `Tab` completes them and `@` ids):
   `/status`, `/usage [thread|today|all]`, `/context [id]`, `/models`,
   `/model add`, `/model enable|disable|use|test <id>`, `/talk on|off|show|allow a->b|deny a->b`,
-  `/turns`, `/clear`, `/resume [n|id]`, `/log`, `/handoff`, `/compact [id]`,
+  `/clear`, `/resume [n|id]`, `/log`, `/handoff`, `/compact [id]`,
   `/exit`, `/quiet`. `Alt-Enter` adds a line, `PgUp`/`PgDn` scroll, `\/` sends a literal
   slash. `/fork` comes later ([ADR 0008](docs/adr/0008-slash-commands-and-mentions.adr)).
 - `/model add` adds a free model one question at a time
@@ -76,7 +76,7 @@ the reply, and the tokens it cost.
   is not applied at all; the chat shows the error and the old registry stays live.
 - Disable a model at any time: its running reply and queued messages are cancelled, and
   it keeps its history for when you enable it again.
-- Model-to-model talk with a policy matrix (who may ask whom), turn and token limits, and
+- Model-to-model talk with a policy matrix (who may ask whom), a nesting limit, and
   a global off switch.
 - One writer per checkout: only the `writer` agent edits files, one turn at a time across
   all threads; everyone else is read-only and runs without your own MCP servers and hooks,
@@ -126,7 +126,6 @@ enabled = true
 
 [talk]
 enabled = true
-max_turns = 6
 allow = { claude = ["codex", "llama"], codex = [] }
 ```
 
@@ -171,8 +170,8 @@ when pressed twice; `i` or `a` back to typing, `/` or `:` starts a command. In b
 the conversation in the middle (replies rendered as Markdown; tool calls and handoffs as
 one-liners that `Enter` or `o` expands), each participant on the right (`Ctrl-K`): state, role,
 how full its window is (`~NN%` for free models, `?` for CLI agents, which keep their own
-context) and tokens this thread. The status line shows the talk switch and the latest
-message's model-to-model turns and tokens against their limits. `Tab` completes, or moves
+context) and tokens this thread. The status line shows the talk switch, the edit lock and
+waiting approvals. `Tab` completes, or moves
 between input, chat and threads. Under 100 columns the side panes hide.
 
 **Who may edit.** Only the `writer` from `models.toml` (default `claude`), whenever a message
@@ -205,12 +204,12 @@ type `/quiet`. Outside a git checkout nobody edits, and if git can't tell the ch
 
 **Models asking each other.** Claude and Codex seats get an `ask` tool: one can put a
 question to another participant mid-turn; the reply comes back and the asker finishes its
-answer in a follow-up turn (ADR 0039). That follow-up is a turn of its own: if `max_turns`
-is used up, the chat says `no conclusion: …` instead. It is read-only,
+answer in a follow-up turn (ADR 0039). That follow-up is a turn of its own and read-only,
 the writer's too: to act on the advice, send it a new message. Each exchange shows inline (`claude → codex`) and
 is kept in the transcript, blocked ones too. Who may ask whom is the `[talk] allow` matrix
-(default: nobody); `max_turns` caps the model-to-model turns
-per message you send (there is no token cap, ADR 0040); `/talk off` stops it all. An asked model never edits files, `Esc`
+(default: nobody). There is no turn or token cap per message (ADR 0040, 0042): models
+can keep asking each other until a dialogue concludes, so watch the chat; `/talk off` refuses
+new asks. An asked model never edits files, `Esc`
 cancels the whole chain, and a busy model's asks wait in its queue. Setting it up, step by
 step: [Setting up the table](#setting-up-the-table).
 
@@ -268,7 +267,6 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
 
    [talk]
    enabled = true
-   max_turns = 6
    allow = { opus = ["astra"], astra = ["opus"] }
    ```
 3. **Who may ask whom**, `[talk] allow`, one list per asking id. A model gets the `ask` tool
@@ -280,8 +278,7 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
    all the others. An edge only permits: each one lets your prompts reach one more provider,
    and further along a chain (if `opus` may ask `astra` and `astra` may ask a hosted model,
    your question to `opus` can travel there), so check where a seat can reach before sending
-   anything sensitive. The asks actually made (with the asker's follow-up turns) are what
-   count against each message's `max_turns`.
+   anything sensitive.
 4. **Static check.** `/models` (who is seated and available), `/talk show` (the edges you
    configured, including ones that can't run now, such as a seat with `ask = false`). A
    refused ask says why (`blocked: …`); a missing tool says nothing (step 3).
@@ -391,7 +388,7 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 | 33 | [0038](docs/adr/0038-no-panics-in-product-code.adr) | Product code never panics: clippy denies `unwrap`, `expect`, `panic!` | done |
 | 34 | [0039](docs/adr/0039-dialogues-return-to-depth-0.adr) | Model dialogues run to an answer and return to depth 0 | done |
 | 35 | [0040](docs/adr/0040-no-token-budget.adr) | No token budget for model-to-model talk | done |
-| 36 | [0042](docs/adr/0042-no-turn-limit.adr) | No turn limit for model-to-model talk (deprecates 0041) | next |
+| 36 | [0042](docs/adr/0042-no-turn-limit.adr) | No turn limit for model-to-model talk (deprecates 0041) | done |
 
 ### Waiting
 

@@ -253,8 +253,11 @@
 - **First detected**: 2026-12-04 · **Last verified**: 2026-12-07
 - **Component**: `src/application/app/asks.rs`
 - **Note**: several asks could start before any of them reported usage. ADR 0040 (accepted
-  and built 2026-12-07) removed the token budget; `max_turns` is the guard, charged per turn
-  before it starts, so nothing is left to reserve.
+  and built 2026-12-07) removed the token budget, and ADR 0042 (accepted 2026-12-07) the turn
+  limit, so nothing is left to reserve. What bounds talk now: Esc (ends dialogues, cancels
+  running and queued turns), `/talk off` (refuses new asks; running and queued ones go on), the
+  policy matrix, `queue_max` and `max_depth`. Accepted risk (owner, ADR 0042): two models can
+  keep asking each other until the owner presses Esc or a plan limit stops the CLI.
 
 ### SEC-013: retries of a `NOTE`, and requests with no request id, aren't de-duplicated
 - **Severity**: Low · **Confidence**: High · **Status**: Open · **found by: Codex**
