@@ -869,17 +869,20 @@ fn utf8(secret: Vec<u8>) -> Result<String, String> {
 }
 
 /// Linux: the Secret Service, through `secret-service` 6 (`zbus` 6), the session encrypted.
+/// Its async API is driven with `zruntime::block_on` (what its `blocking` wrapper does), since
+/// only the async `SecretService` can be kept between lookups: the wrapper borrows the service
+/// for its own lifetime.
 #[cfg(target_os = "linux")]
 mod keychain {
-    use secret_service::blocking::{Item, SecretService};
-    use secret_service::{EncryptionType, Error};
+    use secret_service::{EncryptionType, Error, Item, SecretService};
     use std::collections::HashMap;
     use std::sync::{Mutex, PoisonError};
 
-    /// The kept bus connection: one client to the Secret Service, so a service that scopes
-    /// unlocks to a client doesn't prompt again per lookup. Dropped on any error that isn't an
-    /// answer about the entry; a failure is never kept.
-    static BUS: Mutex<Option<zbus::Connection>> = Mutex::new(None);
+    /// The kept service: one bus connection and one negotiated session, reused, so lookups
+    /// leave no sessions behind and a service that scopes unlocks to a client doesn't prompt
+    /// again. Dropped on any error that isn't an answer about the entry; a failure is never
+    /// kept.
+    static SERVICE: Mutex<Option<SecretService<'static>>> = Mutex::new(None);
 
     /// A search may find the entry once; none or several is an answer, not a key.
     pub(super) fn one_match(found: usize) -> Result<(), String> {
@@ -890,7 +893,7 @@ mod keychain {
         }
     }
 
-    /// Why a lookup failed: an answer about the entry keeps the connection, anything else
+    /// Why a lookup failed: an answer about the entry keeps the service, anything else
     /// drops it.
     enum Fail {
         Answer(String),
@@ -898,27 +901,29 @@ mod keychain {
     }
 
     pub(super) fn read(name: &str) -> Result<Vec<u8>, String> {
-        let mut bus = BUS.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = SERVICE.lock().unwrap_or_else(PoisonError::into_inner);
         let mut unlock_called = false;
         let mut retried = false;
         loop {
-            let conn = match bus.clone() {
-                Some(conn) => conn,
-                None => {
-                    let conn = zruntime::block_on(zbus::Connection::session())
-                        .map_err(|e| e.to_string())?;
-                    *bus = Some(conn.clone());
-                    conn
+            if kept.is_none() {
+                match zruntime::block_on(SecretService::connect(EncryptionType::Dh)) {
+                    Ok(service) => *kept = Some(service),
+                    Err(e) if retried => return Err(e.to_string()),
+                    Err(_) => {
+                        retried = true;
+                        continue;
+                    }
                 }
+            }
+            let Some(service) = kept.as_ref() else {
+                return Err("no Secret Service connection".into());
             };
-            let found = SecretService::connect_with_existing(EncryptionType::Dh, conn)
-                .map_err(Fail::Service)
-                .and_then(|ss| lookup(&ss, name, &mut unlock_called));
+            let found = zruntime::block_on(lookup(service, name, &mut unlock_called));
             match found {
                 Ok(secret) => return Ok(secret),
                 Err(Fail::Answer(why)) => return Err(why),
                 Err(Fail::Service(e)) => {
-                    *bus = None;
+                    *kept = None;
                     // Once more on a fresh connection (a stale session), unless a prompt may
                     // have shown: a cancelled turn's lookup must not open a second one.
                     if retried || unlock_called {
@@ -930,44 +935,47 @@ mod keychain {
         }
     }
 
-    fn lookup<'a>(
-        ss: &'a SecretService<'a>,
+    async fn lookup(
+        service: &SecretService<'_>,
         name: &str,
         unlock_called: &mut bool,
     ) -> Result<Vec<u8>, Fail> {
         let attributes = HashMap::from([("service", "roundtable"), ("username", name)]);
-        let found = ss.search_items(attributes).map_err(Fail::Service)?;
+        let found = service
+            .search_items(attributes)
+            .await
+            .map_err(Fail::Service)?;
         one_match(found.unlocked.len() + found.locked.len()).map_err(Fail::Answer)?;
         if let Some(item) = found.locked.first() {
             *unlock_called = true;
-            unlock(item)?;
-            return secret(item);
+            unlock(item).await?;
+            return secret(item).await;
         }
-        found
-            .unlocked
-            .first()
-            .map_or_else(|| Err(Fail::Answer(super::NO_ENTRY.into())), secret)
+        match found.unlocked.first() {
+            Some(item) => secret(item).await,
+            None => Err(Fail::Answer(super::NO_ENTRY.into())),
+        }
     }
 
     /// A dismissed prompt is `locked` at once; otherwise the lock is checked again, since
     /// `unlock()` discards the service's answer and can fail on a "no prompt" reply.
-    fn unlock(item: &Item<'_>) -> Result<(), Fail> {
-        match item.unlock() {
+    async fn unlock(item: &Item<'_>) -> Result<(), Fail> {
+        match item.unlock().await {
             Err(Error::Prompt) => Err(locked()),
-            Ok(()) => match item.is_locked() {
+            Ok(()) => match item.is_locked().await {
                 Ok(false) => Ok(()),
                 Ok(true) => Err(locked()),
                 Err(e) => Err(Fail::Service(e)),
             },
-            Err(e) => match item.is_locked() {
+            Err(e) => match item.is_locked().await {
                 Ok(false) => Ok(()),
                 _ => Err(Fail::Service(e)),
             },
         }
     }
 
-    fn secret(item: &Item<'_>) -> Result<Vec<u8>, Fail> {
-        item.get_secret().map_err(|e| match &e {
+    async fn secret(item: &Item<'_>) -> Result<Vec<u8>, Fail> {
+        item.get_secret().await.map_err(|e| match &e {
             // The item locked again between the unlock and the read.
             Error::Zbus(zbus::Error::MethodError(err, _, _))
                 if err.as_str() == "org.freedesktop.Secret.Error.IsLocked" =>

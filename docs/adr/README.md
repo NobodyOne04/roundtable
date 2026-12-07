@@ -54,10 +54,9 @@ Implementation order follows dependencies, not numbers: 0001, 0002, 0010, 0004, 
 0040 then 0041 (accepted 2026-12-07): 0041 builds on 0040.
 
 0043 is built (2026-12-07). It differs from its text in how, not what: `secret-service` 6's
-blocking API borrows the service for its own lifetime, so what is kept between lookups is the
-bus connection (`zbus::Connection`, through `connect_with_existing`), not the service; each
-lookup opens its Secret Service session on that connection (one more round trip). The client
-the service sees, and so its unlock scope, stays the same.
+`blocking` wrapper borrows the service for its own lifetime, so it can't be kept in a `static`;
+the code drives the async `SecretService` with `zruntime::block_on` (what the wrapper does) and
+keeps that, one connection and one session, as the ADR says.
 
 0039 is built (2026-12-02); Codex's side waits for its live round trip (decision 5).
 
