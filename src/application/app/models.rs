@@ -690,7 +690,7 @@ impl App {
         }
         if let Some(n) = unused_turns {
             let note = if n == 0 {
-                "models.toml: max_turns = 0 no longer turns talk off; use /talk off"
+                "models.toml: max_turns = 0 keeps talk off, as before; /talk on turns it on and removes the key"
             } else {
                 "models.toml: max_turns is no longer used; you can delete it"
             };

@@ -2270,13 +2270,17 @@ fn no_limit_per_user_message() {
         last_text(&app)
     );
 
-    // `max_turns = 0` used to turn talk off: the notice says what does now.
+    // `max_turns = 0` used to turn talk off, and still does; the notice says how to undo it.
     let mut app = App::default();
     reload(
         &mut app,
         &DEFAULT_FILE.replace("[talk]\n", "[talk]\nmax_turns = 0\n"),
     );
-    assert!(app.lines.iter().any(|l| l.text.contains("use /talk off")));
+    assert!(app.lines.iter().any(|l| l.text.contains("keeps talk off")));
+    assert!(app.status_line().starts_with("talk:off"));
+    type_line(&mut app, "@claude go");
+    let (_, text, _) = answer(&ask(&mut app, 1, "claude", "codex")).unwrap();
+    assert!(text.contains("off"), "{text}");
 
     // ADR 0040: an old file with a token budget still loads, says it is unused, and never
     // refuses for tokens.

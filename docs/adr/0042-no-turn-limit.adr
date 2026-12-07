@@ -56,8 +56,12 @@ rejected "no per-message limit"; the owner accepts it.
 - Config, as 0040 did for `budget_tokens`: `max_turns` stays in `Talk` as an optional `u32` read
   only for its presence; a file with it loads and shows one info line,
   `models.toml: max_turns is no longer used; you can delete it`. Roundtable never deletes it.
-  A file with `max_turns = 0` (`/turns 0` blocked every ask) gets a different line, since talk
-  starts working on upgrade: `models.toml: max_turns = 0 no longer turns talk off; use /talk off`.
+  A file with `max_turns = 0` (`/turns 0` blocked every ask) keeps talk off, so the old setting
+  stays in force on upgrade (amended 2026-12-07, owner, after a security review: a notice alone
+  would turn talk back on): `Registry::parse` sets `enabled = false` for it, and the line says
+  `models.toml: max_turns = 0 keeps talk off, as before; /talk on turns it on and removes the key`.
+  `/talk on` (`set_talk_enabled`) removes `max_turns = 0` with the switch, or the next reload
+  would turn talk off again; any other `max_turns` value is left alone.
 - 0041 is marked Deprecated (its index row, the `0040 then 0041` build order in the ADR index,
   and the README roadmap's `next` entry).
 - Transcripts: a past `turn limit reached` refusal replays as the text it was.
@@ -71,7 +75,7 @@ rejected "no per-message limit"; the owner accepts it.
 - Tests: turn-limit refusals and turn-reservation tests are removed; the test that replies wait
   in the inbox after a refused conclusion is kept with another refusal reason; status line
   snapshots and `/talk show` tests are updated; new tests: a file with `max_turns` loads and
-  shows the notice, and `max_turns = 0` shows the `/talk off` hint.
+  shows the notice; `max_turns = 0` keeps talk off and `/talk on` removes it.
 
 ## Technologies and alternatives
 - Alternatives:

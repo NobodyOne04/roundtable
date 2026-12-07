@@ -129,6 +129,14 @@ pub struct Talk {
     pub max_depth: u32,
 }
 
+/// ADR 0042: `max_turns = 0` (the old `/turns 0`) blocked every ask, so it still means talk off.
+fn old_turns_off(mut talk: Talk) -> Talk {
+    if talk.max_turns == Some(0) {
+        talk.enabled = false;
+    }
+    talk
+}
+
 fn hundred() -> u32 {
     100
 }
@@ -296,7 +304,7 @@ impl Registry {
             default: raw.default,
             writer: raw.writer,
             editor,
-            talk: raw.talk,
+            talk: old_turns_off(raw.talk),
             warnings: vec![],
         };
         if let Some(id) = &reg.default
@@ -588,6 +596,13 @@ pub fn set_talk_enabled(text: &str, enabled: bool) -> Result<String, String> {
         doc["talk"] = toml_edit::table();
     }
     doc["talk"]["enabled"] = toml_edit::value(enabled);
+    // Turning talk on also drops an old `max_turns = 0`, which would keep it off (ADR 0042).
+    if enabled
+        && doc["talk"].get("max_turns").and_then(|v| v.as_integer()) == Some(0)
+        && let Some(talk) = doc["talk"].as_table_like_mut()
+    {
+        talk.remove("max_turns");
+    }
     Ok(doc.to_string())
 }
 
@@ -1052,6 +1067,18 @@ mod tests {
         assert_eq!(reg.talk.allow["codex"], ["claude"]);
         assert_eq!(reg.talk.allow["claude"], ["codex"], "others untouched");
         assert!(text.contains("# Model-to-model talk"), "comments kept");
+        // ADR 0042: an old `max_turns = 0` keeps talk off until `/talk on` drops it.
+        let old = DEFAULT_FILE.replace("[talk]\n", "[talk]\nmax_turns = 0\n");
+        assert!(!Registry::parse(&old).unwrap().talk.enabled);
+        let on = set_talk_enabled(&old, true).unwrap();
+        assert!(!on.contains("max_turns"));
+        assert!(Registry::parse(&on).unwrap().talk.enabled);
+        let kept = DEFAULT_FILE.replace("[talk]\n", "[talk]\nmax_turns = 6\n");
+        assert!(
+            set_talk_enabled(&kept, true)
+                .unwrap()
+                .contains("max_turns = 6")
+        );
     }
 }
 
