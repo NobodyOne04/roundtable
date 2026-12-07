@@ -391,7 +391,7 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 | 33 | [0038](docs/adr/0038-no-panics-in-product-code.adr) | Product code never panics: clippy denies `unwrap`, `expect`, `panic!` | done |
 | 34 | [0039](docs/adr/0039-dialogues-return-to-depth-0.adr) | Model dialogues run to an answer and return to depth 0 | done |
 | 35 | [0040](docs/adr/0040-no-token-budget.adr) | No token budget for model-to-model talk | done |
-| 36 | [0041](docs/adr/0041-paused-dialogues-continue.adr) | A dialogue stopped by the turn limit pauses; `/continue` resumes it | next |
+| 36 | [0042](docs/adr/0042-no-turn-limit.adr) | No turn limit for model-to-model talk (deprecates 0041) | next |
 
 ### Waiting
 
