@@ -895,7 +895,8 @@ mod keychain {
 
     /// Why a lookup failed: an answer about the entry keeps the service, anything else
     /// drops it.
-    enum Fail {
+    #[derive(Debug)]
+    pub(super) enum Fail {
         Answer(String),
         Service(Error),
     }
@@ -960,17 +961,23 @@ mod keychain {
     /// A dismissed prompt is `locked` at once; otherwise the lock is checked again, since
     /// `unlock()` discards the service's answer and can fail on a "no prompt" reply.
     async fn unlock(item: &Item<'_>) -> Result<(), Fail> {
-        match item.unlock().await {
-            Err(Error::Prompt) => Err(locked()),
-            Ok(()) => match item.is_locked().await {
-                Ok(false) => Ok(()),
-                Ok(true) => Err(locked()),
-                Err(e) => Err(Fail::Service(e)),
-            },
-            Err(e) => match item.is_locked().await {
-                Ok(false) => Ok(()),
-                _ => Err(Fail::Service(e)),
-            },
+        let unlocked = item.unlock().await;
+        if matches!(unlocked, Err(Error::Prompt)) {
+            return Err(locked());
+        }
+        settle(unlocked, item.is_locked().await)
+    }
+
+    /// What an unlock and the lock check after it mean (ADR 0043): `locked` is an answer and
+    /// keeps the service; any other failure drops it.
+    pub(super) fn settle(
+        unlocked: Result<(), Error>,
+        still_locked: Result<bool, Error>,
+    ) -> Result<(), Fail> {
+        match (unlocked, still_locked) {
+            (Err(Error::Prompt), _) | (Ok(()), Ok(true)) => Err(locked()),
+            (_, Ok(false)) => Ok(()),
+            (Ok(()), Err(e)) | (Err(e), _) => Err(Fail::Service(e)),
         }
     }
 

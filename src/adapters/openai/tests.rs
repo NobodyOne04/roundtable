@@ -118,6 +118,23 @@ fn a_keychain_search_must_find_exactly_one_entry() {
     );
 }
 
+/// A dismissed prompt, or an item still locked, is an answer (`locked`) that keeps the
+/// service; a failing unlock or check drops it; a "no prompt" error over an unlocked item reads.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unlock_is_settled_by_the_check_after_it() {
+    use keychain::{Fail, settle};
+    use secret_service::Error;
+    let answer = |r: Result<(), Fail>| matches!(r, Err(Fail::Answer(why)) if why == "locked");
+    let dropped = |r: Result<(), Fail>| matches!(r, Err(Fail::Service(_)));
+    assert!(answer(settle(Err(Error::Prompt), Err(Error::NoResult))));
+    assert!(answer(settle(Ok(()), Ok(true))));
+    assert!(settle(Ok(()), Ok(false)).is_ok());
+    assert!(settle(Err(Error::NoResult), Ok(false)).is_ok());
+    assert!(dropped(settle(Err(Error::NoResult), Ok(true))));
+    assert!(dropped(settle(Ok(()), Err(Error::NoResult))));
+}
+
 /// A fake provider: answers each connection with the next canned response and hands
 /// back the request bodies and authorization headers it got.
 async fn fake(responses: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<(Value, String)>>) {
