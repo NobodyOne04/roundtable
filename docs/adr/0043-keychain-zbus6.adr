@@ -70,7 +70,8 @@ a different bus than `zbus` connects to, and needs libdbus at build and run time
   a fresh connection, so a stale session (the service restarted) costs no failed lookup; the
   retry happens only if the first try never called `unlock()` (`unlock()` doesn't say whether
   a prompt appeared), so a lookup whose turn was cancelled while its prompt was open can't
-  open a second one. When the retry is skipped the connection is still dropped:
+  open a second one. A lookup cancelled while it waits for the mutex checks for that right
+  before `unlock()` and opens no prompt either. When the retry is skipped the connection is still dropped:
   connection and session loss (`Zbus`, `ZbusFdo`, `PromptDisconnected`, a failed `connect`)
   are among them, without having to tell them apart from an item-level failure. The price is
   a needless reconnect (on a service that scopes unlocks to a client, maybe one more prompt)

@@ -348,3 +348,42 @@ fn an_unfinished_writer_above_locks_edits_first_and_quiet_clears_it() {
         (None, None)
     ));
 }
+
+/// `/quiet` through the runtime: each marker is confirmed on its own, and edits stay locked
+/// until the last one is gone.
+#[test]
+fn quiet_clears_a_parent_and_a_child_marker_one_at_a_time() {
+    let data = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    let parent = tree.path().canonicalize().unwrap();
+    let child = parent.join("repo");
+    std::fs::create_dir(&child).unwrap();
+    let own = writer_lock::folder_lock(&child, data.path());
+    let above = writer_lock::folder_lock(&parent, data.path());
+    for lock in [&own, &above] {
+        drop(
+            lock.begin(&writer_lock::marker_for("", data.path()))
+                .unwrap(),
+        );
+    }
+    let mut rt = runtime(data.path());
+    rt.cwd = child.clone();
+    rt.lock = Some(own.clone());
+    let (first, quiet) = next_crash(&child, data.path(), &own);
+    rt.quiet_lock = quiet;
+    let Some(EditLock::Crashed { key: first, .. }) = first else {
+        panic!("the child's own marker comes first")
+    };
+    let mut local = VecDeque::new();
+    let Event::LockEdits(EditLock::Crashed { key: second, .. }) =
+        rt.confirm_quiet(&first, &mut local)
+    else {
+        panic!("still locked by the parent's marker")
+    };
+    assert!(own.crashed().is_none() && above.crashed().is_some());
+    assert!(matches!(
+        rt.confirm_quiet(&second, &mut local),
+        Event::QuietDone(Ok(()))
+    ));
+    assert!(above.crashed().is_none());
+}

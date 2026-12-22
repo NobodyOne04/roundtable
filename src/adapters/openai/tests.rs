@@ -106,6 +106,23 @@ fn keychain_answers_without_a_keychain() {
     assert!(utf8(vec![0xff, 0xfe]).unwrap_err().contains("UTF-8"));
 }
 
+/// A lookup still waiting when its turn is cancelled learns of it before it could prompt.
+#[test]
+fn dropping_the_receiver_cancels_a_waiting_lookup() {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (tell, told) = std::sync::mpsc::channel();
+    let found = on_thread(move |cancelled| {
+        let before = cancelled();
+        tell.send(before).unwrap();
+        wait.recv().unwrap();
+        tell.send(cancelled()).unwrap();
+    });
+    assert!(!told.recv().unwrap());
+    drop(found);
+    go.send(()).unwrap();
+    assert!(told.recv().unwrap());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_keychain_search_must_find_exactly_one_entry() {

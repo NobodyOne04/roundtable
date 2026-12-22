@@ -24,7 +24,8 @@ wall. The owner prefers no wall.
 
 **What still bounds talk.**
 - Esc (Insert mode) or `x` (Normal mode), and quit: end dialogues and cancel running and
-  queued turns. This is the full stop. `/clear` and `/resume <id>` refuse while replies run
+  queued turns. This is the full stop, except that while an approval card has the keys or
+  `/model add` is open, the first Esc only leaves that; press it again. `/clear` and `/resume <id>` refuse while replies run
   (Esc first), so they only change threads after a cancel.
 - `/talk off`: refuses new asks and ends waiting dialogues (`talk_off`), but does not cancel
   turns already running or `ASK`s already queued; turned back on before the target frees up,
