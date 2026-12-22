@@ -20,10 +20,11 @@ wants the writer to have the same access in a plain folder as in a repo.
    folder is `<data_root>/locks/<FNV-1a of the canonical path, hex>/`, with the same two
    files and code as 0012 (`writer.lock` flock, `writer.json` crash marker, `/quiet`).
    It does not move with a renamed folder and is not seen by a roundtable with another
-   data folder. These are the gaps 0012 closed for repos. For plain folders they are
+   data folder. A folder reached through a bind mount has another path, so another lock and
+   crash marker. These are the gaps 0012 closed for repos. For plain folders they are
    accepted, because the alternative is no writer at all.
 3. **What still locks edits:** `GIT_DIR`/`GIT_WORK_TREE` set, a git error other than "not a
-   git repository", a broken worktree, an unfinished writer's marker. Same as 0012.
+   git repository", a `.git` here or above that can't be checked, a broken worktree, an unfinished writer's marker. Same as 0012.
 4. **Read-only agents read the folder itself.** Mirrors (0016) need git, so outside git
    there are none: read-only turns run in the folder and may see the writer's edits in
    progress, which is how every turn worked before 0016.

@@ -102,16 +102,11 @@ where
     let key = match chat.key_ref.clone() {
         None => None,
         Some(reference) => {
-            // A plain thread, not `spawn_blocking`: a keychain dialog nobody answers must not
-            // hold up cancel, or the runtime's shutdown at quit.
-            let (send, recv) = tokio::sync::oneshot::channel();
             let lookup = reference.clone();
-            std::thread::spawn(move || {
-                let _ = send.send(resolve_key(&lookup));
-            });
+            let found = on_thread(move |cancelled| resolve_key_unless(&lookup, cancelled));
             let resolved = tokio::select! {
                 _ = cancel.cancelled() => return Err(Outcome::Interrupted),
-                result = recv => result.unwrap_or_else(|_| Err("key lookup failed".into())),
+                result = found => result.unwrap_or_else(|_| Err("key lookup failed".into())),
             };
             match resolved {
                 Ok(key) => {
@@ -643,16 +638,28 @@ fn error_text(body: &Body) -> String {
     message
 }
 
+/// Runs a key lookup on a plain thread, not `spawn_blocking`: a keychain dialog nobody answers
+/// must not hold up cancel, or the runtime's shutdown at quit. Dropping the receiver cancels
+/// it: the thread can't be stopped, but `cancelled` tells the lookup to open no prompt.
+fn on_thread<T: Send + 'static>(
+    lookup: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+) -> tokio::sync::oneshot::Receiver<T> {
+    let (send, recv) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let found = lookup(&|| send.is_closed());
+        let _ = send.send(found);
+    });
+    recv
+}
+
 /// A key for a one-off request (`/model test`, `/model add`), resolved off the loop (the
 /// keychain may block) and sent to the loop as `KeyResolved` before any request, like a chat
 /// turn's: an echo of it in any later reply is then redacted.
 async fn resolve_published(reference: String, tx: &mpsc::Sender<Event>) -> Result<String, String> {
-    let (send, recv) = tokio::sync::oneshot::channel();
     let lookup = reference.clone();
-    std::thread::spawn(move || {
-        let _ = send.send(resolve_key(&lookup));
-    });
-    let key = recv.await.map_err(|_| "key lookup failed".to_string())??;
+    let key = on_thread(move |cancelled| resolve_key_unless(&lookup, cancelled))
+        .await
+        .map_err(|_| "key lookup failed".to_string())??;
     let _ = tx
         .send(Event::KeyResolved {
             reference,
@@ -834,10 +841,16 @@ fn trimmed_key(key: String) -> String {
 }
 
 pub fn resolve_key(reference: &str) -> Result<String, String> {
+    resolve_key_unless(reference, &|| false)
+}
+
+/// `resolve_key` for a request that may be cancelled meanwhile (`on_thread`).
+fn resolve_key_unless(reference: &str, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
     let key = if let Some(var) = reference.strip_prefix("env:") {
         std::env::var(var).map_err(|_| format!("environment variable {var} is not set"))?
     } else if let Some(name) = reference.strip_prefix("keyring:") {
-        keychain_read(name).map_err(|e| format!("keychain entry roundtable/{name}: {e}"))?
+        keychain_read(name, cancelled)
+            .map_err(|e| format!("keychain entry roundtable/{name}: {e}"))?
     } else {
         return Err(format!("`{reference}` is not a key reference"));
     };
@@ -852,13 +865,13 @@ pub fn resolve_key(reference: &str) -> Result<String, String> {
 }
 
 /// Reads `roundtable/<name>` from the OS keychain (ADR 0043). Blocking, and only ever called
-/// from a plain thread (both callers of `resolve_key` spawn one): on Linux it drives
+/// from a plain thread (`on_thread`): on Linux it drives
 /// `zruntime::block_on`, which panics if entered from inside its own runtime.
-fn keychain_read(name: &str) -> Result<String, String> {
+fn keychain_read(name: &str, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
     if name.is_empty() {
         return Err("`keyring:` needs a name".into());
     }
-    keychain::read(name).and_then(utf8)
+    keychain::read(name, cancelled).and_then(utf8)
 }
 
 const NO_ENTRY: &str = "no such entry";
@@ -901,7 +914,7 @@ mod keychain {
         Service(Error),
     }
 
-    pub(super) fn read(name: &str) -> Result<Vec<u8>, String> {
+    pub(super) fn read(name: &str, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
         let mut kept = SERVICE.lock().unwrap_or_else(PoisonError::into_inner);
         let mut unlock_called = false;
         let mut retried = false;
@@ -919,7 +932,7 @@ mod keychain {
             let Some(service) = kept.as_ref() else {
                 return Err("no Secret Service connection".into());
             };
-            let found = zruntime::block_on(lookup(service, name, &mut unlock_called));
+            let found = zruntime::block_on(lookup(service, name, cancelled, &mut unlock_called));
             match found {
                 Ok(secret) => return Ok(secret),
                 Err(Fail::Answer(why)) => return Err(why),
@@ -939,6 +952,7 @@ mod keychain {
     async fn lookup(
         service: &SecretService<'_>,
         name: &str,
+        cancelled: &dyn Fn() -> bool,
         unlock_called: &mut bool,
     ) -> Result<Vec<u8>, Fail> {
         let attributes = HashMap::from([("service", "roundtable"), ("username", name)]);
@@ -948,6 +962,10 @@ mod keychain {
             .map_err(Fail::Service)?;
         one_match(found.unlocked.len() + found.locked.len()).map_err(Fail::Answer)?;
         if let Some(item) = found.locked.first() {
+            // It may have waited behind another lookup's prompt while its turn was cancelled.
+            if cancelled() {
+                return Err(Fail::Answer("cancelled".into()));
+            }
             *unlock_called = true;
             unlock(item).await?;
             return secret(item).await;
@@ -1008,7 +1026,8 @@ mod keychain {
     /// `errSecItemNotFound`.
     const NOT_FOUND: i32 = -25300;
 
-    pub(super) fn read(name: &str) -> Result<Vec<u8>, String> {
+    /// Lookups don't wait for each other here, so there is no late prompt to hold back.
+    pub(super) fn read(name: &str, _cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
         let keychain = SecKeychain::default_for_domain(SecPreferencesDomain::User)
             .map_err(|e| e.to_string())?;
         find_generic_password(Some(&[keychain]), "roundtable", name)
@@ -1025,7 +1044,7 @@ mod keychain {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod keychain {
-    pub(super) fn read(_name: &str) -> Result<Vec<u8>, String> {
+    pub(super) fn read(_name: &str, _cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, String> {
         Err("`keyring:` references are not supported on this platform; use `env:`".into())
     }
 }

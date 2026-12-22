@@ -37,18 +37,7 @@ pub fn resolve(cwd: &Path, data_root: &Path) -> Result<Checkout, String> {
             let root = cwd
                 .canonicalize()
                 .map_err(|e| format!("naming {}: {e}", cwd.display()))?;
-            // Git says "no repository", but a `.git` here or above (even a dangling link) is a
-            // damaged or hidden one (`GIT_CEILING_DIRECTORIES`): a writer in it would miss
-            // that checkout's lock (ADR 0044).
-            if let Some(found) = root
-                .ancestors()
-                .find(|d| fs::symlink_metadata(d.join(".git")).is_ok())
-            {
-                return Err(format!(
-                    "{} has a .git that git can't read",
-                    found.display()
-                ));
-            }
+            no_git_above(&root, |p| fs::symlink_metadata(p).map(drop))?;
             let lock = folder_lock(&root, data_root);
             return Ok(Checkout::Folder { root, lock });
         }
@@ -69,6 +58,25 @@ pub fn resolve(cwd: &Path, data_root: &Path) -> Result<Checkout, String> {
             cwd.display()
         )),
     }
+}
+
+/// Git says "no repository", but a `.git` here or above (even a dangling link) is a damaged or
+/// hidden one (`GIT_CEILING_DIRECTORIES`): a writer in it would miss that checkout's lock
+/// (ADR 0044). One that can't be checked may be there, so it locks edits too.
+fn no_git_above(root: &Path, stat: impl Fn(&Path) -> io::Result<()>) -> Result<(), String> {
+    for folder in root.ancestors() {
+        match stat(&folder.join(".git")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Ok(()) => {
+                return Err(format!(
+                    "{} has a .git that git can't read",
+                    folder.display()
+                ));
+            }
+            Err(e) => return Err(format!("looking for a .git in {}: {e}", folder.display())),
+        }
+    }
+    Ok(())
 }
 
 /// The lock of a plain folder (ADR 0044); `root` canonical.
@@ -506,6 +514,23 @@ mod tests {
             resolve(&broken, Path::new("/data")).is_err(),
             "a broken worktree is not outside"
         );
+    }
+
+    #[test]
+    fn only_a_missing_git_entry_counts_as_no_repository() {
+        let root = Path::new("/a/b");
+        let above = |kind: io::ErrorKind| {
+            no_git_above(root, |p| {
+                Err(if p == Path::new("/a/.git") {
+                    kind.into()
+                } else {
+                    io::ErrorKind::NotFound.into()
+                })
+            })
+        };
+        assert!(above(io::ErrorKind::NotFound).is_ok());
+        let err = above(io::ErrorKind::PermissionDenied).unwrap_err();
+        assert!(err.contains("looking for a .git in /a:"), "{err}");
     }
 
     #[test]
