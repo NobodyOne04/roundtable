@@ -41,6 +41,7 @@
 - A turn's usage is credited to the model and destination that ran it, also after a repoint, on `/resume` and for a late `/compact` result (ADR 0033)
 - Outside git, a `.git` here or above that can't be checked keeps edits locked instead of counting as absent (ADR 0044)
 - Linux: a turn cancelled while its key lookup waits behind another one's unlock prompt no longer opens a prompt of its own (ADR 0043)
+- Two display names that completion reads as the same (`Straße`, `STRASSE`) are refused, naming both models; a `models.toml` that had such a pair no longer loads until one is renamed (ADR 0030)
 - Archived-thread check matches asks to replies per run, and retries are forgotten on `/clear` (ADR 0035)
 - Tool lines show the whole call when expanded: an Edit shows its old and new text with real newlines, not a 100-character cut of raw JSON; the collapsed line names the file or command
 - Codex audit: tool approvals and "allow for this thread" grants bind to the participant as well as its destination; a key in an `ask` prompt or approval rule is hidden, and tool lines and approval cards are cut only after redaction; a CLI turn finishes only on its end event, and a reply is capped at 4 MiB; a CLI whose `--version` fails is not ready
