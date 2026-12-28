@@ -58,11 +58,19 @@ impl Runtime {
                 self.add_secret(value.0, reference);
                 return None;
             }
-            Event::WorktreesDone { ids, report } => {
-                for id in ids {
-                    self.cleaning.remove(&id);
+            Event::WorktreesDone {
+                ids,
+                failed,
+                report,
+            } => {
+                for id in &ids {
+                    self.cleaning.remove(id);
                 }
-                Event::Report(report)
+                Event::WorktreesDone {
+                    ids,
+                    failed,
+                    report: redact_text(report, &self.secrets),
+                }
             }
             Event::Agent(id, output) => {
                 let output = self.redact_output(&id, output, local)?;
@@ -232,8 +240,20 @@ impl Runtime {
                 let usage = crate::app::usage_report(&scope, self.usage_totals(&scope));
                 local.push_back(Event::Report(format!("{limits}\n{usage}")));
             }
-            Effect::SaveLimits(limits) => self.save_json("limits.json", &limits),
-            Effect::SaveRemoved(identities) => self.save_json("removed.json", &identities),
+            Effect::SaveLimits(limits) => {
+                if let Err(err) = self.save_json("limits.json", &limits) {
+                    tracing::warn!(%err, "saving limits.json failed");
+                }
+            }
+            Effect::SaveRemoved(identities) => {
+                if let Err(err) = self.save_json("removed.json", &identities) {
+                    tracing::error!(%err, "saving removed.json failed");
+                    local.push_back(Event::Notice(format!(
+                        "removed.json not saved ({err}): after a restart, other threads may \
+                         restore the removed model's grants"
+                    )));
+                }
+            }
             Effect::Resume(which) => local.push_back(self.resume(which.as_deref())),
             Effect::TestModel { id, target } => self.test_model(id, target, tx),
             Effect::ConfirmQuiet(marker) => {
@@ -244,6 +264,10 @@ impl Runtime {
                 // The file may carry hand edits the app hasn't applied yet (say, a
                 // revoked writer): apply the whole written file, not just the command.
                 Ok(text) => {
+                    // Before the registry, while the app still has the entry.
+                    if let FileEdit::Remove(id) = &edit {
+                        local.push_back(Event::ModelRemoved(id.clone()));
+                    }
                     local.push_back(Event::Registry(Registry::parse(&text).map(|registry| {
                         let checks = self.checks(&registry);
                         (registry, checks)
@@ -278,14 +302,11 @@ impl Runtime {
         }
     }
 
-    fn save_json(&self, name: &str, value: &impl serde::Serialize) {
+    fn save_json(&self, name: &str, value: &impl serde::Serialize) -> std::io::Result<()> {
         let path = self.data_root.join(name);
-        let saved = serde_json::to_vec_pretty(value)
+        serde_json::to_vec_pretty(value)
             .map_err(std::io::Error::other)
-            .and_then(|bytes| transcript::write_atomic(&path, &bytes));
-        if let Err(err) = saved {
-            tracing::warn!(%err, "saving {name} failed");
-        }
+            .and_then(|bytes| transcript::write_atomic(&path, &bytes))
     }
 
     fn start_turn(
@@ -561,11 +582,19 @@ impl Runtime {
             .collect();
         // Reserved on this loop before any removal starts: a turn for one of
         // them now fails instead of syncing into a folder being deleted.
-        let ids: Vec<String> = found
+        let mut ids: Vec<String> = found
             .iter()
             .filter(|(who, _)| clean && !busy.contains(who))
             .map(|(who, _)| who.clone())
             .collect();
+        // A named id with no mirror is clean already: reported, so the app frees it.
+        if clean
+            && let Some(id) = &id
+            && found.is_empty()
+            && !self.cleaning.contains(id)
+        {
+            ids.push(id.clone());
+        }
         self.cleaning.extend(ids.iter().cloned());
         let tx = tx.clone();
         // Removals hold the quit barrier too: the next roundtable must not
@@ -574,13 +603,17 @@ impl Runtime {
         // Sizes and removals walk whole trees: off the loop.
         tokio::task::spawn_blocking(move || {
             let mut lines = vec![];
+            let mut failed = vec![];
             for (who, record) in &found {
                 if busy.contains(who) {
                     lines.push(format!("{who}: kept, its turn or a removal is running"));
                 } else if clean {
                     lines.push(match worktree::remove(who, record) {
                         Ok(note) => format!("{who}: {note}"),
-                        Err(err) => format!("{who}: {err}"),
+                        Err(err) => {
+                            failed.push(who.clone());
+                            format!("{who}: {err}")
+                        }
                     });
                 } else {
                     let mb = worktree::size(&record.mirror) as f64 / 1e6;
@@ -594,7 +627,11 @@ impl Runtime {
             // Released before sending: a quitting loop waits on it and no longer
             // drains the channel.
             drop(removing);
-            let _ = tx.blocking_send(Event::WorktreesDone { ids, report });
+            let _ = tx.blocking_send(Event::WorktreesDone {
+                ids,
+                failed,
+                report,
+            });
         });
     }
 

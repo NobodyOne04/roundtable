@@ -37,6 +37,7 @@
 - Linux keychain: zbus 6.9.0 for RUSTSEC-2026-0724 (a message with an unknown header field could cut a program off from D-Bus)
 - A cancelled, repointed or replaced turn can no longer be approved, by you or by a thread rule: its waiting cards are denied and expire at once (ADR 0018)
 - `/handoff` (ADR 0020): Esc, `x`, quit, or disabling, removing or repointing either model ends it for good, each with one `settle` line; a late or queued turn sends nothing and leaves the default
+- `/model remove` is refused while `writer` or `default` names the model, disabled or not; it takes effect only after `models.toml` is written, the id stays reserved until its mirror is cleaned, and an unwritable or unreadable `removed.json` is shown (ADR 0032)
 - Outside git, a `.git` here or above that can't be checked keeps edits locked instead of counting as absent (ADR 0044)
 - Linux: a turn cancelled while its key lookup waits behind another one's unlock prompt no longer opens a prompt of its own (ADR 0043)
 - Archived-thread check matches asks to replies per run, and retries are forgotten on `/clear` (ADR 0035)

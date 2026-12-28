@@ -2959,6 +2959,17 @@ fn keys_complete_scroll_add_lines_and_escape_slashes() {
     ));
 }
 
+/// `/model remove <id>`, then the loop's report that the edit was written.
+fn remove(app: &mut App, id: &str) -> Vec<Effect> {
+    let effects = type_line(app, &format!("/model remove {id}"));
+    assert_eq!(
+        effects,
+        [Effect::EditRegistry(FileEdit::Remove(id.into()))],
+        "nothing else before the edit is written"
+    );
+    app.update(Event::ModelRemoved(id.into()))
+}
+
 /// A past thread's transcript, as the loop would hand it over.
 fn past_thread(app: &App) -> Vec<transcript::EventLine> {
     let id = |p: &str| app.registry.get(p).unwrap().identity.clone();
@@ -3042,7 +3053,7 @@ fn speakers_show_their_names_and_removed_ones_say_so() {
         app.display_who("claude → codex (may edit)"),
         "claude → Reviewer (may edit)"
     );
-    type_line(&mut app, "/model remove llama");
+    remove(&mut app, "llama");
     assert_eq!(
         app.display_who("llama → claude"),
         "llama (removed) → claude"
@@ -3061,13 +3072,7 @@ fn a_model_in_use_is_not_removed_and_an_idle_one_is() {
             last_text(&app)
         );
     }
-    let effects = type_line(&mut app, "/model remove llama");
-    assert!(
-        effects
-            .iter()
-            .any(|e| matches!(e, Effect::EditRegistry(FileEdit::Remove(id)) if id == "llama")),
-        "{effects:?}"
-    );
+    let effects = remove(&mut app, "llama");
     assert!(
         app.registry.get("llama").is_none(),
         "gone from this session too"
@@ -3148,7 +3153,7 @@ fn a_removal_asks_for_the_denylist_to_be_saved() {
     let mut app = App::default();
     reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
     let identity = app.registry.get("llama").unwrap().identity.clone();
-    let effects = type_line(&mut app, "/model remove llama");
+    let effects = remove(&mut app, "llama");
     assert!(
         effects.contains(&Effect::SaveRemoved(std::collections::BTreeSet::from([
             identity
@@ -4480,4 +4485,157 @@ fn usage_report_shows_cost_and_estimates_only_when_there() {
         usage_report("thread", Ok(totals)),
         "usage (thread):\nluna: 5 in, 1 out, $0.5000 (partly estimated)\nopus: 10 in, 2 out"
     );
+}
+
+const DISABLED_WRITER: &str =
+    "writer=\"claude\"\n[[model]]\nid=\"claude\"\nkind=\"cli\"\ncmd=\"claude\"\nenabled=false\n";
+
+#[test]
+fn disabled_writer_not_removable() {
+    for selector in ["writer", "default"] {
+        let mut a = App::default();
+        reload(&mut a, &DISABLED_WRITER.replacen("writer", selector, 1));
+        let effects = type_line(&mut a, "/model remove claude");
+        assert!(effects.is_empty(), "{selector}: {effects:?}");
+        assert!(last_text(&a).contains("not removed"), "{}", last_text(&a));
+        assert!(a.registry.get("claude").is_some());
+    }
+}
+
+#[test]
+fn readding_a_once_disabled_writer_is_read_only() {
+    let mut a = App::default();
+    // The owner clears the selector on purpose, then removes.
+    let cleared = DISABLED_WRITER.replace("writer=\"claude\"\n", "");
+    reload(&mut a, &cleared);
+    remove(&mut a, "claude");
+    let gone = crate::registry::remove_model(&cleared, "claude").unwrap();
+    reload(&mut a, &gone);
+    a.update(Event::WorktreesDone {
+        ids: vec!["claude".into()],
+        failed: vec![],
+        report: String::new(),
+    });
+    let again = crate::registry::add_cli(&gone, &new_cli("claude")).unwrap();
+    reload(&mut a, &again);
+    assert!(a.registry.get("claude").is_some());
+    assert_eq!(a.registry.writer(), None);
+}
+
+fn new_cli(id: &str) -> crate::registry::NewCli {
+    crate::registry::NewCli {
+        id: id.into(),
+        cmd: "claude".into(),
+        model: None,
+        name: None,
+        ask: true,
+        instance: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+    }
+}
+
+#[test]
+fn a_dangling_selector_is_never_filled_by_an_add() {
+    for selector in ["writer", "default"] {
+        let text = format!("{selector}=\"claude\"\n");
+        let refused = crate::registry::add_cli(&text, &new_cli("claude")).unwrap_err();
+        assert!(refused.contains("names `claude`"), "{refused}");
+
+        let mut a = App::default();
+        reload(&mut a, &text);
+        type_line(&mut a, "/model add");
+        type_line(&mut a, "claude");
+        type_line(&mut a, "");
+        type_line(&mut a, "");
+        let effects = type_line(&mut a, "y");
+        assert!(
+            matches!(&effects[..], [Effect::EditRegistry(FileEdit::AddCli(new))] if new.id == "claude-2"),
+            "{effects:?}"
+        );
+    }
+}
+
+#[test]
+fn rejected_removal_preserves_registry() {
+    let mut a = App::default();
+    reload(&mut a, &format!("{DEFAULT_FILE}{LLAMA}"));
+    let identity = a.registry.get("llama").unwrap().identity.clone();
+    a.grants.push(Grant {
+        participant: "llama".into(),
+        identity,
+        tool: "Bash".into(),
+        rule: "ls".into(),
+        key: 0,
+    });
+    let effects = type_line(&mut a, "/model remove llama");
+    assert_eq!(
+        effects,
+        [Effect::EditRegistry(FileEdit::Remove("llama".into()))],
+        "no tombstone, denylist or cleanup yet"
+    );
+    // The loop's answer to a rejected edit.
+    a.update(Event::Notice(
+        "models.toml: not removed, nothing written".into(),
+    ));
+    assert!(a.registry.get("llama").is_some());
+    assert_eq!(a.grants.len(), 1);
+    assert!(a.removed.is_empty());
+    assert!(a.lines.iter().all(|l| l.text != "removed llama"));
+}
+
+#[test]
+fn a_removed_id_is_reserved_until_its_mirror_is_cleaned() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    let text = crate::registry::add_cli(DEFAULT_FILE, &new_cli("claude-2")).unwrap();
+    reload(&mut a, &text);
+    remove(&mut a, "claude-2");
+    let added_id = |a: &mut App| {
+        type_line(a, "/model add");
+        type_line(a, "claude");
+        type_line(a, "");
+        type_line(a, "");
+        match &type_line(a, "y")[..] {
+            [Effect::EditRegistry(FileEdit::AddCli(new))] => new.id.clone(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let done = |failed: &[&str]| Event::WorktreesDone {
+        ids: vec!["claude-2".into()],
+        failed: failed.iter().map(|s| s.to_string()).collect(),
+        report: "claude-2: …".into(),
+    };
+    assert_eq!(added_id(&mut a), "claude-3", "cleanup still running");
+    a.update(done(&["claude-2"]));
+    assert!(last_text(&a).contains("can't be reused"));
+    assert_eq!(added_id(&mut a), "claude-3", "cleanup failed");
+    a.update(done(&[]));
+    assert_eq!(added_id(&mut a), "claude-2");
+}
+
+#[test]
+fn an_unreadable_denylist_restores_no_grants_and_refuses_removal() {
+    let mut a = App::default();
+    reload(&mut a, &format!("{DEFAULT_FILE}{LLAMA}"));
+    a.removed_unreadable("expected value".into());
+    assert!(last_text(&a).contains("removed.json"));
+    let claude = a.registry.get("claude").unwrap().identity.clone();
+    let grant = transcript::EventLine {
+        seq: 1,
+        ts: 0,
+        turn: None,
+        parent: None,
+        from: transcript::Party {
+            id: "claude".into(),
+            identity: Some(claude),
+        },
+        to: vec![],
+        kind: transcript::Kind::Approval,
+        payload: json!({"grant": {"tool": "Bash", "rule": "ls"}}),
+        tokens_in: None,
+        tokens_out: None,
+    };
+    a.resume("other".into(), &[grant], &BTreeMap::new(), None);
+    assert!(a.grants.is_empty());
+    assert!(type_line(&mut a, "/model remove llama").is_empty());
+    assert!(a.registry.get("llama").is_some());
 }

@@ -387,3 +387,111 @@ fn quiet_clears_a_parent_and_a_child_marker_one_at_a_time() {
     ));
     assert!(above.crashed().is_none());
 }
+
+const TWO_MODELS: &str = "[[model]]\nid = \"claude\"\nkind = \"cli\"\ncmd = \"claude\"\n\
+                          [[model]]\nid = \"codex\"\nkind = \"cli\"\ncmd = \"codex\"\n";
+
+/// Runs one effect on the loop and returns what it raised.
+fn run_effect(rt: &mut Runtime, effect: Effect) -> VecDeque<Event> {
+    let (tx, _rx) = mpsc::channel(8);
+    let mut local = VecDeque::new();
+    rt.effect(effect, &App::default(), &tx, &mut local, &mut vec![]);
+    local
+}
+
+fn remove_codex() -> Effect {
+    Effect::EditRegistry(FileEdit::Remove("codex".into()))
+}
+
+#[test]
+fn a_written_removal_is_reported_before_the_new_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    fs::write(&rt.models_path, TWO_MODELS).unwrap();
+    let events = run_effect(&mut rt, remove_codex());
+    assert!(
+        matches!(
+            (&events[0], &events[1]),
+            (Event::ModelRemoved(id), Event::Registry(Ok(_))) if id == "codex"
+        ),
+        "removal first, while the app still has the entry"
+    );
+    assert!(
+        !fs::read_to_string(&rt.models_path)
+            .unwrap()
+            .contains("codex")
+    );
+}
+
+#[test]
+fn a_removal_the_file_on_disk_refuses_writes_nothing() {
+    // Added by hand since the app last read the file: only the fresh text knows.
+    for selector in ["writer", "default"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = runtime(dir.path());
+        let text = format!("{selector} = \"codex\"\n{TWO_MODELS}");
+        fs::write(&rt.models_path, &text).unwrap();
+        let mut events = run_effect(&mut rt, remove_codex());
+        assert!(
+            matches!(events.make_contiguous(), [Event::Notice(why)] if why.contains("not removed")),
+            "{selector}"
+        );
+        assert_eq!(fs::read_to_string(&rt.models_path).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_failed_write_reports_no_removal() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    let config = dir.path().join("config");
+    fs::create_dir(&config).unwrap();
+    rt.models_path = config.join("models.toml");
+    fs::write(&rt.models_path, TWO_MODELS).unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o500)).unwrap();
+    let events = run_effect(&mut rt, remove_codex());
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(&events[0], Event::Notice(why) if why.contains("codex not removed")));
+    assert_eq!(fs::read_to_string(&rt.models_path).unwrap(), TWO_MODELS);
+}
+
+#[test]
+fn a_denylist_that_cannot_be_saved_or_read_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    assert_eq!(read_removed(dir.path()), Ok(Default::default()), "none yet");
+    // A folder where the file goes: the save fails, and so does the next start's read.
+    fs::create_dir(dir.path().join("removed.json")).unwrap();
+    let mut events = run_effect(&mut rt, Effect::SaveRemoved(["x".to_string()].into()));
+    assert!(
+        matches!(events.make_contiguous(), [Event::Notice(why)] if why.contains("removed.json"))
+    );
+    assert!(read_removed(dir.path()).is_err());
+    fs::remove_dir(dir.path().join("removed.json")).unwrap();
+    fs::write(dir.path().join("removed.json"), "[\"a").unwrap();
+    assert!(read_removed(dir.path()).is_err(), "torn JSON is not empty");
+}
+
+#[tokio::test]
+async fn cleaning_a_model_without_a_mirror_still_reports_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    let (tx, mut rx) = mpsc::channel(8);
+    rt.effect(
+        Effect::Worktrees {
+            clean: true,
+            id: Some("llama".into()),
+        },
+        &App::default(),
+        &tx,
+        &mut VecDeque::new(),
+        &mut vec![],
+    );
+    let done = rx.recv().await.unwrap();
+    assert!(matches!(
+        done,
+        Event::WorktreesDone { ids, failed, .. } if ids == ["llama"] && failed.is_empty()
+    ));
+}
