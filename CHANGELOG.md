@@ -42,6 +42,7 @@
 - Outside git, a `.git` here or above that can't be checked keeps edits locked instead of counting as absent (ADR 0044)
 - Linux: a turn cancelled while its key lookup waits behind another one's unlock prompt no longer opens a prompt of its own (ADR 0043)
 - Archived-thread check matches asks to replies per run, and retries are forgotten on `/clear` (ADR 0035)
+- `/status` and `/model test` warn on an untested CLI version and no longer call a CLI ready: they say it was found, and that login and model were not checked (ADR 0004, 0008)
 - Tool lines show the whole call when expanded: an Edit shows its old and new text with real newlines, not a 100-character cut of raw JSON; the collapsed line names the file or command
 - Codex audit: tool approvals and "allow for this thread" grants bind to the participant as well as its destination; a key in an `ask` prompt or approval rule is hidden, and tool lines and approval cards are cut only after redaction; a CLI turn finishes only on its end event, and a reply is capped at 4 MiB; a CLI whose `--version` fails is not ready
 - `/model add` (ADR 0022): Esc closes the wizard without cancelling running replies; a pasted key after `env:`/`keyring:` and unsafe keyring names are refused; reserved ids are asked again instead of failing at the write; only shown numbers pick a model; a provider's window of 0 is ignored; an over-size model list says so

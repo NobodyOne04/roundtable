@@ -305,7 +305,9 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
 - macOS or Linux.
 - The agent CLIs, installed and logged in. Tested with Claude Code 2.1.331 and 2.1.332, and
   codex-cli 0.171.0 (0.172.0 for the plan-limit reader; its two-turn recording is pending).
-  Their JSON output changes between versions, so others may misbehave. A model that may ask
+  Their JSON output changes between versions, so others may misbehave: `/status` and
+  `/model test` warn on any version but 2.1.331, 2.1.332 and 0.171.0. Both only run
+  `--version`; neither checks that the CLI is logged in or that the model answers. A model that may ask
   is told whom with `--system-prompt-snapshot off`, which needs Claude Code 2.1.333 or later.
 - Start it inside a git repo; outside one, Codex is unavailable unless you pass
   `--outside-repo`. Codex is also unavailable in a project that has its own

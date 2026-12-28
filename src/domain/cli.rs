@@ -27,6 +27,32 @@ impl Kind {
         self.id()
     }
 
+    /// The versions whose JSON output is recorded as a turn in `tests/fixtures/` (ADR 0004).
+    /// The README lists the same ones; a test keeps the three together.
+    pub fn tested_versions(self) -> &'static [&'static str] {
+        match self {
+            Kind::Claude => &["2.1.331", "2.1.332"],
+            Kind::Codex => &["0.171.0"],
+        }
+    }
+
+    /// What a passed preflight says about `version` (the CLI's `--version` line): only that
+    /// the CLI is there. Nothing checks its login or runs its model.
+    pub fn found(self, version: &str) -> String {
+        let found = format!("CLI found ({version}), login and model not checked");
+        let tested = self.tested_versions();
+        if version
+            .split_whitespace()
+            .any(|word| tested.contains(&word))
+        {
+            return found;
+        }
+        format!(
+            "{found}; warning: untested version (tested: {})",
+            tested.join(", ")
+        )
+    }
+
     /// Variables the CLI itself may log in with: kept even when a model's `env:` key names
     /// one (SEC-001), since the CLI needs it and already holds it.
     /// shortcut: a fixed list; a provider configured another way (a custom `env_key`) is not

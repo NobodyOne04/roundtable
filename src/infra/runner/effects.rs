@@ -649,7 +649,8 @@ impl Runtime {
                     .unwrap_or_else(|e| Err(e.to_string()));
                     match check {
                         Ok(version) => format!(
-                            "{id}: ready, {version} ({} ms)",
+                            "{id}: {} ({} ms)",
+                            kind.found(&version),
                             started.elapsed().as_millis()
                         ),
                         Err(why) => format!("{id}: unavailable: {why}"),

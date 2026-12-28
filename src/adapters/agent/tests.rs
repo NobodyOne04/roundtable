@@ -614,3 +614,19 @@ fn other_models_env_keys_are_removed_but_a_clis_own_login_stays() {
         "Codex may log in with it"
     );
 }
+
+#[test]
+fn every_tested_version_has_a_turn_fixture_and_is_in_the_readme() {
+    let readme = include_str!("../../../README.md");
+    for kind in Kind::ALL {
+        for version in kind.tested_versions() {
+            let fixture = format!(
+                "{}/tests/fixtures/{}-{version}-turn1.jsonl",
+                env!("CARGO_MANIFEST_DIR"),
+                kind.id()
+            );
+            assert!(std::path::Path::new(&fixture).exists(), "{fixture}");
+            assert!(readme.contains(version), "README lacks {version}");
+        }
+    }
+}
