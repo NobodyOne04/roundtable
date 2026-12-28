@@ -309,6 +309,7 @@ impl App {
         seat.depth = 0;
         seat.heard = false;
         seat.cancelled = false;
+        seat.revoked = false;
         seat.last_error = None;
         seat.stderr_reason = None;
         seat.reply = Some(index);
@@ -479,6 +480,7 @@ impl App {
         let mut settled = self.end_dialogues("interrupted by you", "interrupted");
         let ids: Vec<String> = self.seats.iter().map(|s| s.id.clone()).collect();
         for id in ids {
+            settled.extend(self.revoke_approvals(&id, "cancelled", "the turn was cancelled"));
             settled.extend(self.settle_queued(&id, "interrupted by you", "interrupted"));
         }
         for seat in self.seats.iter_mut().filter(|s| s.busy) {
@@ -616,10 +618,7 @@ impl App {
                 seat.usage = Some((input, output, cost_usd, estimated));
                 vec![]
             }
-            PEvent::Approval(request) => {
-                let identity = seat.turn_identity.clone();
-                self.approval_requested(id, identity, request, link)
-            }
+            PEvent::Approval(request) => self.approval_requested(id, request, link),
             PEvent::Unreadable(request_id) => {
                 let why = "asked for a tool in a form roundtable can't read; denied";
                 self.push(id, why.into(), LineKind::Error);
@@ -708,7 +707,7 @@ impl App {
     }
 
     pub(super) fn finish(&mut self, id: &str, outcome: Outcome) -> Vec<Effect> {
-        let expired = self.expire_approvals(id);
+        let expired = self.expire_approvals(id, "turn ended", "the turn ended", false);
         let mut effects = self.finish_turn(id, outcome);
         effects.extend(expired);
         effects

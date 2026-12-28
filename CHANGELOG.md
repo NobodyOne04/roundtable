@@ -35,6 +35,7 @@
 
 ### Fixed
 - Linux keychain: zbus 6.9.0 for RUSTSEC-2026-0724 (a message with an unknown header field could cut a program off from D-Bus)
+- A cancelled, repointed or replaced turn can no longer be approved, by you or by a thread rule: its waiting cards are denied and expire at once (ADR 0018)
 - Outside git, a `.git` here or above that can't be checked keeps edits locked instead of counting as absent (ADR 0044)
 - Linux: a turn cancelled while its key lookup waits behind another one's unlock prompt no longer opens a prompt of its own (ADR 0043)
 - Archived-thread check matches asks to replies per run, and retries are forgotten on `/clear` (ADR 0035)

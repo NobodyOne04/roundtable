@@ -334,14 +334,16 @@
 - **Remediation**: resolve `cmd` to an absolute path once and show it.
 - **References**: CWE-426.
 
-### SEC-020: automatic grants don't re-check the live turn's identity or cancellation
-- **Severity**: Low · **Confidence**: Low (theoretical) · **Status**: Open · **found by: Codex**
-- **First detected**: 2026-12-04 · **Last verified**: 2026-12-04
+### SEC-020: approvals don't re-check the live turn's identity or cancellation
+- **Severity**: Low · **Confidence**: High (reproduced in application tests) · **Status**: Fixed · **found by: Codex**
+- **First detected**: 2026-12-04 · **Last verified**: 2026-12-28
 - **Component**: `src/application/app/approvals.rs`
-- **Evidence**: a manual answer checks that the turn is still running. An automatic grant
-  match does not repeat those checks, so a request still in flight after a cancel could be
-  allowed by an older grant.
-- **Remediation**: apply the same live-turn checks to automatic grants.
+- **Evidence**: neither path checked cancellation. After `Esc`, a waiting card could still be
+  allowed and granted for the thread; after a repoint, an older grant allowed a late request
+  of the outgoing turn. Not shown with a real CLI.
+- **Fix**: one check (`approval_identity`) for grants, new cards and answers. Cancel, quit,
+  repoint, disable, removal and a writer change revoke the running turn for good and expire
+  its cards.
 
 ### SEC-021: mirror cleanup doesn't validate the last part of a `.copied` path
 - **Severity**: Low · **Confidence**: Low (theoretical) · **Status**: Open · **found by: Codex**

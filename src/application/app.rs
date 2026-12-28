@@ -413,8 +413,6 @@ struct Pending {
     key: u64,
     id: String,
     request: ApprovalRequest,
-    /// The destination asking: an answer never reaches a repointed participant.
-    identity: Option<String>,
 }
 
 /// "Allow for this thread" (ADR 0018): matched by roundtable, bound to the destination.
@@ -664,6 +662,9 @@ struct Seat {
     heard: bool,
     /// Its turn was interrupted: asks it still sends are refused.
     cancelled: bool,
+    /// The running turn lost its right to approvals: not given back if the registry changes
+    /// back (ADR 0018).
+    revoked: bool,
     /// The rejection reason in the error that ended the running turn, if any (ADR 0028).
     last_error: Option<String>,
     /// The rejection reason in its failed CLI's stderr tail, the fallback.

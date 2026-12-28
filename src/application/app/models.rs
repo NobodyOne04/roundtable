@@ -643,6 +643,7 @@ impl App {
                     depth: 0,
                     heard: false,
                     cancelled: false,
+                    revoked: false,
                     last_error: None,
                     stderr_reason: None,
                     model_failed: None,
@@ -671,6 +672,17 @@ impl App {
         let off = self.talk_on && !next.talk.enabled;
         self.talk_on = next.talk.enabled;
         self.registry = next;
+        // A running edit turn the writer moved away from (ADR 0018); repointed, disabled
+        // and removed ones went through `unseat` above.
+        let moved: Vec<String> = self
+            .seats
+            .iter()
+            .filter(|s| s.busy && s.writable && self.registry.writer() != Some(s.id.as_str()))
+            .map(|s| s.id.clone())
+            .collect();
+        for id in moved {
+            effects.extend(self.revoke_approvals(&id, "registry", "no longer the writer"));
+        }
         if off {
             effects.extend(self.talk_off());
         }
@@ -714,6 +726,11 @@ impl App {
             Some(id),
             "the model was removed, disabled or repointed",
             "refused",
+        ));
+        effects.extend(self.revoke_approvals(
+            id,
+            "registry",
+            "the model was removed, disabled or repointed",
         ));
         let Some(seat) = self.seat_mut(id) else {
             return effects;

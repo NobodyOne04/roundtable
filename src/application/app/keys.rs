@@ -145,6 +145,7 @@ impl App {
         let mut effects = self.end_dialogues("session closing", "refused");
         let ids: Vec<String> = self.seats.iter().map(|s| s.id.clone()).collect();
         for id in ids {
+            effects.extend(self.revoke_approvals(&id, "cancelled", "roundtable is quitting"));
             effects.extend(self.settle_queued(&id, "session closing", "refused"));
         }
         for pending in std::mem::take(&mut self.asks.pending).into_values() {
