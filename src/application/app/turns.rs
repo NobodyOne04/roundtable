@@ -249,9 +249,42 @@ impl App {
                 conclusion: None,
             });
             self.push("roundtable", format!("queued for {id}"), LineKind::Info);
-            return vec![];
+            return self
+                .waiting_delivery(id, "queued", origin)
+                .into_iter()
+                .collect();
         }
-        self.start(&participant, prompt, writable, origin)
+        let mut effects = self.start(&participant, prompt, writable, origin);
+        // `start` holds a second writer back in the queue.
+        if self
+            .seats
+            .iter()
+            .any(|s| s.id == id && s.held && s.queue.iter().any(|q| q.origin == origin))
+        {
+            effects.extend(self.waiting_delivery(id, "queued", origin));
+        }
+        effects
+    }
+
+    /// The delivery line of a user message that waits for a seat (ADR 0010): `queued`, and
+    /// if it never starts, how it left. None for a handoff's turn: its intent is settled.
+    pub(super) fn waiting_delivery(&self, id: &str, status: &str, origin: u64) -> Option<Effect> {
+        if self.handoff.as_ref().is_some_and(|h| h.key == origin) {
+            return None;
+        }
+        Some(
+            record(
+                router(),
+                vec![self.party(id)],
+                transcript::Kind::Delivery,
+                json!({ "status": status }),
+            )
+            .linked(Link {
+                key: 0,
+                turn: origin,
+                parent: origin,
+            }),
+        )
     }
 
     pub(super) fn start(

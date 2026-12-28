@@ -621,6 +621,51 @@ impl App {
         ))]
     }
 
+    /// What `next` changes outside the model entries, for the `status` record (ADR 0011).
+    /// Model ids, numbers and fixed words only: a value could carry a secret.
+    fn policy_notes(&self, next: &Registry) -> Vec<String> {
+        let mut notes = vec![];
+        let (old, talk) = (&self.registry.talk, &next.talk);
+        if self.talk_on != talk.enabled {
+            let state = if talk.enabled { "on" } else { "off" };
+            notes.push(format!("talk between models is {state}"));
+        }
+        for p in &next.participants {
+            let targets = |allow: &BTreeMap<String, Vec<String>>| {
+                let mut ids = allow.get(&p.id).cloned().unwrap_or_default();
+                ids.sort();
+                ids.dedup();
+                ids
+            };
+            let now = targets(&talk.allow);
+            if targets(&old.allow) != now {
+                let who = match now.join(", ") {
+                    ids if ids.is_empty() => "no one".into(),
+                    ids => ids,
+                };
+                notes.push(format!("{} may now ask {who}", p.id));
+            }
+        }
+        if (old.queue_max, old.max_depth) != (talk.queue_max, talk.max_depth) {
+            notes.push(format!(
+                "talk limits: queue_max {}, max_depth {}",
+                talk.queue_max, talk.max_depth
+            ));
+        }
+        if self.registry.default() != next.default() {
+            let default = next.default().unwrap_or("not set");
+            notes.push(format!("default is now {default}"));
+        }
+        if self.registry.writer() != next.writer() {
+            let writer = next.writer().unwrap_or("not set");
+            notes.push(format!("writer is now {writer}"));
+        }
+        if self.registry.editor != next.editor {
+            notes.push("editor changed".into());
+        }
+        notes
+    }
+
     /// Applies a new registry as a diff against the live one (ADR 0011).
     pub(super) fn apply_registry(
         &mut self,
@@ -632,6 +677,7 @@ impl App {
         let mut notes = vec![];
         for p in &next.participants {
             let before = self.registry.get(&p.id).cloned();
+            let noted = notes.len();
             match &before {
                 None => notes.push(format!("{} joined", p.id)),
                 Some(old) if old.enabled && !p.enabled => notes.push(format!("{} disabled", p.id)),
@@ -646,6 +692,9 @@ impl App {
                     "{} now points to a new destination; its history is not carried over",
                     p.id
                 ));
+            }
+            if notes.len() == noted && before.as_ref().is_some_and(|old| old != p) {
+                notes.push(format!("{} settings changed", p.id));
             }
             if !p.enabled || identity_changed {
                 effects.extend(self.unseat(&p.id));
@@ -711,6 +760,7 @@ impl App {
                 });
             }
         }
+        notes.extend(self.policy_notes(&next));
         let warnings = next.warnings.clone();
         // ADR 0040: the key still parses, so an old file loads; it only says it is unused.
         let unused_budget = next.talk.budget_tokens.is_some();
