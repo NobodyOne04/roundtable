@@ -113,6 +113,7 @@ impl App {
                 .get(&e.from.id)
                 .is_some_and(|p| p.identity == identity)
                 && !self.removed.contains(&identity)
+                && !self.removed_unreadable
             {
                 self.grants.push(Grant {
                     participant: e.from.id.clone(),

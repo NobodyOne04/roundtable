@@ -83,6 +83,8 @@ pub enum Event {
     },
     /// `/model add` wrote `id` to `models.toml` (the registry was applied just before).
     ModelAdded(String),
+    /// `/model remove`'s edit is written: only now the removal takes effect (ADR 0032).
+    ModelRemoved(String),
     /// A `/compact` of `id` ended (ADR 0021): the summary, or why it failed. `upto` is the
     /// thread and seq of the last event it covers, as the loop resolved them.
     Compacted {
@@ -112,6 +114,8 @@ pub enum Event {
     /// `/worktrees` finished: the loop frees the mirrors it reserved, then shows the report.
     WorktreesDone {
         ids: Vec<String>,
+        /// Of `ids`, the mirrors that could not be removed.
+        failed: Vec<String>,
         report: String,
     },
     /// The threads pane's list (newest first), from the loop.
@@ -879,6 +883,10 @@ pub struct App {
     removed: std::collections::BTreeSet<String>,
     /// Removed models by id, with their names: history keeps them (ADR 0036).
     removed_names: BTreeMap<String, String>,
+    /// Removed ids whose mirror isn't cleaned yet: not reused (ADR 0032).
+    removing: std::collections::BTreeSet<String>,
+    /// `removed.json` could not be read at start.
+    removed_unreadable: bool,
     /// Origins and transcript keys (`Link`) share this counter, so an origin is also the
     /// key of its user message.
     next_origin: u64,
@@ -945,6 +953,8 @@ impl App {
             run: ulid::Ulid::generate().to_string(),
             removed: Default::default(),
             removed_names: BTreeMap::new(),
+            removing: Default::default(),
+            removed_unreadable: false,
             next_origin: 1,
             quit_armed: false,
             pending_g: false,
@@ -1095,6 +1105,7 @@ impl App {
                 );
                 self.test_model(&id)
             }
+            Event::ModelRemoved(id) => self.removed(&id),
             Event::Compacted {
                 id,
                 key,
@@ -1117,9 +1128,25 @@ impl App {
                 }
                 vec![]
             }
-            Event::Report(text)
-            | Event::Tested(text)
-            | Event::WorktreesDone { report: text, .. } => {
+            Event::WorktreesDone {
+                ids,
+                failed,
+                report,
+            } => {
+                self.push("roundtable", report, LineKind::Info);
+                for id in ids {
+                    if !failed.contains(&id) {
+                        self.removing.remove(&id);
+                    } else if self.removing.contains(&id) {
+                        let why = format!(
+                            "`{id}` can't be reused until `/worktrees clean {id}` succeeds"
+                        );
+                        self.push("roundtable", why, LineKind::Error);
+                    }
+                }
+                vec![]
+            }
+            Event::Report(text) | Event::Tested(text) => {
                 self.push("roundtable", text, LineKind::Info);
                 vec![]
             }

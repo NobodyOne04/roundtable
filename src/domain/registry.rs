@@ -525,6 +525,7 @@ pub fn add_model(text: &str, new: &NewModel) -> Result<String, String> {
     if doc.get("model").is_none() {
         doc["model"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
     }
+    unselected(&doc, &new.id)?;
     let models = doc["model"]
         .as_array_of_tables_mut()
         .ok_or("`model` is not a list of [[model]] tables")?;
@@ -642,6 +643,7 @@ pub fn add_cli(text: &str, new: &NewCli) -> Result<String, String> {
     if doc.get("model").is_none() {
         doc["model"] = toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new());
     }
+    unselected(&doc, &new.id)?;
     let models = doc["model"]
         .as_array_of_tables_mut()
         .ok_or("`model` is not a list of [[model]] tables")?;
@@ -662,10 +664,23 @@ pub fn add_cli(text: &str, new: &NewCli) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
+/// Refuses while the file's `default` or `writer` names `id`: an entry added under it would
+/// get that role without anyone choosing it, and a removed one would leave it to be taken
+/// over (ADR 0031, 0032).
+fn unselected(doc: &toml_edit::DocumentMut, id: &str) -> Result<(), String> {
+    for key in ["default", "writer"] {
+        if doc.get(key).and_then(|v| v.as_str()) == Some(id) {
+            return Err(format!("`{key}` names `{id}`: change that first"));
+        }
+    }
+    Ok(())
+}
+
 /// Removes model `id`'s `[[model]]` table, keeping the rest of the file and its comments
 /// (ADR 0032). The whole result is checked by the caller, all or nothing.
 pub fn remove_model(text: &str, id: &str) -> Result<String, String> {
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    unselected(&doc, id)?;
     let models = doc
         .get_mut("model")
         .and_then(|m| m.as_array_of_tables_mut())

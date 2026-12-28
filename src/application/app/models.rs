@@ -94,17 +94,41 @@ impl App {
         self.removed = identities;
     }
 
-    /// `/model remove <id>` (ADR 0032): refused while the model is in use. The removal writes a
-    /// tombstone, so grants of the removed identity do not come back on resume (ADR 0029).
+    /// `removed.json` exists but can't be read: which grants are dead is unknown, so none are
+    /// restored and no removal is recorded over it (ADR 0032, fail closed).
+    pub fn removed_unreadable(&mut self, why: String) {
+        self.removed_unreadable = true;
+        self.push(
+            "roundtable",
+            format!(
+                "removed.json can't be read ({why}): /resume restores no thread grants and \
+                 /model remove is off. Fix or delete the file, then restart"
+            ),
+            LineKind::Error,
+        );
+    }
+
+    /// Whether the saved `writer` or `default` names `id`, even while that does nothing
+    /// (a disabled or missing entry).
+    fn selected(&self, id: &str) -> bool {
+        [&self.registry.default, &self.registry.writer]
+            .iter()
+            .any(|s| s.as_deref() == Some(id))
+    }
+
+    /// `/model remove <id>` (ADR 0032): refused while the model is in use. Only asks for the
+    /// file edit; `removed` does the rest once it is written.
     pub(super) fn remove_model(&mut self, id: &str) -> Vec<Effect> {
-        let Some(identity) = self.registry.get(id).map(|p| p.identity.clone()) else {
+        if self.registry.get(id).is_none() {
             self.push("roundtable", format!("no model `{id}`"), LineKind::Error);
             return vec![];
-        };
+        }
         let talk = &self.registry.talk;
-        let in_use = if self.registry.default() == Some(id) {
+        let in_use = if self.removed_unreadable {
+            Some("removed.json can't be read, so the removal can't be recorded")
+        } else if self.registry.default.as_deref() == Some(id) {
             Some("it is the default: /model use another first")
-        } else if self.registry.writer() == Some(id) {
+        } else if self.registry.writer.as_deref() == Some(id) {
             Some("it is the writer: name another writer first")
         } else if talk
             .allow
@@ -125,6 +149,17 @@ impl App {
             );
             return vec![];
         }
+        vec![Effect::EditRegistry(FileEdit::Remove(id.into()))]
+    }
+
+    /// The file no longer has `id` (ADR 0032). The removal writes a tombstone, so grants of the
+    /// removed identity do not come back on resume (ADR 0029). The id stays reserved until its
+    /// mirror is cleaned.
+    pub(super) fn removed(&mut self, id: &str) -> Vec<Effect> {
+        let Some(identity) = self.registry.get(id).map(|p| p.identity.clone()) else {
+            return vec![];
+        };
+        self.removing.insert(id.to_string());
         let mut next = self.registry.clone();
         next.participants.retain(|p| p.id != id);
         let checks = self.checks.clone();
@@ -147,7 +182,6 @@ impl App {
         effects.push(tombstone);
         self.removed.insert(identity);
         effects.push(Effect::SaveRemoved(self.removed.clone()));
-        effects.push(Effect::EditRegistry(FileEdit::Remove(id.into())));
         // Its mirror goes too (ADR 0032): the same cleanup as `/worktrees clean <id>`, which
         // skips a mirror that is still busy.
         effects.push(Effect::Worktrees {
@@ -443,6 +477,14 @@ impl App {
                 if self.registry.get(&id).is_some() {
                     return retry(self, format!("`{id}` exists already"));
                 }
+                if self.selected(&id) {
+                    let why = format!("`{id}` is still named as the writer or default");
+                    return retry(self, why);
+                }
+                if self.removing.contains(&id) {
+                    let why = format!("`{id}` is reserved until its mirror is cleaned");
+                    return retry(self, why);
+                }
                 if crate::registry::RESERVED.contains(&id.as_str()) {
                     return retry(self, format!("`{id}` is reserved"));
                 }
@@ -547,7 +589,12 @@ impl App {
                         format!("{cmd}-{n}")
                     }
                 })
-                .find(|id| self.registry.get(id).is_none())
+                // Never an id a saved selector or an unfinished removal still holds.
+                .find(|id| {
+                    self.registry.get(id).is_none()
+                        && !self.selected(id)
+                        && !self.removing.contains(id)
+                })
                 .unwrap_or_default();
             self.push("roundtable", format!("adding {id}…"), LineKind::Info);
             return vec![Effect::EditRegistry(FileEdit::AddCli(

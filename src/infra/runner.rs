@@ -128,11 +128,10 @@ pub fn prepare(outside_repo: bool) -> Result<Prepared> {
         Err(why) => (Registry::empty(), Checks::new(), Some(why)),
     };
     let mut app = App::new(registry, checks.clone());
-    // Removed models' identities, from every thread (ADR 0032); unreadable means none.
-    if let Ok(bytes) = fs::read(root.join("removed.json"))
-        && let Ok(identities) = serde_json::from_slice(&bytes)
-    {
-        app.load_removed(identities);
+    // Removed models' identities, from every thread (ADR 0032).
+    match read_removed(&root) {
+        Ok(identities) => app.load_removed(identities),
+        Err(why) => app.removed_unreadable(why),
     }
     // The last known plan limits (ADR 0014); a missing or unreadable file just means none.
     if let Ok(bytes) = fs::read(root.join("limits.json"))
@@ -166,6 +165,15 @@ pub fn prepare(outside_repo: bool) -> Result<Prepared> {
     }
 
     Ok(Prepared { app, runtime })
+}
+
+/// The denylist in `removed.json`; no file means nothing was removed yet.
+fn read_removed(root: &Path) -> Result<std::collections::BTreeSet<String>, String> {
+    match fs::read(root.join("removed.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 /// Hands the terminal to another program: what `ratatui::init` and bracketed paste set up,
@@ -486,8 +494,8 @@ impl Runtime {
             FileEdit::Remove(id) => {
                 return registry::remove_model(&text, id)
                     .and_then(|text| Registry::parse(&text).map(|_| text))
-                    .map_err(|e| format!("{id} not removed, nothing written: {e}"))
-                    .and_then(|text| self.write_models(text));
+                    .and_then(|text| self.write_models(text))
+                    .map_err(|e| format!("{id} not removed, nothing written: {e}"));
             }
             FileEdit::Talk(on) => registry::set_talk_enabled(&text, *on),
             FileEdit::Allow { from, targets } => registry::set_allow(&text, from, targets),
