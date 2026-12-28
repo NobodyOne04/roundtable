@@ -135,16 +135,18 @@ impl App {
             );
             return vec![];
         }
+        // Settled in the old thread; before the lines go, so its note goes with them.
+        let handoff = self.handoff_cancel();
         self.lines.clear();
         self.scroll = 0;
         self.read_only = None;
         self.archived = false;
-        self.handoff = None;
         self.grants.clear();
         self.briefed.clear();
         // Settled in the old thread, before it closes (ADR 0039).
         let mut effects = self.end_dialogues("the thread was cleared", "refused");
         self.asks.forget_thread();
+        effects.extend(handoff);
         effects.push(Effect::NewThread);
         for seat in &mut self.seats {
             seat.session = None;

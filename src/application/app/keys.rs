@@ -143,6 +143,7 @@ impl App {
         self.quitting = true;
         // Queued asks are settled, not left open: the session is closing (ADR 0035, 13).
         let mut effects = self.end_dialogues("session closing", "refused");
+        effects.extend(self.handoff_cancel());
         let ids: Vec<String> = self.seats.iter().map(|s| s.id.clone()).collect();
         for id in ids {
             effects.extend(self.revoke_approvals(&id, "cancelled", "roundtable is quitting"));
