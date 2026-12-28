@@ -6,6 +6,10 @@ impl App {
     pub(super) fn submit(&mut self) -> Vec<Effect> {
         let mut input = std::mem::take(&mut self.input);
         self.scroll = 0;
+        // A `/model add` question is open: this line answers it (ADR 0022).
+        if self.adding.is_some() {
+            return self.add_answer(input.trim());
+        }
         // An archived thread takes no new message (ADR 0035, decision 13).
         if self.archived && !input.trim().starts_with('/') {
             self.push(
@@ -14,10 +18,6 @@ impl App {
                 LineKind::Error,
             );
             return vec![];
-        }
-        // A `/model add` question is open: this line answers it (ADR 0022).
-        if self.adding.is_some() {
-            return self.add_answer(input.trim());
         }
         // A handoff question is open: this line answers it (ADR 0020).
         if matches!(

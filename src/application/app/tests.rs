@@ -1207,6 +1207,85 @@ fn a_finished_or_refused_handoff_settles_once() {
     });
 }
 
+/// `past_thread`, resumed with its ask still open: archived.
+fn archived_thread() -> (App, Vec<transcript::EventLine>) {
+    let mut a = App::default();
+    reload(&mut a, &format!("{DEFAULT_FILE}{LLAMA}"));
+    let mut history = past_thread(&a);
+    history[3].payload = json!({"type":"ASK","run":"A","ask":1,"status":"sent","prompt":"review"});
+    a.resume("past".into(), &history, &BTreeMap::new(), None);
+    assert!(a.archived);
+    (a, history)
+}
+
+#[test]
+fn an_archived_thread_starts_no_compaction() {
+    let (mut a, _) = archived_thread();
+    for line in ["/compact llama", "/compact"] {
+        let effects = type_line(&mut a, line);
+        assert!(effects.is_empty(), "{line}: {effects:?}");
+        assert_eq!(
+            last_text(&a),
+            "this thread is archived: /clear starts a new one"
+        );
+    }
+    // `/clear` leaves the archive: the next thread compacts.
+    type_line(&mut a, "/clear");
+    exchange(&mut a, "hi", "hello");
+    let effects = type_line(&mut a, "/compact llama");
+    assert!(effects.iter().any(|e| matches!(e, Effect::Compact { .. })));
+}
+
+#[test]
+fn an_archived_thread_asks_no_handoff_question() {
+    let (mut a, _) = archived_thread();
+    for line in ["/handoff codex", "/handoff codex raw"] {
+        assert!(type_line(&mut a, line).is_empty(), "{line}");
+        assert!(a.handoff.is_none(), "{line}");
+        assert_eq!(
+            last_text(&a),
+            "this thread is archived: /clear starts a new one"
+        );
+    }
+    type_line(&mut a, "/clear");
+    assert_eq!(
+        type_line(&mut a, "/handoff codex"),
+        [Effect::HandoffEntries]
+    );
+}
+
+#[test]
+fn an_archived_thread_keeps_viewing_and_switching() {
+    let (mut a, _) = archived_thread();
+    assert!(a.lines.iter().any(|l| l.text == "q1"), "history is shown");
+    assert!(matches!(
+        type_line(&mut a, "/log")[..],
+        [Effect::OpenLog { .. }]
+    ));
+    assert_eq!(type_line(&mut a, "/resume"), [Effect::Resume(None)]);
+    assert_eq!(
+        type_line(&mut a, "/resume 1"),
+        [Effect::Resume(Some("1".into()))]
+    );
+    assert_eq!(type_line(&mut a, "/clear"), [Effect::NewThread]);
+    assert!(!type_line(&mut a, "hello").is_empty());
+}
+
+/// `/model add` is about the registry, not the thread: its questions take their answers.
+#[test]
+fn an_archived_thread_takes_answers_to_model_add() {
+    let (mut a, _) = archived_thread();
+    type_line(&mut a, "/model add");
+    let before = a.lines.len();
+    type_line(&mut a, "nonsense");
+    assert!(
+        a.lines[before..]
+            .iter()
+            .all(|l| !l.text.starts_with("this thread is archived")),
+        "the question could not be answered"
+    );
+}
+
 const LLAMA: &str = "\n[[model]]\nid = \"llama\"\nkind = \"openai\"\nbase_url = \"http://localhost:11434/v1\"\nmodel = \"llama3.3\"\nkey = \"env:LLAMA_KEY\"\n";
 
 /// A chat start: participant id, history sent, prompt.

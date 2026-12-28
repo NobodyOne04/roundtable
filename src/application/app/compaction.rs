@@ -13,6 +13,13 @@ impl App {
         if self.read_only.is_some() {
             return fail(self, "this thread is read-only here".into());
         }
+        // ADR 0035, decision 13: nothing new starts in an archived thread.
+        if self.archived {
+            return fail(
+                self,
+                "this thread is archived: /clear starts a new one".into(),
+            );
+        }
         let targets: Vec<crate::registry::Participant> = match only {
             Some(id) => match self.registry.get(id) {
                 None => return fail(self, format!("no model `{id}`")),
