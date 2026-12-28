@@ -348,11 +348,10 @@ impl App {
     /// the user sent meanwhile). A model that can't take it settles the handoff `failed`.
     pub(super) fn handoff_turn(&mut self, id: &str, prompt: String, key: u64) -> Vec<Effect> {
         let effects = self.deliver(id, prompt, false, key);
-        let taken = self
-            .seats
-            .iter()
-            .find(|s| s.id == id)
-            .is_some_and(|s| s.busy || s.queue.iter().any(|q| q.origin == key));
+        let taken =
+            self.seats.iter().find(|s| s.id == id).is_some_and(|s| {
+                s.busy && s.origin == key || s.queue.iter().any(|q| q.origin == key)
+            });
         if taken {
             effects
         } else {
@@ -408,11 +407,65 @@ impl App {
         }
     }
 
+    /// Esc, `x`, quit and `/clear`: terminal at once, so a late completion finds no handoff.
+    pub(super) fn handoff_cancel(&mut self) -> Vec<Effect> {
+        match self.handoff.as_ref().map(|h| &h.stage) {
+            Some(Stage::Reading | Stage::Confirm(_)) => {
+                self.handoff_drop("handoff cancelled".into())
+            }
+            _ => self.handoff_settle("interrupted", None),
+        }
+    }
+
+    /// After a registry change: a committed handoff whose summarizer or target was disabled,
+    /// removed or repointed ends now. Waiting for its turn would miss a queued one, which the
+    /// change drops, and a model switched off and on again.
+    pub(super) fn handoff_recheck(&mut self) -> Vec<Effect> {
+        let Some(h) = self
+            .handoff
+            .as_ref()
+            .filter(|h| !matches!(h.stage, Stage::Reading | Stage::Confirm(_)))
+        else {
+            return vec![];
+        };
+        let gone = |id: &str, identity: &str| {
+            !self
+                .registry
+                .get(id)
+                .is_some_and(|p| p.enabled && p.identity == identity)
+        };
+        // `raw` has no summarizer model: the user is.
+        let who = if h.raw.is_none() && gone(&h.summarizer, &h.summarizer_identity) {
+            &h.summarizer
+        } else if gone(&h.target, &h.target_identity) {
+            &h.target
+        } else {
+            return vec![];
+        };
+        let why = format!("{who} was disabled or repointed");
+        self.handoff_settle("blocked", Some(why))
+    }
+
     /// Ends the handoff with its one `settle` line.
     pub(super) fn handoff_settle(&mut self, status: &str, reason: Option<String>) -> Vec<Effect> {
         let Some(h) = self.handoff.take() else {
             return vec![];
         };
+        // A summary cut short stays one collapsed line, like a finished one.
+        if h.stage == Stage::Summary
+            && let Some(i) = self
+                .seats
+                .iter()
+                .find(|s| s.id == h.summarizer && s.busy && s.origin == h.key)
+                .and_then(|s| s.reply)
+        {
+            self.lines[i].kind = LineKind::Handoff;
+            self.lines[i].who = format!("{} → {} (handoff summary)", h.summarizer, h.target);
+        }
+        // Its turn still waiting in a queue never goes out.
+        for seat in &mut self.seats {
+            seat.queue.retain(|q| q.origin != h.key);
+        }
         let shown = match &reason {
             Some(why) => format!("handoff {} → {}: {status} ({why})", h.summarizer, h.target),
             None => format!("handoff {} → {}: {status}", h.summarizer, h.target),

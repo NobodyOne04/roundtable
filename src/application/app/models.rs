@@ -686,6 +686,7 @@ impl App {
         if off {
             effects.extend(self.talk_off());
         }
+        effects.extend(self.handoff_recheck());
         self.checks = checks;
         if announce {
             for note in notes {

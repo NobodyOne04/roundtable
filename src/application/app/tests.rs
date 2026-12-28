@@ -865,12 +865,12 @@ fn a_repointed_target_blocks_the_handoff_and_keeps_the_default() {
     );
     let repointed = crate::registry::DEFAULT_FILE
         .replace("cmd = \"codex\"\n", "cmd = \"codex\"\nmodel = \"other\"\n");
-    reload(&mut app, &repointed);
+    let settled = reload(&mut app, &repointed);
     app.update(agent("claude", PEvent::TextDelta("summary".into())));
     let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
     assert!(turn_prompt(&effects, "codex").is_none());
     assert!(
-        records(&effects)
+        records(&settled)
             .iter()
             .any(|e| e.kind == transcript::Kind::Settle && e.payload["handoff"] == "blocked")
     );
@@ -925,6 +925,286 @@ fn a_raw_handoff_always_asks_and_no_sends_nothing() {
         app.lines.last().unwrap().text,
         "wait for replies to finish, or Esc"
     );
+}
+
+/// A handoff to codex with claude's summary turn running.
+fn summary_running() -> App {
+    let mut a = App::default();
+    type_line(&mut a, "/handoff codex");
+    let entries = vec![entry(&a, "user", &["claude"], "fix parser")];
+    let e = a.update(Event::HandoffEntries(Ok(entries)));
+    let e = saved(&mut a, e);
+    assert!(turn_prompt(&e, "claude").is_some());
+    a.update(agent("claude", PEvent::TextDelta("summary".into())));
+    a
+}
+
+#[test]
+fn esc_stops_handoff_even_with_completion_in_queue() {
+    let mut a = summary_running();
+    let esc = a.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(esc.contains(&Effect::CancelTurns));
+    let effects = a.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(
+        started(&effects).is_empty(),
+        "unexpected dispatch: {:?}",
+        started(&effects)
+    );
+    assert_eq!(a.registry.default(), Some("claude"));
+    assert!(
+        a.lines.iter().any(|l| l.kind == LineKind::Handoff),
+        "the cut summary stays one collapsed line"
+    );
+}
+
+#[test]
+fn repoint_after_target_started() {
+    let mut a = summary_running();
+    let e = a.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(started(&e), ["codex"]);
+    let effects = reload(
+        &mut a,
+        &DEFAULT_FILE.replace("cmd = \"codex\"", "cmd = \"codex\"\nmodel = \"new-model\""),
+    );
+    assert!(effects.iter().any(|e| matches!(e, Effect::CancelTurn(_))));
+    a.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    assert_eq!(a.registry.default(), Some("claude"));
+}
+
+#[test]
+fn queue_handoff_settlement() {
+    let mut a = summary_running();
+    assert_eq!(started(&type_line(&mut a, "@codex unrelated")), ["codex"]);
+    a.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(!a.seat_mut("codex").unwrap().queue.is_empty());
+    a.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    a.update(agent("codex", PEvent::Done(Outcome::Interrupted)));
+    assert!(a.handoff.is_none(), "queued handoff stuck");
+}
+
+/// How far a committed handoff got before something happened to it.
+#[derive(Debug, Clone, Copy)]
+enum Reached {
+    Saving,
+    Summary,
+    Dispatch,
+    /// The summary waits behind claude's unrelated turn.
+    SummaryQueued,
+    /// The dispatch waits behind codex's unrelated turn.
+    DispatchQueued,
+}
+
+/// A handoff taken that far, with everything it emitted.
+fn handoff_at(reached: Reached) -> (App, Vec<Effect>) {
+    let mut a = App::default();
+    type_line(&mut a, "/handoff codex");
+    if matches!(reached, Reached::SummaryQueued) {
+        type_line(&mut a, "@claude unrelated");
+    }
+    let entries = vec![entry(&a, "user", &["claude"], "fix parser")];
+    let mut all = a.update(Event::HandoffEntries(Ok(entries)));
+    if matches!(reached, Reached::Saving) {
+        return (a, all);
+    }
+    all = saved(&mut a, all);
+    if matches!(reached, Reached::Dispatch | Reached::DispatchQueued) {
+        if matches!(reached, Reached::DispatchQueued) {
+            type_line(&mut a, "@codex unrelated");
+        }
+        all.extend(a.update(agent("claude", PEvent::Done(Outcome::Complete))));
+    }
+    (a, all)
+}
+
+/// Every running or queued turn reports success, late ones included.
+fn complete_all(a: &mut App) -> Vec<Effect> {
+    let mut all = vec![];
+    for _ in 0..3 {
+        let busy: Vec<String> = a
+            .seats
+            .iter()
+            .filter(|s| s.busy)
+            .map(|s| s.id.clone())
+            .collect();
+        for id in busy {
+            all.extend(a.update(agent(&id, PEvent::Done(Outcome::Complete))));
+        }
+    }
+    all
+}
+
+/// The handoff's `settle` lines, each checked to hang off the intent.
+fn settlements(effects: &[Effect]) -> Vec<String> {
+    let intent = effects.iter().find_map(|e| match e {
+        Effect::Record { event, link, .. } if event.payload.get("handoff").is_some() => {
+            (event.kind == transcript::Kind::Status).then_some(link.key)
+        }
+        _ => None,
+    });
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Record { event, link, .. }
+                if event.kind == transcript::Kind::Settle
+                    && event.payload.get("handoff").is_some() =>
+            {
+                assert_eq!(Some(link.turn), intent);
+                event.payload["handoff"].as_str().map(str::to_string)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// One settlement over the whole sequence, nothing sent afterwards, default unmoved, and
+/// the next handoff starts.
+fn ends_once(reached: Reached, what: &str, status: &str, act: impl Fn(&mut App) -> Vec<Effect>) {
+    let case = format!("{what} at {reached:?}");
+    let (mut a, mut all) = handoff_at(reached);
+    all.extend(act(&mut a));
+    let settled_at = all.len();
+    let after = complete_all(&mut a);
+    assert!(
+        !after.iter().any(|e| matches!(
+            e,
+            Effect::StartTurn { prompt, .. } if prompt.contains("handoff")
+        )),
+        "{case}: sent after it ended"
+    );
+    all.extend(after);
+    // The intent's write reporting back late starts nothing either.
+    if matches!(reached, Reached::Saving) {
+        let key = all.iter().find_map(|e| match e {
+            Effect::Record { event, link, .. } if event.payload.get("handoff").is_some() => {
+                Some(link.key)
+            }
+            _ => None,
+        });
+        let late = a.update(Event::HandoffSaved(key.expect("the intent")));
+        assert!(started(&late).is_empty(), "{case}");
+        all.extend(late);
+    }
+    assert_eq!(settlements(&all), [status], "{case}");
+    assert!(
+        settlements(&all[..settled_at]) == [status],
+        "{case}: settled only by a late turn"
+    );
+    assert_eq!(a.registry.default(), Some("claude"), "{case}");
+    reload(&mut a, DEFAULT_FILE);
+    assert_eq!(
+        type_line(&mut a, "/handoff codex"),
+        [Effect::HandoffEntries],
+        "{case}: the next handoff"
+    );
+}
+
+#[test]
+fn a_cancelled_handoff_settles_once_and_stays_cancelled() {
+    use Reached::*;
+    for at in [Saving, Summary, Dispatch, SummaryQueued, DispatchQueued] {
+        ends_once(at, "Esc", "interrupted", |a| {
+            a.update(key(KeyCode::Esc, KeyModifiers::NONE))
+        });
+        // `x` is a Normal mode key; Esc would already have cancelled.
+        ends_once(at, "x", "interrupted", |a| {
+            a.focus = Focus::Chat;
+            a.update(key(KeyCode::Char('x'), KeyModifiers::NONE))
+        });
+    }
+    // `/clear` waits for running replies: only an unsaved intent can meet it.
+    ends_once(Saving, "/clear", "interrupted", |a| type_line(a, "/clear"));
+}
+
+#[test]
+fn a_handoff_whose_model_changed_settles_blocked_once() {
+    use Reached::*;
+    let codex = |to: &str| DEFAULT_FILE.replace("cmd = \"codex\"\n", to);
+    let changes = [
+        (
+            "target repointed",
+            codex("cmd = \"codex\"\nmodel = \"other\"\n"),
+        ),
+        (
+            "target disabled",
+            DEFAULT_FILE.replace(
+                "role = \"reviewer\"\nenabled = true",
+                "role = \"reviewer\"\nenabled = false",
+            ),
+        ),
+        (
+            "target removed",
+            crate::registry::remove_model(DEFAULT_FILE, "codex")
+                .unwrap()
+                .replace("claude = [\"codex\"], codex = []", "claude = []"),
+        ),
+        (
+            "summarizer repointed",
+            DEFAULT_FILE.replace(
+                "cmd = \"claude\"\n",
+                "cmd = \"claude\"\nmodel = \"other\"\n",
+            ),
+        ),
+    ];
+    for at in [Saving, Summary, Dispatch, SummaryQueued, DispatchQueued] {
+        for (what, file) in &changes {
+            assert_ne!(file, DEFAULT_FILE, "{what}");
+            ends_once(at, what, "blocked", |a| reload(a, file));
+            // Switched back before the old turn reports: still over.
+            ends_once(at, what, "blocked", |a| {
+                let mut effects = reload(a, file);
+                effects.extend(reload(a, DEFAULT_FILE));
+                effects
+            });
+        }
+    }
+}
+
+#[test]
+fn quit_settles_a_handoff_without_waiting_for_its_turn() {
+    use Reached::*;
+    for at in [Saving, Summary, Dispatch, SummaryQueued, DispatchQueued] {
+        let (mut a, mut all) = handoff_at(at);
+        all.extend(type_line(&mut a, "/exit"));
+        assert_eq!(settlements(&all), ["interrupted"], "{at:?}");
+        let after = complete_all(&mut a);
+        assert!(started(&after).is_empty(), "{at:?}");
+        all.extend(after);
+        assert_eq!(settlements(&all), ["interrupted"], "{at:?}");
+    }
+}
+
+#[test]
+fn a_finished_or_refused_handoff_settles_once() {
+    // Success, after the user's explicit `y`.
+    let mut a = App::default();
+    type_line(&mut a, "/handoff codex");
+    let entries = vec![entry(&a, "codex", &["user"], "claude never saw this")];
+    assert!(a.update(Event::HandoffEntries(Ok(entries))).is_empty());
+    let effects = type_line(&mut a, "y");
+    let mut all = saved(&mut a, effects);
+    all.extend(complete_all(&mut a));
+    assert_eq!(settlements(&all), ["complete"]);
+    assert_eq!(a.registry.default(), Some("codex"));
+    assert_eq!(
+        type_line(&mut a, "/handoff claude"),
+        [Effect::HandoffEntries]
+    );
+
+    for (at, id) in [(Reached::Summary, "claude"), (Reached::Dispatch, "codex")] {
+        ends_once(at, "turn failed", "failed", |a| {
+            a.update(agent(id, PEvent::Done(Outcome::Failed)))
+        });
+    }
+    // The target refuses, idle or busy with something else.
+    let refuse = |a: &mut App| {
+        a.checks.insert("codex".into(), Err("gone".into()));
+        a.update(agent("claude", PEvent::Done(Outcome::Complete)))
+    };
+    ends_once(Reached::Summary, "target refused", "failed", refuse);
+    ends_once(Reached::Summary, "busy target refused", "failed", |a| {
+        type_line(a, "@codex unrelated");
+        refuse(a)
+    });
 }
 
 const LLAMA: &str = "\n[[model]]\nid = \"llama\"\nkind = \"openai\"\nbase_url = \"http://localhost:11434/v1\"\nmodel = \"llama3.3\"\nkey = \"env:LLAMA_KEY\"\n";

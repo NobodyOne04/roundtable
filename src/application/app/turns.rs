@@ -466,18 +466,11 @@ impl App {
                 LineKind::Info,
             );
         }
-        // A handoff not started yet just goes; a running one settles `interrupted` when its
-        // turn reports back.
-        if self
-            .handoff
-            .as_ref()
-            .is_some_and(|h| matches!(h.stage, Stage::Reading | Stage::Confirm(_)))
-        {
-            self.handoff_drop("handoff cancelled".into());
-        }
+        let handoff = self.handoff_cancel();
         let mut any = false;
         // First, so the asks settled below wake no one (ADR 0039).
         let mut settled = self.end_dialogues("interrupted by you", "interrupted");
+        settled.extend(handoff);
         let ids: Vec<String> = self.seats.iter().map(|s| s.id.clone()).collect();
         for id in ids {
             settled.extend(self.revoke_approvals(&id, "cancelled", "the turn was cancelled"));
@@ -776,7 +769,10 @@ impl App {
         let line = seat.reply.take();
         let text = match line {
             Some(i) => {
-                self.lines[i].kind = LineKind::Reply(outcome);
+                // A cancelled handoff's summary was already collapsed (`handoff_settle`).
+                if self.lines[i].kind != LineKind::Handoff {
+                    self.lines[i].kind = LineKind::Reply(outcome);
+                }
                 // A handoff summary is one collapsed line; `Enter` expands it (ADR 0020).
                 if let Some((key, who)) = &summary
                     && *key == origin
