@@ -4454,6 +4454,30 @@ fn threads_report_numbers_rows_and_marks_other_checkouts() {
 }
 
 #[test]
+fn a_note_stays_a_note_in_the_log_and_on_resume() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    for (kind, status, mark, line) in [
+        ("NOTE", "shown", "(note)", LineKind::Info),
+        ("ASK", "sent", "(ask)", LineKind::Handoff),
+    ] {
+        let mut history = past_thread(&app);
+        history[3].payload = json!({"type": kind, "status": status, "prompt": "review"});
+        let log = crate::log::render("test", &history, |_| 0);
+        assert!(log.contains(&format!("> claude → codex {mark}")), "{log}");
+        app.resume("past".into(), &history, &BTreeMap::new(), None);
+        let shown = app.lines.iter().find(|l| l.text == "review").unwrap();
+        assert_eq!(shown.kind, line, "{kind}");
+        assert_eq!(
+            shown.who.ends_with("(note)"),
+            kind == "NOTE",
+            "{}",
+            shown.who
+        );
+    }
+}
+
+#[test]
 fn usage_report_shows_cost_and_estimates_only_when_there() {
     assert_eq!(
         usage_report("today", Err("no file".into())),

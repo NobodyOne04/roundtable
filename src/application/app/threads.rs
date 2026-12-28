@@ -231,11 +231,21 @@ impl App {
                 transcript::Kind::Handoff => {
                     let to = e.to.first().map(|p| p.id.as_str()).unwrap_or("?");
                     let depth = e.payload["depth"].as_u64().unwrap_or(1) as u32;
-                    let who = format!("{}{} → {to}", indent(depth), e.from.id);
+                    let mut who = format!("{}{} → {to}", indent(depth), e.from.id);
+                    // A NOTE looks as it did live: plain, and marked (ADR 0035).
+                    let note = e.payload["type"] == "NOTE";
+                    if note {
+                        who.push_str(" (note)");
+                    }
                     if e.payload["status"] == "blocked" {
                         self.push(&who, format!("blocked: {}", text("reason")), LineKind::Info);
                     } else {
-                        self.push(&who, text("prompt"), LineKind::Handoff);
+                        let kind = if note {
+                            LineKind::Info
+                        } else {
+                            LineKind::Handoff
+                        };
+                        self.push(&who, text("prompt"), kind);
                     }
                 }
                 // A dialogue that ended without its conclusion says why (ADR 0039).
