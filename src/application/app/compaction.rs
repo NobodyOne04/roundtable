@@ -107,9 +107,6 @@ impl App {
         let Some(seat) = self.seat_mut(id) else {
             return vec![];
         };
-        // What the summary cost counts whatever became of it (`/context`, `/usage`).
-        seat.thread_tokens.0 += usage.0;
-        seat.thread_tokens.1 += usage.1;
         // Only this run's result: `/clear`, `/resume` or a repoint since cancelled it, and
         // a later run may be under way.
         let Some((_, identity, covered)) = seat
@@ -126,6 +123,12 @@ impl App {
                 LineKind::Info,
             );
             return vec![];
+        }
+        // What this run cost counts even if it failed (`/context`); a run cancelled above
+        // belongs to another thread or destination (ADR 0033).
+        if let Some(seat) = self.seat_mut(id) {
+            seat.thread_tokens.0 += usage.0;
+            seat.thread_tokens.1 += usage.1;
         }
         let summary = match result {
             Ok(summary) => summary,

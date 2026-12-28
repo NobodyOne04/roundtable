@@ -705,6 +705,7 @@ impl App {
                     message: String::new(),
                     brief: None,
                     turn_identity: None,
+                    turn_model: None,
                     thread_tokens: (0, 0),
                     compaction: Compaction::default(),
                 });

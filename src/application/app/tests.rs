@@ -4639,3 +4639,109 @@ fn an_unreadable_denylist_restores_no_grants_and_refuses_removal() {
     assert!(type_line(&mut a, "/model remove llama").is_empty());
     assert!(a.registry.get("llama").is_some());
 }
+
+fn usage(input: u64, output: u64) -> PEvent {
+    PEvent::Usage {
+        input,
+        output,
+        cost_usd: None,
+        estimated: false,
+    }
+}
+
+#[test]
+fn a_turns_usage_belongs_to_the_model_that_ran_it() {
+    let mut app = App::default();
+    let config = |m: &str| {
+        DEFAULT_FILE.replace(
+            "role = \"lead\"",
+            &format!("role = \"lead\"\nmodel = \"{m}\""),
+        )
+    };
+    reload(&mut app, &config("first"));
+    let first = app.registry.get("claude").unwrap().identity.clone();
+
+    // A normal turn is counted, under its model.
+    type_line(&mut app, "go");
+    app.update(agent("claude", usage(5, 2)));
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(records(&effects)[0].payload["model"], "first");
+    assert_eq!(app.seat_mut("claude").unwrap().thread_tokens, (5, 2));
+
+    // Repointed while the turn runs: still the first model's and destination's usage.
+    type_line(&mut app, "again");
+    app.update(agent("claude", usage(7, 3)));
+    reload(&mut app, &config("second"));
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
+    let reply = records(&effects)[0];
+    assert_eq!(reply.payload["model"], "first");
+    assert_eq!(reply.from.identity.as_ref(), Some(&first));
+    assert_eq!((reply.tokens_in, reply.tokens_out), (Some(7), Some(3)));
+    assert_eq!(
+        app.seat_mut("claude").unwrap().thread_tokens,
+        (5, 2),
+        "the replacement isn't credited"
+    );
+}
+
+#[test]
+fn resume_counts_only_the_current_destinations_tokens() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    // One reply of the unchanged endpoint and one of an old one, 3 in and 1 out each.
+    let history = past_thread(&app);
+    app.resume("past".into(), &history, &BTreeMap::new(), None);
+    assert_eq!(app.seat_mut("llama").unwrap().thread_tokens, (3, 1));
+}
+
+#[test]
+fn only_the_current_compaction_run_is_counted() {
+    let mut app = App::default();
+    reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
+    exchange(&mut app, "hi", "hello");
+    type_line(&mut app, "/compact llama");
+    let stale = run_key(&app, "llama");
+    assert_ne!(stale, 0);
+    type_line(&mut app, "/clear");
+    app.update(compacted(stale, 7, Ok("old")));
+    assert_eq!(app.seat_mut("llama").unwrap().thread_tokens, (0, 0));
+
+    // A failed run of this thread still cost its tokens, and so does a good one.
+    exchange(&mut app, "hi", "hello");
+    for (result, total) in [(Err("cut off"), (100, 20)), (Ok("short"), (200, 40))] {
+        type_line(&mut app, "/compact llama");
+        let key = run_key(&app, "llama");
+        app.update(compacted(key, 7, result));
+        assert_eq!(app.seat_mut("llama").unwrap().thread_tokens, total);
+    }
+}
+
+#[test]
+fn different_providers_keep_their_own_plan_windows() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    for (id, percent) in [("claude", 20.0), ("codex", 21.0)] {
+        type_line(&mut app, &format!("@{id} go"));
+        app.update(agent(
+            id,
+            PEvent::Limits(crate::domain::limits::Limits {
+                five_hour: Some(crate::domain::limits::Window {
+                    used_percent: percent,
+                    resets_at: 500,
+                    blocked: false,
+                }),
+                weekly: None,
+                seen_at: 1,
+                limited_until: None,
+                identity: None,
+            }),
+        ));
+    }
+    let agents = app.cli_agents();
+    let agents: Vec<&str> = agents.iter().map(String::as_str).collect();
+    let report = crate::domain::limits::report(&agents, &app.shown_limits(), 2000, |_| 0);
+    assert!(
+        report.contains("5h 20%") && report.contains("5h 21%"),
+        "{report}"
+    );
+}

@@ -702,6 +702,8 @@ struct Seat {
     /// The identity the running turn was sent to. Its events belong to that destination,
     /// even if the registry changed meanwhile (ADR 0011).
     turn_identity: Option<String>,
+    /// The model the running turn was started with: its usage is that model's (ADR 0033).
+    turn_model: Option<String>,
     /// Tokens sent and received in this thread (for `/context`).
     thread_tokens: (u64, u64),
     compaction: Compaction,

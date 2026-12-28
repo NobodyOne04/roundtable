@@ -180,7 +180,10 @@ impl App {
                         who.push_str(" (draft)");
                     }
                     self.push(&who, text("text"), LineKind::Reply(outcome));
-                    if let Some(seat) = self.seat_mut(&e.from.id) {
+                    // Another destination's tokens are not this one's (ADR 0033).
+                    if same(&e.from)
+                        && let Some(seat) = self.seat_mut(&e.from.id)
+                    {
                         seat.thread_tokens.0 += e.tokens_in.unwrap_or(0);
                         seat.thread_tokens.1 += e.tokens_out.unwrap_or(0);
                     }
