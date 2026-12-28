@@ -8,7 +8,6 @@ impl App {
     pub(super) fn approval_requested(
         &mut self,
         id: &str,
-        identity: Option<String>,
         mut request: ApprovalRequest,
         link: Link,
     ) -> Vec<Effect> {
@@ -21,20 +20,32 @@ impl App {
         {
             request.rule = None;
         }
-        // A grant answers only the current writer: a turn still running after the writer moved
-        // on is asked again (ADR 0018).
-        let writer = self.registry.writer() == Some(id);
-        let grant = identity.as_ref().filter(|_| writer).and_then(|ident| {
-            self.grants
-                .iter()
-                .find(|g| {
-                    g.participant == id
-                        && &g.identity == ident
-                        && g.tool == request.tool
-                        && rule_covers(&g.rule, &request)
-                })
-                .cloned()
-        });
+        // Before any grant is looked at: a turn that lost its approvals is denied at once
+        // rather than given a card (ADR 0018).
+        let Some(identity) = self.approval_identity(id) else {
+            let cancelled = self.quitting || self.seats.iter().any(|s| s.id == id && s.cancelled);
+            let who = if cancelled { "cancelled" } else { "registry" };
+            let why = "this turn can no longer be approved";
+            self.push(
+                "roundtable",
+                format!("{id}: {} expired: {why}", request.summary),
+                LineKind::Info,
+            );
+            return vec![
+                self.approval_event(id, &request, "expired", who, None, link),
+                deny_expired(id, &request, why),
+            ];
+        };
+        let grant = self
+            .grants
+            .iter()
+            .find(|g| {
+                g.participant == id
+                    && g.identity == identity
+                    && g.tool == request.tool
+                    && rule_covers(&g.rule, &request)
+            })
+            .cloned();
         if let Some(grant) = grant {
             self.push(
                 "roundtable",
@@ -62,25 +73,6 @@ impl App {
                 ),
             ];
         }
-        // A turn still running after the writer moved on can't be allowed: denied now, logged
-        // as expired, rather than a card the owner can't answer while it waits (ADR 0018).
-        if !writer {
-            self.push(
-                "roundtable",
-                format!("{id}: {} expired: no longer the writer", request.summary),
-                LineKind::Info,
-            );
-            return vec![
-                Effect::AnswerApproval {
-                    id: id.into(),
-                    request_id: request.request_id.clone(),
-                    allow: false,
-                    input: request.input.clone(),
-                    message: "expired in roundtable: this model is no longer the writer".into(),
-                },
-                self.approval_event(id, &request, "expired", "registry", None, link),
-            ];
-        }
         let key = self.next_key();
         let text = card(&request, "waiting");
         self.push(&format!("{id} asks"), text, LineKind::Approval(key));
@@ -88,69 +80,68 @@ impl App {
             key,
             id: id.into(),
             request,
-            identity,
         });
         vec![]
     }
 
+    /// The one rule for who may be allowed anything (ADR 0018): the running turn's identity,
+    /// while that turn is writable, neither cancelled nor revoked, and still the writer's
+    /// current destination.
+    fn approval_identity(&self, id: &str) -> Option<String> {
+        let seat = self.seats.iter().find(|s| s.id == id)?;
+        let identity = seat.turn_identity.as_ref()?;
+        let live = seat.busy && seat.writable && !seat.cancelled && !seat.revoked && !self.quitting;
+        let current = self.registry.writer() == Some(id)
+            && self
+                .registry
+                .get(id)
+                .is_some_and(|p| &p.identity == identity);
+        (live && current).then(|| identity.clone())
+    }
+
     /// The owner's answer to the oldest waiting card (`y`, `a`, `n` after `Ctrl-A`).
     pub(super) fn answer_approval(&mut self, allow: bool, for_thread: bool) -> Vec<Effect> {
-        if self.approvals.is_empty() {
+        let Some(id) = self.approvals.first().map(|p| p.id.clone()) else {
             self.approving = false;
             return vec![];
-        }
+        };
+        // Every loss of the right revokes its cards at once; checked again so that a missed
+        // one still can't be allowed.
+        let Some(identity) = self.approval_identity(&id) else {
+            return self.revoke_approvals(&id, "registry", "this turn can no longer be approved");
+        };
         let p = self.approvals.remove(0);
-        // Bound to the destination that asked: a repointed participant gets no answer from
-        // a card shown for another.
-        let current = self.registry.get(&p.id).map(|x| x.identity.clone());
-        // Expired too when it is no longer the writer: only the writer edits (ADR 0017, 0018).
-        let repointed = current != p.identity || self.registry.writer() != Some(p.id.as_str());
-        let allow = allow && !repointed;
         let grant = (allow && for_thread)
             .then(|| p.request.rule.clone())
-            .flatten()
-            .zip(p.identity.clone());
-        if let Some((rule, identity)) = &grant {
+            .flatten();
+        if let Some(rule) = &grant {
             self.grants.push(Grant {
                 participant: p.id.clone(),
-                identity: identity.clone(),
+                identity,
                 tool: p.request.tool.clone(),
                 rule: rule.clone(),
                 key: p.key,
             });
         }
-        let state = match (repointed, allow, &grant) {
-            (true, ..) => "expired: the model was repointed or is no longer the writer".to_string(),
-            (_, true, Some((rule, _))) => {
-                format!("allowed in this thread: `{}({rule})`", p.request.tool)
-            }
-            (_, true, None) => "allowed once".to_string(),
+        let state = match (allow, &grant) {
+            (true, Some(rule)) => format!("allowed in this thread: `{}({rule})`", p.request.tool),
+            (true, None) => "allowed once".to_string(),
             _ => "denied".to_string(),
         };
         self.set_card(p.key, &card(&p.request, &state));
         let link = self.seat_link(&p.id);
         let decision = if allow { "allow" } else { "deny" };
-        let event_grant = grant.map(|(rule, _)| (p.request.tool.clone(), rule));
-        let mut effects = vec![
+        let event_grant = grant.map(|rule| (p.request.tool.clone(), rule));
+        let effects = vec![
             Effect::AnswerApproval {
                 id: p.id.clone(),
                 request_id: p.request.request_id.clone(),
                 allow,
                 input: p.request.input.clone(),
-                message: if repointed {
-                    "expired in roundtable: this model was repointed or stopped being the writer \
-                     before the answer"
-                        .into()
-                } else {
-                    "denied by the owner in roundtable".into()
-                },
+                message: "denied by the owner in roundtable".into(),
             },
             self.approval_event(&p.id, &p.request, decision, "you", event_grant, link),
         ];
-        if repointed {
-            effects.truncate(1);
-            effects.push(self.approval_event(&p.id, &p.request, "expired", "registry", None, link));
-        }
         self.approving = !self.approvals.is_empty();
         if self.approving {
             self.show_card();
@@ -158,22 +149,43 @@ impl App {
         effects
     }
 
-    /// A turn ended: its waiting requests can't be answered any more.
-    pub(super) fn expire_approvals(&mut self, id: &str) -> Vec<Effect> {
+    /// The running turn of `id` loses its approvals for good, whatever the registry says
+    /// later: its waiting cards expire and are denied (ADR 0018).
+    pub(super) fn revoke_approvals(&mut self, id: &str, who: &str, why: &str) -> Vec<Effect> {
+        if let Some(seat) = self.seat_mut(id) {
+            seat.revoked = true;
+        }
+        self.expire_approvals(id, who, why, true)
+    }
+
+    /// `id`'s waiting requests can't be answered any more. `deny` is off once the turn ended:
+    /// the answer could reach a new process started under the same id.
+    pub(super) fn expire_approvals(
+        &mut self,
+        id: &str,
+        who: &str,
+        why: &str,
+        deny: bool,
+    ) -> Vec<Effect> {
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.approvals)
             .into_iter()
             .partition(|p| p.id == id);
         self.approvals = kept;
         if self.approvals.is_empty() {
             self.approving = false;
+        } else if self.approving && !gone.is_empty() {
+            self.show_card();
         }
         let link = self.seat_link(id);
-        gone.iter()
-            .map(|p| {
-                self.set_card(p.key, &card(&p.request, "expired: the turn ended"));
-                self.approval_event(id, &p.request, "expired", "turn ended", None, link)
-            })
-            .collect()
+        let mut effects = vec![];
+        for p in gone {
+            self.set_card(p.key, &card(&p.request, &format!("expired: {why}")));
+            effects.push(self.approval_event(id, &p.request, "expired", who, None, link));
+            if deny {
+                effects.push(deny_expired(id, &p.request, why));
+            }
+        }
+        effects
     }
 
     /// `Ctrl-A`: the oldest waiting card gets the keys, selected and in view.
@@ -227,6 +239,22 @@ impl App {
         if let Some((tool, rule)) = grant {
             payload["grant"] = json!({ "tool": tool, "rule": rule });
         }
-        record(self.party(id), vec![], transcript::Kind::Approval, payload).linked(link)
+        record(
+            self.turn_party(id),
+            vec![],
+            transcript::Kind::Approval,
+            payload,
+        )
+        .linked(link)
+    }
+}
+
+fn deny_expired(id: &str, request: &ApprovalRequest, why: &str) -> Effect {
+    Effect::AnswerApproval {
+        id: id.into(),
+        request_id: request.request_id.clone(),
+        allow: false,
+        input: request.input.clone(),
+        message: format!("expired in roundtable: {why}"),
     }
 }

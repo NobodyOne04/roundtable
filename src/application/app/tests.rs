@@ -3544,12 +3544,11 @@ fn an_approval_never_reaches_a_repointed_participant() {
     let mut app = App::default();
     type_line(&mut app, "run it");
     app.update(agent("claude", bash("R1", "make", None)));
-    reload(
+    // The repoint itself denies and expires the card; nothing is left to answer.
+    let effects = reload(
         &mut app,
         &DEFAULT_FILE.replace("role = \"lead\"", "role = \"lead\"\nmodel = \"other\""),
     );
-    app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
-    let effects = app.update(key(KeyCode::Char('y'), KeyModifiers::NONE));
     assert_eq!(
         answers(&effects),
         [("R1".to_string(), false)],
@@ -3559,6 +3558,275 @@ fn an_approval_never_reaches_a_repointed_participant() {
         approval_payloads(&effects)
             .iter()
             .any(|p| p["decision"] == "expired")
+    );
+    app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    let effects = app.update(key(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert!(answers(&effects).is_empty());
+}
+
+const WRITER_MODEL: &str = "role = \"lead\"\nmodel = \"other\"";
+
+/// A writable claude turn with a `make:*` rule already granted for the thread.
+fn granted_turn() -> App {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    type_line(&mut app, "go");
+    app.update(agent("claude", bash("G", "make", Some("make:*"))));
+    app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    app.update(key(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert_eq!(app.grants.len(), 1);
+    insert_mode(&mut app);
+    app
+}
+
+/// Answering a card and `Esc` both leave Normal mode on: back to typing.
+fn insert_mode(app: &mut App) {
+    app.update(key(KeyCode::Char('i'), KeyModifiers::NONE));
+}
+
+fn esc() -> Event {
+    key(KeyCode::Esc, KeyModifiers::NONE)
+}
+
+/// Ctrl-A, then `a`: what would grant the oldest card, if one still waited.
+fn try_grant(app: &mut App) -> Vec<Effect> {
+    let mut effects = app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    effects.extend(app.update(key(KeyCode::Char('a'), KeyModifiers::NONE)));
+    effects
+}
+
+/// One deny and one `expired` record without a grant for each of `ids`, nothing else.
+fn assert_expired(effects: &[Effect], ids: &[&str]) {
+    let denied: Vec<_> = ids.iter().map(|id| (id.to_string(), false)).collect();
+    assert_eq!(answers(effects), denied);
+    let logged = approval_payloads(effects);
+    assert_eq!(logged.len(), ids.len(), "{logged:?}");
+    for p in logged {
+        assert_eq!(p["decision"], "expired");
+        assert!(p.get("grant").is_none(), "{p}");
+    }
+}
+
+#[test]
+fn no_grant_after_esc() {
+    let mut app = App::default();
+    type_line(&mut app, "go");
+    app.update(agent("claude", bash("R1", "make", Some("make:*"))));
+    assert!(app.update(esc()).contains(&Effect::CancelTurns));
+    let effects = try_grant(&mut app);
+    app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
+    assert!(
+        app.grants.is_empty() && !answers(&effects).iter().any(|(_, allow)| *allow),
+        "cancelled request granted"
+    );
+}
+
+#[test]
+fn late_approval_during_destination_change() {
+    let mut app = granted_turn();
+    let effects = reload(
+        &mut app,
+        &DEFAULT_FILE.replace("role = \"lead\"", WRITER_MODEL),
+    );
+    assert!(effects.iter().any(|e| matches!(e, Effect::CancelTurn(_))));
+    let effects = app.update(agent("claude", bash("R2", "make all", None)));
+    assert!(
+        !answers(&effects).iter().any(|(_, allow)| *allow),
+        "stale grant answered yes"
+    );
+}
+
+#[test]
+fn cancelling_expires_every_waiting_card_before_the_cancel() {
+    for cancel in [KeyCode::Esc, KeyCode::Char('x')] {
+        let mut app = App::default();
+        type_line(&mut app, "go");
+        for id in ["R1", "R2", "R3"] {
+            app.update(agent("claude", bash(id, "make", Some("make:*"))));
+        }
+        if cancel == KeyCode::Char('x') {
+            app.update(key(KeyCode::Tab, KeyModifiers::NONE));
+        }
+        let effects = app.update(key(cancel, KeyModifiers::NONE));
+        assert_expired(&effects, &["R1", "R2", "R3"]);
+        assert_eq!(effects.last(), Some(&Effect::CancelTurns));
+        assert!(app.approvals.is_empty() && !app.approving);
+        assert!(
+            app.lines
+                .iter()
+                .filter(|l| matches!(l.kind, LineKind::Approval(_)))
+                .all(|l| l.text.contains("expired"))
+        );
+        // Again, then the turn's end: nothing more is answered or logged.
+        let mut after = app.update(key(cancel, KeyModifiers::NONE));
+        after.extend(app.update(agent("claude", PEvent::Done(Outcome::Interrupted))));
+        assert!(answers(&after).is_empty() && approval_payloads(&after).is_empty());
+        assert!(app.grants.is_empty());
+    }
+}
+
+#[test]
+fn a_late_request_is_denied_at_once_whatever_took_the_right_away() {
+    let repointed = DEFAULT_FILE.replace("role = \"lead\"", WRITER_MODEL);
+    let disabled = DEFAULT_FILE.replacen("enabled = true", "enabled = false", 1);
+    for how in ["cancel", "quit", "repoint", "disable"] {
+        for command in ["make all", "rm -rf target"] {
+            let mut app = granted_turn();
+            match how {
+                "cancel" => drop(app.update(esc())),
+                "quit" => drop(app.quit()),
+                "repoint" => drop(reload(&mut app, &repointed)),
+                _ => drop(reload(&mut app, &disabled)),
+            }
+            let effects = app.update(agent("claude", bash("L", command, None)));
+            assert_expired(&effects, &["L"]);
+            assert!(app.approvals.is_empty(), "{how}: no card");
+            assert_eq!(app.grants.len(), 1, "{how}: the grant itself stays");
+        }
+    }
+}
+
+#[test]
+fn quitting_expires_waiting_cards_before_it_quits() {
+    let mut app = App::default();
+    type_line(&mut app, "go");
+    app.update(agent("claude", bash("R1", "make", None)));
+    let effects = app.quit();
+    assert_expired(&effects, &["R1"]);
+    assert_eq!(effects.last(), Some(&Effect::Quit));
+}
+
+#[test]
+fn changing_back_does_not_give_a_turn_its_approvals_back() {
+    let codex = DEFAULT_FILE.replacen("writer = \"claude\"", "writer = \"codex\"", 1);
+    let repointed = DEFAULT_FILE.replace("role = \"lead\"", WRITER_MODEL);
+    let disabled = DEFAULT_FILE.replacen("enabled = true", "enabled = false", 1);
+    let removed = "[[model]]\nid = \"codex\"\nkind = \"cli\"\ncmd = \"codex\"\n";
+    for (how, away) in [
+        ("writer", codex.as_str()),
+        ("identity", &repointed),
+        ("disable", &disabled),
+        ("remove", removed),
+    ] {
+        let mut app = granted_turn();
+        app.update(agent("claude", bash("W", "rm x", None)));
+        app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        let effects = reload(&mut app, away);
+        assert_expired(&effects, &["W"]);
+        assert!(!app.approving, "{how}");
+        if let Some(cancel) = effects
+            .iter()
+            .position(|e| matches!(e, Effect::CancelTurn(_)))
+        {
+            let deny = effects
+                .iter()
+                .position(|e| matches!(e, Effect::AnswerApproval { .. }))
+                .unwrap();
+            assert!(deny < cancel, "{how}");
+        }
+        reload(&mut app, DEFAULT_FILE);
+        let effects = app.update(agent("claude", bash("L", "make all", None)));
+        assert_expired(&effects, &["L"]);
+    }
+}
+
+#[test]
+fn a_queued_turn_gets_no_old_answer_and_can_be_approved() {
+    let mut app = App::default();
+    type_line(&mut app, "first");
+    type_line(&mut app, "second");
+    app.update(agent("claude", bash("R1", "make", None)));
+    let asked_by = app.seat_mut("claude").unwrap().delivery_key;
+    let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert_eq!(started(&effects), ["claude"]);
+    assert!(answers(&effects).is_empty(), "could reach the new process");
+    assert_eq!(approval_payloads(&effects)[0]["decision"], "expired");
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, Effect::Record { event, link, .. }
+        if event.kind == transcript::Kind::Approval && link.parent == asked_by))
+    );
+    app.update(agent("claude", bash("R2", "make", None)));
+    assert_eq!(app.approvals.len(), 1, "the new turn is eligible");
+}
+
+#[test]
+fn esc_on_a_focused_card_only_releases_it() {
+    let mut app = App::default();
+    type_line(&mut app, "go");
+    app.update(agent("claude", bash("R1", "make", None)));
+    app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    assert!(app.update(esc()).is_empty());
+    assert!(!app.approving && app.approvals.len() == 1);
+    app.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    let effects = app.update(key(KeyCode::Char('y'), KeyModifiers::NONE));
+    assert_eq!(answers(&effects), [("R1".to_string(), true)]);
+}
+
+#[test]
+fn a_read_only_turn_of_the_writer_cannot_create_a_grant() {
+    let mut app = App::default();
+    type_line(&mut app, "@all? look");
+    let effects = app.update(agent("claude", bash("R1", "make", Some("make:*"))));
+    assert_expired(&effects, &["R1"]);
+    try_grant(&mut app);
+    assert!(app.approvals.is_empty() && app.grants.is_empty());
+}
+
+#[test]
+fn a_grant_survives_a_cancel_and_a_resume_and_an_expired_record_grants_nothing() {
+    let mut app = granted_turn();
+    app.update(esc());
+    app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
+    insert_mode(&mut app);
+    type_line(&mut app, "again");
+    let allowed = app.update(agent("claude", bash("R1", "make all", None)));
+    assert_eq!(answers(&allowed), [("R1".to_string(), true)]);
+    app.update(agent(
+        "claude",
+        bash("W", "cargo test", Some("cargo test:*")),
+    ));
+    let expired = app.update(esc());
+    let identity = app.registry.get("claude").unwrap().identity.clone();
+    let line = |seq, event: &NewEvent| transcript::EventLine {
+        seq,
+        ts: 0,
+        turn: None,
+        parent: None,
+        from: event.from.clone(),
+        to: vec![],
+        kind: event.kind,
+        payload: event.payload.clone(),
+        tokens_in: None,
+        tokens_out: None,
+    };
+    let records = records(&expired);
+    let expired = records
+        .iter()
+        .find(|e| e.kind == transcript::Kind::Approval)
+        .unwrap();
+    assert_eq!(expired.from.identity.as_ref(), Some(&identity));
+    let mut grant = line(1, expired);
+    grant.payload = json!({"tool": "Bash", "decision": "allow", "who": "you",
+        "grant": {"tool": "Bash", "rule": "make:*"}});
+    let events = vec![grant, line(2, expired)];
+    app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
+    app.update(Event::Resumed {
+        title: "t".into(),
+        events,
+        sessions: BTreeMap::new(),
+        elsewhere: None,
+    });
+    assert_eq!(app.grants.len(), 1, "only the granted rule");
+    insert_mode(&mut app);
+    type_line(&mut app, "go");
+    let effects = app.update(agent("claude", bash("R2", "make all", None)));
+    assert_eq!(answers(&effects), [("R2".to_string(), true)]);
+    assert!(
+        app.update(agent("claude", bash("R3", "cargo test", None)))
+            .is_empty(),
+        "asked again"
     );
 }
 
@@ -3636,9 +3904,9 @@ fn grants_are_bound_to_the_participant_too() {
         &mut app,
         &two.replacen("writer = \"claude\"", "writer = \"twin\"", 1),
     );
-    // The twin's own turn, as its seat knows it: same destination, so same identity.
-    let identity = app.registry.get("twin").unwrap().identity.clone();
-    app.seat_mut("twin").unwrap().turn_identity = Some(identity);
+    // The twin's own turn: same destination, so same identity.
+    app.update(key(KeyCode::Char('i'), KeyModifiers::NONE));
+    type_line(&mut app, "@twin go");
     app.update(agent("twin", bash("R2", "make all", None)));
     assert_eq!(app.approvals.len(), 1, "the other participant is asked");
 }
