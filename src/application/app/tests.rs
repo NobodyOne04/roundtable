@@ -1537,6 +1537,169 @@ fn an_archived_thread_takes_answers_to_model_add() {
     );
 }
 
+/// `id`'s running turn ends with this error.
+fn fails(a: &mut App, id: &str, error: &str) -> Vec<Effect> {
+    let mut effects = a.update(agent(id, PEvent::Failed(error.into())));
+    effects.extend(a.update(agent(id, PEvent::Done(Outcome::Failed))));
+    effects
+}
+
+const REJECTED: &str = "model not found: gpt-x";
+
+#[test]
+fn a_rejected_model_takes_none_of_its_queued_messages() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    type_line(&mut a, "@codex first");
+    type_line(&mut a, "@codex second");
+    type_line(&mut a, "@codex third");
+    let effects = fails(&mut a, "codex", REJECTED);
+    assert!(a.seat_mut("codex").unwrap().model_failed.is_some());
+    assert!(
+        started(&effects).is_empty(),
+        "unavailable model started again"
+    );
+    assert_eq!(
+        deliveries(&effects),
+        [pair("blocked", "codex"), pair("blocked", "codex")]
+    );
+    assert!(a.seat_mut("codex").unwrap().queue.is_empty());
+}
+
+#[test]
+fn a_transient_failure_leaves_the_queued_message_to_run() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    type_line(&mut a, "@codex first");
+    type_line(&mut a, "@codex second");
+    let effects = fails(&mut a, "codex", "connection reset");
+    assert_eq!(started(&effects), ["codex"]);
+}
+
+#[test]
+fn a_replacement_identity_starts_available() {
+    let replaced = DEFAULT_FILE.replace("cmd = \"codex\"", "cmd = \"/opt/bin/codex\"");
+    let without = crate::registry::remove_model(DEFAULT_FILE, "codex")
+        .unwrap()
+        .replace("claude = [\"codex\"], codex = []", "claude = []");
+    for files in [vec![replaced], vec![without, DEFAULT_FILE.to_string()]] {
+        let mut a = App::default();
+        reload(&mut a, DEFAULT_FILE);
+        type_line(&mut a, "@codex first");
+        fails(&mut a, "codex", REJECTED);
+        assert!(started(&type_line(&mut a, "@codex again")).is_empty());
+        a.input.clear();
+        for file in &files {
+            reload(&mut a, file);
+        }
+        assert_eq!(started(&type_line(&mut a, "@codex hi")), ["codex"]);
+    }
+}
+
+#[test]
+fn a_late_rejection_is_not_the_replacements() {
+    let replaced = DEFAULT_FILE.replace("cmd = \"codex\"", "cmd = \"/opt/bin/codex\"");
+    let without = crate::registry::remove_model(DEFAULT_FILE, "codex")
+        .unwrap()
+        .replace("claude = [\"codex\"], codex = []", "claude = []");
+    // `model = ""` has the identity of no `model`, but is passed to the CLI.
+    let empty = DEFAULT_FILE.replace("cmd = \"codex\"", "cmd = \"codex\"\nmodel = \"\"");
+    // Changed, then back to the same identity, before the old turn ends.
+    for (before, between) in [
+        (DEFAULT_FILE, without.as_str()),
+        (DEFAULT_FILE, &replaced),
+        (&empty, DEFAULT_FILE),
+    ] {
+        let mut a = App::default();
+        reload(&mut a, before);
+        type_line(&mut a, "@codex first");
+        a.update(agent("codex", PEvent::Failed(REJECTED.into())));
+        reload(&mut a, between);
+        reload(&mut a, DEFAULT_FILE);
+        assert!(started(&type_line(&mut a, "@codex second")).is_empty());
+        let effects = a.update(agent("codex", PEvent::Done(Outcome::Failed)));
+        assert_eq!(started(&effects), ["codex"], "{between}");
+    }
+}
+
+/// The writer's held messages are drained too, not left behind the first refusal.
+#[test]
+fn held_messages_of_an_unavailable_writer_are_all_blocked() {
+    let mut a = waiting_edit("codex", "");
+    type_line(&mut a, "@codex another edit");
+    a.checks.insert("codex".into(), Err("gone".into()));
+    let effects = a.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    assert!(started(&effects).is_empty());
+    assert_eq!(
+        deliveries(&effects),
+        [pair("blocked", "codex"), pair("blocked", "codex")]
+    );
+    assert!(a.seat_mut("codex").unwrap().queue.is_empty());
+}
+
+#[test]
+fn a_queued_ask_to_a_rejected_model_is_refused_once() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    type_line(&mut a, "@codex first");
+    type_line(&mut a, "go");
+    ask(&mut a, 1, "claude", "codex");
+    let mut effects = fails(&mut a, "codex", REJECTED);
+    assert!(started(&effects).is_empty());
+    effects.extend(a.update(agent("claude", PEvent::Done(Outcome::Complete))));
+    let replies: Vec<&str> = records(&effects)
+        .into_iter()
+        .filter(|r| r.payload["type"] == "REPLY")
+        .filter_map(|r| r.payload["status"].as_str())
+        .collect();
+    assert_eq!(replies, ["refused"]);
+}
+
+/// A caller's continuation waits for its seat; the model is rejected before its turn comes.
+#[test]
+fn a_queued_conclusion_of_a_rejected_model_is_dropped_once() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    type_line(&mut a, "go");
+    ask(&mut a, 1, "claude", "codex");
+    a.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    type_line(&mut a, "@claude meanwhile");
+    step(&mut a, agent("codex", PEvent::Done(Outcome::Complete)));
+    assert!(
+        a.seat_mut("claude")
+            .unwrap()
+            .queue
+            .iter()
+            .any(|q| q.conclusion.is_some()),
+        "the continuation waits"
+    );
+    let effects = fails(&mut a, "claude", REJECTED);
+    assert!(started(&effects).is_empty());
+    let settled = records(&effects)
+        .into_iter()
+        .filter(|r| r.payload.get("dialogue").is_some())
+        .count();
+    assert_eq!(settled, 1);
+}
+
+/// A handoff's queued turn refused at dequeue still settles its intent.
+#[test]
+fn a_handoff_turn_refused_at_dequeue_settles_failed() {
+    let mut a = App::default();
+    type_line(&mut a, "/handoff codex");
+    type_line(&mut a, "@claude something else");
+    let entries = vec![entry(&a, "user", &["claude"], "hi")];
+    let effects = a.update(Event::HandoffEntries(Ok(entries)));
+    saved(&mut a, effects);
+    let effects = fails(&mut a, "claude", REJECTED);
+    assert!(a.handoff.is_none());
+    let settled: Vec<&str> = records(&effects)
+        .into_iter()
+        .filter_map(|r| r.payload["handoff"].as_str())
+        .collect();
+    assert_eq!(settled, ["failed"]);
+}
+
 const LLAMA: &str = "\n[[model]]\nid = \"llama\"\nkind = \"openai\"\nbase_url = \"http://localhost:11434/v1\"\nmodel = \"llama3.3\"\nkey = \"env:LLAMA_KEY\"\n";
 
 /// A chat start: participant id, history sent, prompt.

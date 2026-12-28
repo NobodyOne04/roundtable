@@ -704,8 +704,12 @@ impl App {
                 && let Some(seat) = self.seat_mut(&p.id)
             {
                 seat.model_failed = None;
+                seat.replaced = true;
             }
             if identity_changed && let Some(seat) = self.seat_mut(&p.id) {
+                // Another destination has not failed yet (ADR 0028).
+                seat.model_failed = None;
+                seat.replaced = true;
                 seat.session = None;
                 effects.extend(seat.forget());
             }
@@ -722,6 +726,8 @@ impl App {
             effects.extend(self.unseat(&id));
             // Coming back later is a fresh start, whatever it points to then.
             if let Some(seat) = self.seat_mut(&id) {
+                seat.model_failed = None;
+                seat.replaced = true;
                 seat.session = None;
                 effects.extend(seat.forget());
             }
@@ -740,6 +746,7 @@ impl App {
                     heard: false,
                     cancelled: false,
                     revoked: false,
+                    replaced: false,
                     last_error: None,
                     stderr_reason: None,
                     model_failed: None,

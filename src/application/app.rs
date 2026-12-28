@@ -669,6 +669,8 @@ struct Seat {
     /// The running turn lost its right to approvals: not given back if the registry changes
     /// back (ADR 0018).
     revoked: bool,
+    /// The entry was removed, repointed or its model changed under the running turn: its failure is the old one's.
+    replaced: bool,
     /// The rejection reason in the error that ended the running turn, if any (ADR 0028).
     last_error: Option<String>,
     /// The rejection reason in its failed CLI's stderr tail, the fallback.
