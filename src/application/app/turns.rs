@@ -304,6 +304,7 @@ impl App {
         seat.busy = true;
         seat.writable = writable;
         seat.turn_identity = Some(p.identity.clone());
+        seat.turn_model = p.model.clone();
         seat.origin = origin;
         seat.answering = None;
         seat.depth = 0;
@@ -732,6 +733,7 @@ impl App {
             .get(id)
             .filter(|p| matches!(p.adapter, crate::registry::Adapter::Cli(_)))
             .map(|p| p.identity.clone());
+        let destination = self.registry.get(id).map(|p| p.identity.clone());
         let Some(seat) = self.seat_mut(id) else {
             return vec![];
         };
@@ -755,7 +757,10 @@ impl App {
         }
         let origin = seat.origin;
         let usage = seat.usage;
-        if let Some((tokens_in, tokens_out, ..)) = usage {
+        // `/context` counts the current destination's tokens only, as `/resume` does (ADR 0033).
+        if let Some((tokens_in, tokens_out, ..)) = usage
+            && destination == seat.turn_identity
+        {
             seat.thread_tokens.0 += tokens_in;
             seat.thread_tokens.1 += tokens_out;
         }
@@ -766,6 +771,7 @@ impl App {
             parent: seat.delivery_key,
         };
         let prompt = seat.prompt.take();
+        let model = seat.turn_model.take();
         let line = seat.reply.take();
         let text = match line {
             Some(i) => {
@@ -834,8 +840,8 @@ impl App {
                 "cost_usd": usage.and_then(|u| u.2),
                 // `null`: the turn never reported usage (unknown, not zero).
                 "usage_estimated": usage.map(|u| u.3),
-                // Usage is grouped by model (ADR 0033): the model the instance runs, if set.
-                "model": self.registry.get(id).and_then(|p| p.model.clone()),
+                // Usage is grouped by model (ADR 0033): the one this turn ran, if set.
+                "model": model,
                 "writable": writable,
                 "draft": draft,
             }),
