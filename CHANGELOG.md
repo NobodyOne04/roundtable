@@ -34,6 +34,7 @@
 - The per-message turn limit (`max_turns`, `/turns`) and the turn count in the status line (ADR 0042): a team dialogue runs until it concludes; an old `max_turns = 0` still keeps talk off until `/talk on`. The token budget went in ADR 0040
 
 ### Fixed
+- Linux keychain: zbus 6.9.0 for RUSTSEC-2026-0724 (a message with an unknown header field could cut a program off from D-Bus)
 - Outside git, a `.git` here or above that can't be checked keeps edits locked instead of counting as absent (ADR 0044)
 - Linux: a turn cancelled while its key lookup waits behind another one's unlock prompt no longer opens a prompt of its own (ADR 0043)
 - Archived-thread check matches asks to replies per run, and retries are forgotten on `/clear` (ADR 0035)
