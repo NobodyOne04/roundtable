@@ -3095,7 +3095,7 @@ fn help_status_context_and_usage_commands() {
     type_line(&mut app, "/help");
     assert!(last_text(&app).contains("/talk on|off|show"));
     type_line(&mut app, "/status");
-    assert!(last_text(&app).contains("claude: ready (test)"));
+    assert!(last_text(&app).contains("claude: CLI found (test)"));
     assert!(last_text(&app).contains("talk: on; writer: claude; edits: unlocked"));
     type_line(&mut app, "/context codex");
     assert!(last_text(&app).starts_with("codex: 0 tokens in"));
@@ -4504,6 +4504,33 @@ fn status_line_and_context_rows() {
             .unwrap()
             .state,
         "disabled"
+    );
+}
+
+#[test]
+fn status_warns_on_an_untested_cli_version() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    app.checks
+        .insert("claude".into(), Ok("2.1.332 (Claude Code)".into()));
+    app.checks
+        .insert("codex".into(), Ok("codex-cli 99.0.0".into()));
+    type_line(&mut app, "/status");
+    let rows: Vec<&str> = last_text(&app).lines().collect();
+    assert_eq!(
+        rows[0],
+        "claude: CLI found (2.1.332 (Claude Code)), login and model not checked"
+    );
+    assert_eq!(
+        rows[1],
+        "codex: CLI found (codex-cli 99.0.0), login and model not checked; \
+         warning: untested version (tested: 0.171.0)"
+    );
+    // A tested version as part of another one is not that version.
+    assert!(
+        crate::domain::cli::Kind::Claude
+            .found("2.1.3320 (Claude Code)")
+            .contains("warning: untested version")
     );
 }
 

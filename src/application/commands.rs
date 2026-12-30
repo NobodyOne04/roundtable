@@ -31,7 +31,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "/status",
         args: "",
-        help: "each participant: ready or why not; talk and edit state",
+        help: "each participant: CLI and version, or why not; talk and edit state",
     },
     Command {
         name: "/usage",

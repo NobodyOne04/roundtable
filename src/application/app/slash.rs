@@ -164,7 +164,11 @@ impl App {
             let state = match (p.enabled, self.availability(p), self.checks.get(&p.id)) {
                 (false, ..) => "disabled".to_string(),
                 (true, Err(why), _) => format!("unavailable: {why}"),
-                (true, Ok(()), Some(Ok(version))) => format!("ready ({version})"),
+                (true, Ok(()), Some(Ok(version))) => match p.adapter {
+                    Adapter::Cli(kind) => kind.found(version),
+                    // Free models have no preflight (ADR 0005).
+                    Adapter::OpenAi => "ready".to_string(),
+                },
                 (true, Ok(()), _) => "ready".to_string(),
             };
             let busy = if self.seats.iter().any(|s| s.id == p.id && s.busy) {

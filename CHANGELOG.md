@@ -45,6 +45,7 @@
 - Linux: a turn cancelled while its key lookup waits behind another one's unlock prompt no longer opens a prompt of its own (ADR 0043)
 - Two display names that completion reads as the same (`Straße`, `STRASSE`) are refused, naming both models; a `models.toml` that had such a pair no longer loads until one is renamed (ADR 0030)
 - Archived-thread check matches asks to replies per run, and retries are forgotten on `/clear` (ADR 0035)
+- `/status` and `/model test` warn on an untested CLI version and no longer call a CLI ready: they say it was found, and that login and model were not checked (ADR 0004, 0008)
 - Tool lines show the whole call when expanded: an Edit shows its old and new text with real newlines, not a 100-character cut of raw JSON; the collapsed line names the file or command
 - The transcript records a waiting message as `queued`, and `cancelled` if it never runs (ADR 0010), and every applied registry change, talk policy included, as a `status` line (ADR 0011)
 - Codex audit: tool approvals and "allow for this thread" grants bind to the participant as well as its destination; a key in an `ask` prompt or approval rule is hidden, and tool lines and approval cards are cut only after redaction; a CLI turn finishes only on its end event, and a reply is capped at 4 MiB; a CLI whose `--version` fails is not ready
