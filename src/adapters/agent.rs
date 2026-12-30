@@ -1,4 +1,4 @@
-//! CLI agents (ADR 0004): Claude Code and Codex, driven through their own CLIs' JSON
+//! CLI agents (ADR 0004): Claude Code, Codex and agy (`agy`, ADR 0045), driven through their own CLIs' JSON
 //! streaming modes, never a scraped terminal. Each adapter builds its command and maps its
 //! CLI's events to `PEvent`. The process itself, from spawn to reap, is `infra::process`.
 
@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tokio::process::Command;
+
+pub mod agy;
 
 pub use crate::domain::cli::Kind;
 pub use crate::domain::turn::{Outcome, PEvent};
@@ -55,6 +57,8 @@ pub struct Turn {
     /// Variables holding other models' API keys (`env:` references): removed from the CLI's
     /// environment, except the ones it logs in with itself (SEC-001).
     pub scrub_env: Vec<String>,
+    /// agy only (ADR 0045).
+    pub agy: Option<agy::Seat>,
 }
 
 /// What a turn needs to reach roundtable's `ask` tool: the CLI launches `exe mcp`, which
@@ -91,6 +95,11 @@ impl AskBridge {
 /// may run a whole turn.
 const ASK_TIMEOUT_MS: &str = "900000";
 
+/// The note in front of the prompt, for a CLI with no other place for it.
+fn noted(note: &str, prompt: &str) -> String {
+    format!("[roundtable note]\n{note}\n[end of note]\n\n{prompt}")
+}
+
 /// The command for a turn, plus what goes on its stdin. The prompt always travels on stdin:
 /// no quoting issues, no length limit, not visible in `ps`.
 pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
@@ -107,6 +116,10 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
         }
     }
     match kind {
+        Kind::Agy => {
+            let input = agy::command(&mut cmd, turn);
+            (cmd, input)
+        }
         Kind::Claude => {
             cmd.args([
                 "-p",
@@ -238,10 +251,7 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
                 .as_ref()
                 .filter(|_| turn.writable && turn.ask.is_some())
             {
-                Some(note) => format!(
-                    "[roundtable note]\n{note}\n[end of note]\n\n{}",
-                    turn.prompt
-                ),
+                Some(note) => noted(note, &turn.prompt),
                 None => turn.prompt.clone(),
             };
             (cmd, prompt.into_bytes())
@@ -249,9 +259,27 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
     }
 }
 
-/// Maps one JSON line of a CLI's output. Unknown events map to nothing: CLI formats change
+/// Maps one turn's output, line by line. Unknown events map to nothing: CLI formats change
 /// between versions, and a new event type must never break a turn.
-pub fn parse(kind: Kind, line: &str) -> Vec<PEvent> {
+pub struct Parser {
+    kind: Kind,
+    agy: agy::State,
+}
+
+impl Parser {
+    pub fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            agy: agy::State::default(),
+        }
+    }
+
+    pub fn line(&mut self, line: &str) -> Vec<PEvent> {
+        parse(self.kind, line, &mut self.agy)
+    }
+}
+
+fn parse(kind: Kind, line: &str, agy: &mut agy::State) -> Vec<PEvent> {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         // Never the line itself: it may hold tool output or credentials.
         tracing::debug!(agent = kind.id(), bytes = line.len(), "not JSON, skipped");
@@ -260,6 +288,7 @@ pub fn parse(kind: Kind, line: &str) -> Vec<PEvent> {
     match kind {
         Kind::Claude => parse_claude(&v),
         Kind::Codex => parse_codex(&v),
+        Kind::Agy => agy.event(&v),
     }
 }
 
@@ -492,7 +521,16 @@ fn bounded(s: &str) -> String {
 /// line, then each input field on its own lines, strings with real newlines, so an expanded
 /// line shows the code as written. Over `MAX_RAW_TEXT` it is left out, keeping the name.
 fn tool_text(name: &str, input: Option<&Value>) -> String {
-    const MAIN: [&str; 5] = ["file_path", "path", "command", "pattern", "url"];
+    // The last two are agy's.
+    const MAIN: [&str; 7] = [
+        "file_path",
+        "path",
+        "command",
+        "pattern",
+        "url",
+        "Path",
+        "CommandLine",
+    ];
     let Some(fields) = input.and_then(Value::as_object) else {
         return name.to_string();
     };
@@ -547,7 +585,8 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-/// Startup check of one agent: its CLI version, or why it can't take turns.
+/// Startup check of one agent: its CLI version, or why it can't take turns. agy's repo rule
+/// is `agy::repo_allowed`, apart because it depends on the entry, not only on the command.
 pub fn preflight(
     kind: Kind,
     cmd: &str,

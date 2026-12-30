@@ -936,3 +936,42 @@ fn a_blank_models_file_is_refused_at_start_too() {
     fs::write(&rt.models_path, "\n").unwrap();
     assert!(rt.load_registry().unwrap_err().contains("is blank"));
 }
+
+#[test]
+fn agy_is_available_only_in_a_repo_its_entry_lists() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output();
+        assert!(out.unwrap().status.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["remote", "add", "origin", "git@github.com:Me/Listed.git"]);
+    let agy = dir.path().join("agy");
+    fs::write(&agy, "#!/bin/sh\necho 1.6.6\n").unwrap();
+    fs::set_permissions(&agy, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut rt = runtime(dir.path());
+    rt.cwd = dir.path().to_path_buf();
+    let entry = |id: &str, repo: &str| {
+        format!(
+            "[[model]]\nid = \"{id}\"\nkind = \"cli\"\ncmd = \"{}\"\nrepos = [\"{repo}\"]\n",
+            agy.display()
+        )
+    };
+    let text = entry("yes", "github.com/me/listed") + &entry("no", "github.com/me/other");
+    // One command, two entries: each is judged by its own list, not by a cached answer.
+    let checks = rt.checks(&Registry::parse(&text).unwrap());
+    assert_eq!(checks["yes"], Ok("1.6.6".into()));
+    assert!(
+        checks["no"]
+            .as_ref()
+            .unwrap_err()
+            .contains("not in its `repos`")
+    );
+    git(&["remote", "set-url", "origin", "git@github.com:me/else.git"]);
+    let checks = rt.checks(&Registry::parse(&text).unwrap());
+    assert!(checks["yes"].is_err(), "read again on every reload");
+}

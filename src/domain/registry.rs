@@ -97,6 +97,8 @@ struct RawEntry {
     auto_review: bool,
     /// May this model get the `ask` tool (ADR 0035). Absent: yes for a cli, no for openai.
     ask: Option<bool>,
+    /// agy only (ADR 0045): the repos it may see, as `github.com/owner/repo`.
+    repos: Option<Vec<String>>,
     /// The instance token (ADR 0029): part of the identity when present; absent for legacy entries.
     instance: Option<String>,
     /// The display name (ADR 0027, 0030): set once, unique across models.
@@ -201,6 +203,8 @@ pub struct Participant {
     pub auto_review: bool,
     /// Gets the `ask` tool for its turns; who may ask whom is `[talk].allow` (ADR 0035).
     pub ask: bool,
+    /// agy only (ADR 0045): the repos it may see, lowercase; empty for every other kind.
+    pub repos: Vec<String>,
     /// The instance token (ADR 0029); `None` for a legacy entry.
     pub instance: Option<String>,
     /// Names the exact destination; history and sessions are bound to it, not to `id`.
@@ -395,7 +399,7 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
                 .and_then(|n| n.to_str())
                 .unwrap_or_default();
             let kind = cli::Kind::from_id(name)
-                .ok_or_else(|| at("`cmd` must be the claude or codex CLI"))?;
+                .ok_or_else(|| at("`cmd` must be the claude, codex or agy CLI"))?;
             if let Some(mode) = &e.permission_mode {
                 let ok = match kind {
                     cli::Kind::Claude => [
@@ -408,6 +412,7 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
                     ]
                     .contains(&mode.as_str()),
                     cli::Kind::Codex => ["read-only", "workspace-write"].contains(&mode.as_str()),
+                    cli::Kind::Agy => ["plan", "accept-edits"].contains(&mode.as_str()),
                 };
                 if !ok {
                     return Err(at(&format!(
@@ -418,6 +423,16 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
             if e.auto_review && kind != cli::Kind::Codex {
                 return Err(at("`auto_review` is for codex only"));
             }
+            if kind == cli::Kind::Agy {
+                let repos = e.repos.as_deref().unwrap_or_default();
+                if repos.is_empty() || !repos.iter().all(|r| is_github_repo(r)) {
+                    return Err(at(
+                        "agy needs `repos`, the ones it may see, each as \"github.com/owner/repo\"",
+                    ));
+                }
+            } else if e.repos.is_some() {
+                return Err(at("`repos` is for agy only"));
+            }
             Adapter::Cli(kind)
         }
         EntryKind::Openai => {
@@ -426,6 +441,9 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
             }
             if e.ask.is_some() {
                 return Err(at("openai models take no `ask`"));
+            }
+            if e.repos.is_some() {
+                return Err(at("`repos` is for agy only"));
             }
             if e.cmd.is_some() || e.permission_mode.is_some() {
                 return Err(at("openai models take no `cmd` or `permission_mode`"));
@@ -481,10 +499,24 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
         permission_mode: e.permission_mode,
         auto_review: e.auto_review,
         ask: e.ask.unwrap_or(matches!(adapter, Adapter::Cli(_))),
+        repos: e
+            .repos
+            .unwrap_or_default()
+            .iter()
+            .map(|r| r.to_ascii_lowercase())
+            .collect(),
         instance: e.instance,
         name,
         identity,
     })
+}
+
+/// `github.com/owner/repo`, in any case: how an agy entry names a repo (ADR 0045).
+pub fn is_github_repo(text: &str) -> bool {
+    let parts: Vec<&str> = text.split('/').collect();
+    matches!(parts[..], [host, owner, repo] if host.eq_ignore_ascii_case("github.com")
+        && [owner, repo].iter().all(|p| !p.is_empty()
+            && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))))
 }
 
 /// A free model's `base_url` (ADR 0005, 0022): a parsed http(s) URL without user info, and
@@ -676,6 +708,8 @@ pub struct NewCli {
     pub model: Option<String>,
     pub name: Option<String>,
     pub ask: bool,
+    /// agy only (ADR 0045); empty for the others.
+    pub repos: Vec<String>,
     /// The identity token (ADR 0029), a fresh ULID.
     pub instance: String,
 }
@@ -701,6 +735,9 @@ pub fn add_cli(text: &str, new: &NewCli) -> Result<String, String> {
         table["name"] = toml_edit::value(name.as_str());
     }
     table["ask"] = toml_edit::value(new.ask);
+    if !new.repos.is_empty() {
+        table["repos"] = toml_edit::value(new.repos.iter().collect::<toml_edit::Array>());
+    }
     table["instance"] = toml_edit::value(new.instance.as_str());
     table["enabled"] = toml_edit::value(true);
     models.push(table);
@@ -912,6 +949,44 @@ mod tests {
     }
 
     #[test]
+    fn agy_needs_its_repos_and_can_be_the_writer() {
+        let file = |extra: &str| {
+            format!(
+                "[[model]]\nid = \"helium\"\nkind = \"cli\"\ncmd = \"agy\"\n\
+                 model = \"gemini-helium-high\"\n{extra}\n"
+            )
+        };
+        let repos = "repos = [\"github.com/NobodyOne04/nvim\"]";
+        let reg = Registry::parse(&file(repos)).unwrap();
+        let p = reg.get("helium").unwrap();
+        assert_eq!(p.adapter, Adapter::Cli(cli::Kind::Agy));
+        assert_eq!(
+            p.repos,
+            ["github.com/nobodyone04/nvim"],
+            "compared lowercase"
+        );
+        assert!(p.ask, "asks like the other agents");
+        for (extra, why) in [
+            ("", "agy needs `repos`"),
+            ("repos = []", "agy needs `repos`"),
+            ("repos = [\"nvim\"]", "agy needs `repos`"),
+            ("repos = [\"github.com/a/*\"]", "agy needs `repos`"),
+            (&format!("{repos}\nauto_review = true"), "codex only"),
+            (
+                &format!("{repos}\npermission_mode = \"auto\""),
+                "not allowed",
+            ),
+        ] {
+            let err = Registry::parse(&file(extra)).unwrap_err();
+            assert!(err.contains(why), "{extra}: {err}");
+        }
+        let writer = format!("writer = \"helium\"\n{}", file(repos));
+        assert_eq!(Registry::parse(&writer).unwrap().writer(), Some("helium"));
+        let claude = DEFAULT_FILE.replace("role = \"lead\"", repos);
+        assert!(Registry::parse(&claude).unwrap_err().contains("agy only"));
+    }
+
+    #[test]
     fn auto_review_is_for_codex_only() {
         let codex = DEFAULT_FILE.replace(
             "role = \"reviewer\"",
@@ -949,7 +1024,10 @@ mod tests {
     fn bad_entries_reject_the_whole_file() {
         let cases = [
             (entry("kind = \"cli\""), "need `cmd`"),
-            (entry("kind = \"cli\"\ncmd = \"gemini\""), "claude or codex"),
+            (
+                entry("kind = \"cli\"\ncmd = \"gemini\""),
+                "claude, codex or agy",
+            ),
             (
                 entry("kind = \"openai\"\nbase_url = \"https://a\""),
                 "need `model`",

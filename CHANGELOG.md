@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- agy (Antigravity CLI, Gemini) as a seat like Claude and Codex, `writer` and `ask` included, only in the repos its `repos` lists (ADR 0045)
 - `Makefile`: `make help` lists the build, run, test and check commands; `make check` runs what CI does
 - `/model add` adds a Claude or Codex agent from the chat: model, unique name, whether it may ask; each gets its own identity token (ADR 0034)
 - Instance names (`name` in `models.toml`, unique) and model errors that mark an instance unavailable until its model changes (ADR 0027, 0028, 0030)

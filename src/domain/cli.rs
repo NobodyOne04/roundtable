@@ -5,16 +5,19 @@
 pub enum Kind {
     Claude,
     Codex,
+    /// The Antigravity CLI (Gemini, ADR 0045).
+    Agy,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 2] = [Kind::Claude, Kind::Codex];
+    pub const ALL: [Kind; 3] = [Kind::Claude, Kind::Codex, Kind::Agy];
 
     /// The id used in `@mentions` and the transcript.
     pub fn id(self) -> &'static str {
         match self {
             Kind::Claude => "claude",
             Kind::Codex => "codex",
+            Kind::Agy => "agy",
         }
     }
 
@@ -33,6 +36,7 @@ impl Kind {
         match self {
             Kind::Claude => &["2.1.331", "2.1.332"],
             Kind::Codex => &["0.171.0"],
+            Kind::Agy => &["1.6.6"],
         }
     }
 
@@ -70,6 +74,7 @@ impl Kind {
                 "AWS_SESSION_TOKEN",
             ],
             Kind::Codex => &["OPENAI_API_KEY", "CODEX_API_KEY"],
+            Kind::Agy => &[],
         }
     }
 }

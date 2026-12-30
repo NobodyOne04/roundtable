@@ -13,7 +13,7 @@ A terminal console where Claude Code, Codex and free models sit at one table, an
 
 One chat, several participants:
 
-- **Agents**: Claude Code and Codex, driven through their own CLIs and your own logins.
+- **Agents**: Claude Code, Codex and agy (Gemini), driven through their own CLIs and your own logins.
   They edit files and run tools.
 - **Models**: any OpenAI-compatible endpoint: Ollama, LM Studio, OpenRouter free models,
   Groq, Gemini. Chat only: they answer, review and give second opinions; they don't edit
@@ -46,7 +46,7 @@ the reply, and the tokens it cost.
   `/talk on|off|show|allow a->b|deny a->b`, `/clear`, `/resume [n|id]`, `/log`, `/handoff`,
   `/compact [id]`, `/worktrees [clean [id]]`, `/exit`, `/quiet`. `Alt-Enter` adds a line, `PgUp`/`PgDn` scroll, `\/` sends a literal
   slash. `/fork` comes later ([ADR 0008](docs/adr/0008-slash-commands-and-mentions.adr)).
-- `/model add` adds a model one question at a time. `claude` or `codex` adds another agent on
+- `/model add` adds a model one question at a time. `claude`, `codex` or `agy` adds another agent on
   that CLI ([ADR 0034](docs/adr/0034-instance-add-and-remove.adr)): its model, a unique name,
   whether it may ask others. A free model ([ADR 0022](docs/adr/0022-model-add.adr)) needs:
   provider (`ollama`, `lmstudio`, `openrouter`
@@ -134,6 +134,27 @@ enabled = true
 enabled = true
 allow = { claude = ["codex", "llama"], codex = [] }
 ```
+
+**agy (Gemini)** (ADR 0045) sits like Claude and Codex, on your agy login: `/model add` → `agy`, or by hand,
+with any model from `agy models`:
+
+```toml
+[[model]]
+id = "helium"
+kind = "cli"
+cmd = "agy"
+model = "gemini-helium-high"
+repos = ["github.com/you/repo"]   # required: the only repos it may see
+# permission_mode = "accept-edits" # only for the writer's own turns; or "plan"
+```
+
+- **Where**: what it reads goes to Google, its web searches too (they can't be turned off). So it sits only in a
+  checkout whose `origin` is in `repos`; anywhere else `@all` skips it and `@helium` says why.
+- **As `writer`** it edits the checkout with your own agy rules, skills, hooks and MCP servers. Commands run only inside
+  agy's sandbox: it has no way to ask you, so anything that would leave the sandbox is refused.
+- **Otherwise** it is read-only in its mirror, without your agy setup. A mirror with an `.agents` or `.gemini` folder
+  (agy would run its hooks) or a link that leads out of the repo is refused.
+- Both rely on agy's own permission checks: after an agy update, repeat ADR 0045's probes before trusting it.
 
 Free models answer in the chat like the agents, from their own history (what you sent them
 and what they replied), trimmed oldest-first to fit `context_window` (default 8192) while
@@ -318,10 +339,10 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
 ## Requirements
 
 - macOS or Linux.
-- The agent CLIs, installed and logged in. Tested with Claude Code 2.1.331 and 2.1.332, and
-  codex-cli 0.171.0 (0.172.0 for the plan-limit reader; its two-turn recording is pending).
+- The agent CLIs, installed and logged in. Tested with Claude Code 2.1.331 and 2.1.332,
+  agy 1.6.6, and codex-cli 0.171.0 (0.172.0 for the plan-limit reader; its two-turn recording is pending).
   Their JSON output changes between versions, so others may misbehave: `/status` and
-  `/model test` warn on any version but 2.1.331, 2.1.332 and 0.171.0. Both only run
+  `/model test` warn on any version but 2.1.331, 2.1.332, 1.6.6 and 0.171.0. Both only run
   `--version`; neither checks that the CLI is logged in or that the model answers. A model that may ask
   is told whom with `--system-prompt-snapshot off`, which needs Claude Code 2.1.333 or later.
 - Start it inside a git repo; outside one, Codex is unavailable unless you pass

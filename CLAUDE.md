@@ -16,6 +16,7 @@ Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in on
 - `src/infra/runner.rs`: the event loop, its source tasks (terminal input, tick, the `ask` socket, the registry watcher), `Runtime` (ADR 0002); `run` keeps only the terminal's effects (draw, clipboard, `/log`'s editor, quit). `src/infra/runner/effects.rs`: `Runtime::inbound` (redaction and routing before the app sees an event) and `Runtime::effect` (every other effect: turns, chats, compaction, records, mirrors).
 - `src/lib.rs`: the library (all logic), exporting only `runner` and `mcp`; `main.rs` only runs the terminal.
 - `src/adapters/agent.rs`: Claude Code and Codex adapters: the command line and the JSON parser (ADR 0004).
+- `src/adapters/agent/agy.rs`: agy (ADR 0045): its command, stream parser, the `repos` rule and the checks right before launch. Read-only turns: private home `<data>/agy/<id>`, deny list, short environment. Writer: the owner's home and agy setup (`--gemini_dir`), commands only in agy's sandbox. New agy version: also repeat the ADR's probes by hand.
 - `src/infra/process.rs`: one turn's CLI process: its own process group, the prompt on stdin (and approval answers), cancel (SIGTERM, then SIGKILL), reap, the stderr tail.
 - `tests/fixtures/`: recorded CLI output per version (`claude-<ver>-turnN.jsonl`, `codex-<ver>-turnN.jsonl`), stripped of paths and account fields.
 - `src/domain/registry.rs`: `models.toml` parsing and validation (all or nothing), default file, identities (FNV-1a), comment-keeping edits (ADR 0011).

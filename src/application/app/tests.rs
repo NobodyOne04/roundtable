@@ -1913,6 +1913,30 @@ fn a_cli_agent_is_added_from_the_chat_with_its_own_token() {
 }
 
 #[test]
+fn adding_agy_asks_which_repos_it_may_see() {
+    let mut app = App::default();
+    reload(&mut app, DEFAULT_FILE);
+    for line in ["/model add", "agy", "gemini-helium-high", "Helium", "y"] {
+        assert!(type_line(&mut app, line).is_empty(), "{line}");
+    }
+    assert!(last_text(&app).contains("goes to Google"));
+    assert!(
+        type_line(&mut app, "nvim").is_empty(),
+        "not a repo: asked again"
+    );
+    let effects = type_line(&mut app, "github.com/Me/a, github.com/me/b");
+    let new = effects.iter().find_map(|e| match e {
+        Effect::EditRegistry(FileEdit::AddCli(new)) => Some(new),
+        _ => None,
+    });
+    let text = crate::registry::add_cli(DEFAULT_FILE, new.unwrap()).unwrap();
+    let reg = Registry::parse(&text).unwrap();
+    let agy = reg.get("agy").unwrap();
+    assert_eq!(agy.repos, ["github.com/me/a", "github.com/me/b"]);
+    assert!(agy.ask);
+}
+
+#[test]
 fn model_add_walks_a_local_provider_to_a_validated_write() {
     let mut app = App::default();
     reload(&mut app, DEFAULT_FILE);
@@ -5167,6 +5191,7 @@ fn new_cli(id: &str) -> crate::registry::NewCli {
         model: None,
         name: None,
         ask: true,
+        repos: vec![],
         instance: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
     }
 }

@@ -182,7 +182,11 @@ impl std::fmt::Debug for Secret {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TestTarget {
     /// Rerun the CLI's preflight (version, repo and config checks).
-    Cli { kind: cli::Kind, cmd: String },
+    Cli {
+        kind: cli::Kind,
+        cmd: String,
+        repos: Vec<String>,
+    },
     /// One minimal request to the chat API.
     Http {
         base_url: String,
@@ -280,6 +284,8 @@ pub enum Effect {
         identity: String,
         /// Not the writer: runs in its own synced worktree, inside git (ADR 0016).
         mirror: bool,
+        /// agy only: the repos it may see (ADR 0045).
+        repos: Vec<String>,
     },
     /// Answer an approval request of `id`'s running turn on its stdin (ADR 0018).
     AnswerApproval {
@@ -825,11 +831,13 @@ struct Adding {
     model: String,
     window: Option<u64>,
     id: String,
-    /// A CLI agent (ADR 0034): its command (`claude` or `codex`). `model` is then the CLI's
+    /// A CLI agent (ADR 0034): its command (`claude`, `codex` or `agy`). `model` is then the CLI's
     /// model, empty for its default.
     cmd: Option<String>,
     name: Option<String>,
     ask: bool,
+    /// agy only: the repos it may see (ADR 0045).
+    repos: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -849,6 +857,8 @@ enum AddStep {
     CliName,
     /// Whether it may ask other models (ADR 0035).
     CliAsk,
+    /// agy only: the repos it may see (ADR 0045).
+    Repos,
 }
 
 /// A CLI agent's window when the registry gives none: what Claude and Codex have today.

@@ -49,11 +49,14 @@ Implementation order: see the note under the table.
 | [0042](0042-no-turn-limit.adr) | No turn limit for model-to-model talk (amends 0007, 0035, 0040; deprecates 0041) | Accepted |
 | [0043](0043-keychain-zbus6.adr) | Read keychain keys directly: secret-service 6 on Linux, Security framework on macOS (amends 0005, 0011) | Accepted |
 | [0044](0044-writer-outside-git.adr) | The writer may edit outside git too (amends 0012) | Accepted |
+| [0045](0045-agy-seat.adr) | agy (Antigravity CLI) as a seat like Claude and Codex (amends 0004, 0011) | Accepted |
 
 Implementation order follows dependencies, not numbers: 0001, 0002, 0010, 0004, 0011,
 0005, 0007, 0008, 0009; 0012 lands with the writer fixes (0010 and 0011 replace earlier numbers that others depend on).
 
 0040 is built; 0041 was deprecated by 0042 (accepted 2026-12-07) before it was built.
+
+0045 is built (2026-12-31); its live checks as `writer` and of `ask` wait for agy's quota (2027-01-06).
 
 0043 is built (2026-12-07). It differs from its text in how, not what: `secret-service` 6's
 `blocking` wrapper borrows the service for its own lifetime, so it can't be kept in a `static`;
