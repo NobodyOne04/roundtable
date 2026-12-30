@@ -424,8 +424,8 @@ impl App {
         }
     }
 
-    /// After a registry change: a committed handoff whose summarizer or target was disabled,
-    /// removed or repointed ends now. Waiting for its turn would miss a queued one, which the
+    /// After a registry change: a committed handoff whose target, or summarizer until its summary
+    /// is done (ADR 0020), was disabled, removed or repointed ends now. Waiting for its turn would miss a queued one, which the
     /// change drops, and a model switched off and on again.
     pub(super) fn handoff_recheck(&mut self) -> Vec<Effect> {
         let Some(h) = self
@@ -441,16 +441,28 @@ impl App {
                 .get(id)
                 .is_some_and(|p| p.enabled && p.identity == identity)
         };
-        // `raw` has no summarizer model: the user is.
-        let who = if h.raw.is_none() && gone(&h.summarizer, &h.summarizer_identity) {
-            &h.summarizer
+        // `raw` has no summarizer model: the user is. Once dispatched, its part is over.
+        let summarizing = h.raw.is_none() && h.stage != Stage::Dispatch;
+        let who = if summarizing && gone(&h.summarizer, &h.summarizer_identity) {
+            h.summarizer.clone()
         } else if gone(&h.target, &h.target_identity) {
-            &h.target
+            h.target.clone()
         } else {
             return vec![];
         };
-        let why = format!("{who} was disabled or repointed");
-        self.handoff_settle("blocked", Some(why))
+        let key = h.key;
+        let mut effects =
+            self.handoff_settle("blocked", Some(format!("{who} was disabled or repointed")));
+        // The other side's turn for this handoff has no use left; `unseat` stopped `who`'s own.
+        for seat in self
+            .seats
+            .iter_mut()
+            .filter(|s| s.busy && s.origin == key && s.id != who)
+        {
+            seat.cancelled = true;
+            effects.push(Effect::CancelTurn(TaskKey::Turn(seat.id.clone())));
+        }
+        effects
     }
 
     /// Ends the handoff with its one `settle` line.
@@ -467,7 +479,12 @@ impl App {
                 .and_then(|s| s.reply)
         {
             self.lines[i].kind = LineKind::Handoff;
-            self.lines[i].who = format!("{} → {} (handoff summary)", h.summarizer, h.target);
+            self.lines[i].who = format!(
+                "{}{} → {} (handoff summary)",
+                indent(0),
+                h.summarizer,
+                h.target
+            );
         }
         // Its turn still waiting in a queue never goes out.
         for seat in &mut self.seats {
