@@ -265,18 +265,22 @@ impl Registry {
                 Err(err) => errors.push(err),
             }
         }
-        // Display names are unique, case-insensitively, and never another model's id (ADR 0030).
+        // Display names are unique, case-insensitively as completion compares them, and never
+        // another model's id (ADR 0030).
         for (i, p) in participants.iter().enumerate() {
-            let name = p.name.to_lowercase();
+            let name = fold(&p.name);
             for (j, q) in participants.iter().enumerate() {
-                if i != j && name == q.id.to_lowercase() {
+                if i != j && name == fold(&q.id) {
                     errors.push(format!(
-                        "model `{}`: name `{}` is another model's id",
-                        p.id, p.name
+                        "model `{}`: name `{}` is another model's id (`{}`)",
+                        p.id, p.name, q.id
                     ));
                 }
-                if i < j && name == q.name.to_lowercase() {
-                    errors.push(format!("model `{}`: name `{}` is used twice", q.id, q.name));
+                if i < j && name == fold(&q.name) {
+                    errors.push(format!(
+                        "model `{}`: name `{}` is used twice: model `{}` has `{}`",
+                        q.id, q.name, p.id, p.name
+                    ));
                 }
             }
         }
@@ -701,9 +705,8 @@ pub fn set_default(text: &str, id: &str) -> Result<String, String> {
 
 /// A display name for comparing, case left out: lowercased char by char, and every sigma one
 /// sigma, so a prefix folds like the name it starts (`str::to_lowercase` writes a word-final
-/// sigma as `ς`). Completion and mention hints compare names this way (ADR 0036); the
-/// uniqueness check keeps `to_lowercase`, so files that load today still load, and two names
-/// that fold alike are both offered.
+/// sigma as `ς`). Completion, mention hints and the uniqueness check compare names this way
+/// (ADR 0030, 0036), so no two models have names that fold alike.
 pub fn fold(text: &str) -> String {
     // shortcut: lowercase plus the two folds people meet in names (final sigma, sharp s), not
     // Unicode's full case folding table; add a crate if names in other scripts need it.
@@ -1099,6 +1102,28 @@ mod tests {
 
 #[cfg(test)]
 mod fold_tests {
+    #[test]
+    fn names_that_fold_alike_are_refused_naming_both() {
+        let two = |a: &str, b: &str| {
+            let entry = |id: &str, name: &str| {
+                format!(
+                    "[[model]]\nid = \"{id}\"\nkind = \"cli\"\ncmd = \"claude\"\nname = \"{name}\"\n"
+                )
+            };
+            super::Registry::parse(&(entry("one", a) + &entry("two", b)))
+        };
+        for (a, b) in [("Straße", "STRASSE"), ("ΟΔΟΣ", "οδος"), ("Opus", "OPUS")] {
+            let why = two(a, b).unwrap_err().to_string();
+            assert!(
+                [a, b, "`one`", "`two`"]
+                    .iter()
+                    .all(|part| why.contains(part)),
+                "{why}"
+            );
+        }
+        assert!(two("Straße", "Strasbourg").is_ok());
+    }
+
     #[test]
     fn folds_case_sigma_and_sharp_s() {
         assert_eq!(super::fold("ΟΣ"), super::fold("ος"));
