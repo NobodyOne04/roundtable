@@ -103,8 +103,14 @@ pub fn entries(events: &[EventLine], offset_at: impl Fn(i64) -> i64) -> Vec<Entr
                     Some(why) => format!(" · blocked: {why}"),
                     None => String::new(),
                 };
+                // A NOTE starts nothing: not to be read as an ask (ADR 0035).
+                let what = if e.payload["type"] == "NOTE" {
+                    "note"
+                } else {
+                    "ask"
+                };
                 out += &format!(
-                    "\n> {} → {} (ask){blocked} · {when}\n>\n{}",
+                    "\n> {} → {} ({what}){blocked} · {when}\n>\n{}",
                     e.from.id,
                     to.join(", "),
                     quote(&text("prompt"))
