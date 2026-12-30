@@ -433,7 +433,11 @@ impl Runtime {
         self.sessions
             .insert(session_key(id, identity, cwd), session);
         if let Some(thread) = &self.thread {
-            thread.save_sessions(&self.sessions)?;
+            // Over what the file has: after a `/resume` that restored none (`removed.json`
+            // unreadable), the others are still there once it is fixed.
+            let mut all = thread.load_sessions();
+            all.extend(self.sessions.clone());
+            thread.save_sessions(&all)?;
         }
         Ok(())
     }
@@ -450,6 +454,7 @@ impl Runtime {
             Err(err) => return Err(err.to_string()),
         };
         self.models_hash = Some(registry::fingerprint(&text));
+        not_blank(&text)?;
         let registry = Registry::parse(&text)?;
         self.track_env_keys(&registry);
         let checks = self.checks(&registry);
@@ -537,7 +542,9 @@ impl Runtime {
         // Every edit is validated whole, as a reload is (ADR 0011, 0022).
         let registry = Registry::parse(&text)?;
         app.check_reload(&registry)?;
-        transcript::write_atomic(&self.models_path, text.as_bytes()).map_err(|e| e.to_string())?;
+        // The file a symlink names, not the link: the rename would replace it.
+        let path = fs::canonicalize(&self.models_path).map_err(|e| e.to_string())?;
+        transcript::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())?;
         self.models_hash = Some(registry::fingerprint(&text));
         self.track_env_keys(&registry);
         Ok(text)

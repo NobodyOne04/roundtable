@@ -783,3 +783,49 @@ fn a_resume_without_the_denylist_keeps_no_session_for_later_turns() {
         assert_eq!(rt.sessions.is_empty(), unreadable);
     }
 }
+
+#[test]
+fn a_session_saved_after_a_resume_without_the_denylist_keeps_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    // As the thread records it, or it would be another checkout's, opened read-only.
+    rt.checkout = dir.path().canonicalize().unwrap();
+    let old = ("codex/x/dir".to_string(), "old".to_string());
+    let thread = rt.store.create_thread("old", &rt.checkout).unwrap();
+    thread
+        .save_sessions(&BTreeMap::from([old.clone()]))
+        .unwrap();
+    drop(thread);
+    let mut app = App::default();
+    app.removed_unreadable("expected value".into());
+    run_effect_on(&mut rt, &app, Effect::Resume(Some("1".into())));
+    rt.save_session("claude", "y", "new".into()).unwrap();
+    assert_eq!(rt.sessions.len(), 1, "the old one is still not used");
+    let saved = rt.thread.as_ref().unwrap().load_sessions();
+    assert_eq!(saved.get(&old.0), Some(&old.1));
+    assert_eq!(saved.len(), 2);
+}
+
+#[test]
+fn an_edit_keeps_a_symlinked_models_file_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    let managed = dir.path().join("managed.toml");
+    fs::write(&managed, TWO_MODELS).unwrap();
+    let _ = fs::remove_file(&rt.models_path);
+    std::os::unix::fs::symlink(&managed, &rt.models_path).unwrap();
+    run_effect(
+        &mut rt,
+        Effect::EditRegistry(FileEdit::Default("codex".into())),
+    );
+    assert!(fs::symlink_metadata(&rt.models_path).unwrap().is_symlink());
+    assert!(fs::read_to_string(&managed).unwrap().contains("default"));
+}
+
+#[test]
+fn a_blank_models_file_is_refused_at_start_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    fs::write(&rt.models_path, "\n").unwrap();
+    assert!(rt.load_registry().unwrap_err().contains("is blank"));
+}

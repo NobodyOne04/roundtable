@@ -1489,6 +1489,19 @@ fn an_archived_thread_starts_no_compaction() {
 }
 
 #[test]
+fn nothing_is_compacted_while_the_denylist_is_unreadable() {
+    let mut a = App::default();
+    reload(&mut a, &format!("{DEFAULT_FILE}{LLAMA}"));
+    a.removed_unreadable("expected value".into());
+    exchange(&mut a, "hi", "hello");
+    for line in ["/compact llama", "/compact"] {
+        let effects = type_line(&mut a, line);
+        assert!(effects.is_empty(), "{line}: {effects:?}");
+        assert!(last_text(&a).contains("removed.json can't be read"));
+    }
+}
+
+#[test]
 fn an_archived_thread_asks_no_handoff_question() {
     let (mut a, _) = archived_thread();
     for line in ["/handoff codex", "/handoff codex raw"] {

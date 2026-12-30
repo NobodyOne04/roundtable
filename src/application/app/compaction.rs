@@ -20,6 +20,15 @@ impl App {
                 "this thread is archived: /clear starts a new one".into(),
             );
         }
+        // `/resume` restored no history then: a checkpoint would cover exchanges its summary
+        // never saw.
+        if self.removed_unreadable {
+            return fail(
+                self,
+                "no /compact while removed.json can't be read: fix or delete it, then restart"
+                    .into(),
+            );
+        }
         let targets: Vec<crate::registry::Participant> = match only {
             Some(id) => match self.registry.get(id) {
                 None => return fail(self, format!("no model `{id}`")),
