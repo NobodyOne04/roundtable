@@ -188,7 +188,8 @@ impl App {
     }
 
     /// Drops `id`'s queued work before its queue is cleared. A queued ask is already
-    /// acknowledged, so its caller is owed a refused reply; queued user messages just go.
+    /// acknowledged, so its caller is owed a refused reply; a queued user message is
+    /// recorded `cancelled`.
     pub(super) fn settle_queued(&mut self, id: &str, why: &str, status: &str) -> Vec<Effect> {
         let Some(seat) = self.seat_mut(id) else {
             return vec![];
@@ -197,6 +198,9 @@ impl App {
         let mut effects = vec![];
         let mut ended = vec![];
         for q in queued {
+            if q.ask.is_none() && q.conclusion.is_none() {
+                effects.extend(self.waiting_delivery(id, "cancelled", q.origin));
+            }
             if let Some(d) = q.conclusion {
                 ended.push(*d);
             }

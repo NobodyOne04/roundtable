@@ -267,10 +267,9 @@ fn a_busy_agent_queues_and_esc_cancels_everything() {
     );
 
     type_line(&mut app, "third");
-    assert_eq!(
-        app.update(key(KeyCode::Esc, KeyModifiers::NONE)),
-        [Effect::CancelTurns]
-    );
+    let effects = app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(effects.last(), Some(&Effect::CancelTurns));
+    assert_eq!(deliveries(&effects), [pair("cancelled", "claude")]);
     let effects = app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
     assert!(started(&effects).is_empty(), "Esc also clears the queue");
 }
@@ -544,10 +543,9 @@ fn waiting_edit(new: &str, extra: &str) -> App {
 #[test]
 fn esc_and_quit_discard_a_waiting_edit() {
     let mut app = waiting_edit("codex", "");
-    assert_eq!(
-        app.update(key(KeyCode::Esc, KeyModifiers::NONE)),
-        [Effect::CancelTurns]
-    );
+    let effects = app.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(effects.last(), Some(&Effect::CancelTurns));
+    assert_eq!(deliveries(&effects), [pair("cancelled", "codex")]);
     let effects = app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
     assert!(started(&effects).is_empty(), "Esc dropped the waiting edit");
 
@@ -558,6 +556,259 @@ fn esc_and_quit_discard_a_waiting_edit() {
         started(&effects).is_empty(),
         "nothing starts while quitting"
     );
+}
+
+/// The delivery records of `effects` as (status, recipient).
+fn deliveries(effects: &[Effect]) -> Vec<(String, String)> {
+    records(effects)
+        .into_iter()
+        .filter(|r| r.kind == transcript::Kind::Delivery)
+        .map(|r| {
+            let status = r.payload["status"].as_str().unwrap_or("").to_string();
+            (status, r.to[0].id.clone())
+        })
+        .collect()
+}
+
+fn pair(status: &str, to: &str) -> (String, String) {
+    (status.into(), to.into())
+}
+
+#[test]
+fn a_queued_message_that_never_runs_is_recorded_queued_then_cancelled() {
+    type Leave = fn(&mut App) -> Vec<Effect>;
+    let ways: [(&str, Leave); 6] = [
+        ("Esc", |a| a.update(key(KeyCode::Esc, KeyModifiers::NONE))),
+        ("x", |a| {
+            a.focus = Focus::Chat;
+            a.update(key(KeyCode::Char('x'), KeyModifiers::NONE))
+        }),
+        ("quit", |a| type_line(a, "/exit")),
+        ("disabled", |a| {
+            reload(
+                a,
+                &DEFAULT_FILE.replace(
+                    "role = \"reviewer\"\nenabled = true",
+                    "role = \"reviewer\"\nenabled = false",
+                ),
+            )
+        }),
+        ("repointed", |a| {
+            reload(
+                a,
+                &DEFAULT_FILE.replace("cmd = \"codex\"\n", "cmd = \"codex\"\nmodel = \"other\"\n"),
+            )
+        }),
+        ("removed", |a| {
+            let without = crate::registry::remove_model(DEFAULT_FILE, "codex")
+                .unwrap()
+                .replace("claude = [\"codex\"], codex = []", "claude = []");
+            reload(a, &without)
+        }),
+    ];
+    for (what, leave) in ways {
+        let mut a = App::default();
+        reload(&mut a, DEFAULT_FILE);
+        type_line(&mut a, "@codex first");
+        let mut effects = type_line(&mut a, "@codex second");
+        let identity = a.registry.get("codex").unwrap().identity.clone();
+        effects.extend(leave(&mut a));
+        assert_eq!(
+            deliveries(&effects),
+            [pair("queued", "codex"), pair("cancelled", "codex")],
+            "{what}"
+        );
+        // Both hang off the message, and name the destination it waited for.
+        let message = links(&effects)
+            .into_iter()
+            .find(|(kind, _)| *kind == transcript::Kind::Msg)
+            .unwrap()
+            .1;
+        for (kind, link) in links(&effects) {
+            if kind == transcript::Kind::Delivery {
+                assert_eq!(
+                    (link.turn, link.parent),
+                    (message.key, message.key),
+                    "{what}"
+                );
+            }
+        }
+        for r in records(&effects) {
+            if r.kind == transcript::Kind::Delivery {
+                assert_eq!(
+                    r.to[0].identity.as_deref(),
+                    Some(identity.as_str()),
+                    "{what}"
+                );
+                assert!(
+                    r.payload.get("writable").is_none(),
+                    "{what}: no writer marker"
+                );
+            }
+        }
+        let late = a.update(agent("codex", PEvent::Done(Outcome::Interrupted)));
+        assert!(deliveries(&late).is_empty(), "{what}: recorded once");
+    }
+}
+
+#[test]
+fn a_queued_message_that_runs_is_recorded_queued_then_sent() {
+    let mut a = App::default();
+    type_line(&mut a, "@codex first");
+    let mut effects = type_line(&mut a, "@codex second");
+    effects.extend(a.update(agent("codex", PEvent::Done(Outcome::Complete))));
+    assert_eq!(
+        deliveries(&effects),
+        [pair("queued", "codex"), pair("sent", "codex")]
+    );
+    let esc = a.update(key(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(
+        deliveries(&esc).is_empty(),
+        "a running one is not cancelled"
+    );
+}
+
+#[test]
+fn a_held_writer_message_is_recorded_queued_then_cancelled() {
+    let mut a = App::default();
+    type_line(&mut a, "go");
+    reload(
+        &mut a,
+        &DEFAULT_FILE.replace("writer = \"claude\"", "writer = \"codex\""),
+    );
+    let mut effects = type_line(&mut a, "@codex edit");
+    assert!(a.seat_mut("codex").unwrap().held);
+    effects.extend(a.update(key(KeyCode::Esc, KeyModifiers::NONE)));
+    assert_eq!(
+        deliveries(&effects),
+        [pair("queued", "codex"), pair("cancelled", "codex")]
+    );
+}
+
+/// A handoff's turn is not a user message: its intent line is what gets settled.
+#[test]
+fn a_queued_handoff_turn_records_no_user_delivery() {
+    let mut a = App::default();
+    type_line(&mut a, "/handoff codex");
+    type_line(&mut a, "@claude something else");
+    let entries = vec![entry(&a, "user", &["claude"], "hi")];
+    let effects = a.update(Event::HandoffEntries(Ok(entries)));
+    let mut effects = saved(&mut a, effects);
+    effects.extend(a.update(key(KeyCode::Esc, KeyModifiers::NONE)));
+    assert!(deliveries(&effects).is_empty());
+}
+
+#[test]
+fn resume_and_log_read_queued_and_cancelled_deliveries() {
+    let mut a = App::default();
+    reload(&mut a, &format!("{DEFAULT_FILE}{LLAMA}"));
+    let mut history = past_thread(&a);
+    let mut message = history[0].clone();
+    message.seq = 10;
+    message.payload = json!({"text": "never ran"});
+    history.push(message);
+    for (seq, status) in [(11, "queued"), (12, "cancelled"), (13, "blocked")] {
+        let mut line = history[1].clone();
+        line.seq = seq;
+        (line.turn, line.parent) = (Some(10), Some(10));
+        line.payload = json!({ "status": status });
+        history.push(line);
+    }
+    let entries = crate::log::entries(&history, |_| 0);
+    let unsent = entries
+        .iter()
+        .find(|e| e.text.contains("never ran"))
+        .unwrap();
+    assert!(unsent.to.is_empty(), "it reached no one");
+    a.resume("past".into(), &history, &BTreeMap::new(), None);
+    assert!(a.lines.iter().any(|l| l.text == "never ran"));
+    let chat = chats(&type_line(&mut a, "@llama next"));
+    assert_eq!(chat[0].1, [("q1".to_string(), "a1".to_string())]);
+}
+
+/// The `status` records' texts.
+fn statuses(effects: &[Effect]) -> Vec<String> {
+    records(effects)
+        .into_iter()
+        .filter(|r| r.kind == transcript::Kind::Status)
+        .filter_map(|r| r.payload["registry"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn a_changed_policy_is_logged() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    let effects = reload(
+        &mut a,
+        &DEFAULT_FILE.replace("allow = { claude = [\"codex\"]", "allow = { claude = []"),
+    );
+    assert!(!a.may_ask("claude"));
+    assert_eq!(statuses(&effects), ["claude may now ask no one"]);
+
+    for (from, to, note) in [
+        (
+            "[talk]\nenabled = true",
+            "[talk]\nenabled = false",
+            "talk between models is off",
+        ),
+        (
+            "[talk]\n",
+            "[talk]\nmax_depth = 2\n",
+            "talk limits: queue_max 100, max_depth 2",
+        ),
+        (
+            "default = \"claude\"",
+            "default = \"codex\"",
+            "default is now codex",
+        ),
+        (
+            "writer = \"claude\"",
+            "writer = \"codex\"",
+            "writer is now codex",
+        ),
+        ("editor = \"nvim\"", "editor = \"vi\"", "editor changed"),
+        (
+            "role = \"lead\"",
+            "role = \"boss\"",
+            "claude settings changed",
+        ),
+    ] {
+        let mut a = App::default();
+        reload(&mut a, DEFAULT_FILE);
+        let file = DEFAULT_FILE.replace(from, to);
+        assert_eq!(statuses(&reload(&mut a, &file)), [note]);
+        assert!(
+            statuses(&reload(&mut a, &file)).is_empty(),
+            "no change: {note}"
+        );
+    }
+}
+
+#[test]
+fn a_status_record_names_no_key_or_url() {
+    let mut a = App::default();
+    let before = format!("{DEFAULT_FILE}{LLAMA}");
+    reload(&mut a, &before);
+    let after = before
+        .replace("env:LLAMA_KEY", "env:OTHER_KEY")
+        .replace("localhost:11434/v1", "localhost:9999/private-path");
+    let notes = statuses(&reload(&mut a, &after)).join("\n");
+    assert!(notes.contains("llama"), "{notes}");
+    for secret in ["OTHER_KEY", "LLAMA_KEY", "private-path", "9999"] {
+        assert!(!notes.contains(secret), "{notes}");
+    }
+}
+
+/// A command records its change once; the file it wrote adds nothing.
+#[test]
+fn a_talk_command_is_not_logged_again_by_its_own_write() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    let effects = type_line(&mut a, "/talk deny claude->codex");
+    assert_eq!(statuses(&effects), ["claude may no longer ask codex"]);
+    let written = crate::registry::set_allow(DEFAULT_FILE, "claude", &[]).unwrap();
+    assert!(statuses(&reload(&mut a, &written)).is_empty());
 }
 
 #[test]
