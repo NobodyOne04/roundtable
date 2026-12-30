@@ -669,6 +669,17 @@ fn a_queued_message_that_runs_is_recorded_queued_then_sent() {
 }
 
 #[test]
+fn a_message_sent_while_quitting_is_refused_not_queued() {
+    let mut a = App::default();
+    type_line(&mut a, "@codex first");
+    type_line(&mut a, "/exit");
+    for late in ["@codex second", "@claude hi", "/model add"] {
+        assert!(type_line(&mut a, late).is_empty(), "{late}");
+        assert!(last_text(&a).contains("quitting"), "{late}");
+    }
+}
+
+#[test]
 fn a_held_writer_message_is_recorded_queued_then_cancelled() {
     let mut a = App::default();
     type_line(&mut a, "go");
@@ -782,6 +793,28 @@ fn a_changed_policy_is_logged() {
             statuses(&reload(&mut a, &file)).is_empty(),
             "no change: {note}"
         );
+    }
+}
+
+#[test]
+fn an_inactive_selector_and_an_emptied_allow_entry_are_logged_as_such() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    let default = |to: &str| DEFAULT_FILE.replace("default = \"claude\"\n", to);
+    let inactive = "default is now set to a missing or disabled model";
+    for (file, note) in [
+        (default("default = \"gone\"\n"), inactive),
+        (default(""), "default is now not set"),
+        (default("default = \"gone\"\n"), inactive),
+        (default("default = \"other\"\n"), inactive),
+        (DEFAULT_FILE.into(), "default is now claude"),
+        (
+            DEFAULT_FILE.replace(", codex = []", ""),
+            "codex is no longer listed in talk's allow",
+        ),
+        (DEFAULT_FILE.into(), "codex may now ask no one"),
+    ] {
+        assert_eq!(statuses(&reload(&mut a, &file)), [note]);
     }
 }
 
