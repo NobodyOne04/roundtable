@@ -344,6 +344,7 @@ impl App {
         seat.heard = false;
         seat.cancelled = false;
         seat.revoked = false;
+        seat.replaced = false;
         seat.last_error = None;
         seat.stderr_reason = None;
         seat.reply = Some(index);
@@ -770,8 +771,9 @@ impl App {
         let Some(seat) = self.seat_mut(id) else {
             return vec![];
         };
-        // A rejection holds for the model that was tried: not if it was changed meanwhile.
-        let cli = current.is_some() && current == seat.turn_identity;
+        // A rejection holds for the model that was tried: not if it was changed meanwhile, even
+        // if it was changed back.
+        let cli = current.is_some() && current == seat.turn_identity && !seat.replaced;
         seat.busy = false;
         // Only a model error makes the instance unavailable; a transient failure does not (ADR 0028).
         if outcome == Outcome::Failed {
@@ -894,16 +896,7 @@ impl App {
         if !answering {
             effects.extend(self.handoff_turn_done(id, origin, outcome, &text));
         }
-        // Keeps going while the seat is free: a refused ask leaves it free for the next one.
-        while let Some(seat) = self.seat_mut(id).filter(|s| !s.busy && !s.held) {
-            let Some(q) = seat.queue.pop_front() else {
-                break;
-            };
-            let Some(p) = self.registry.get(id).cloned() else {
-                break;
-            };
-            effects.extend(self.start_queued(&p, q));
-        }
+        effects.extend(self.drain_queue(id));
         if writable {
             effects.extend(self.release_held());
         }
@@ -925,11 +918,21 @@ impl App {
                 continue;
             };
             seat.held = false;
+            effects.extend(self.drain_queue(&id));
+        }
+        effects
+    }
+
+    /// Starts what waits for `id`, while its seat is free: a refused one leaves it free for
+    /// the next.
+    fn drain_queue(&mut self, id: &str) -> Vec<Effect> {
+        let mut effects = vec![];
+        while let Some(seat) = self.seat_mut(id).filter(|s| !s.busy && !s.held) {
             let Some(q) = seat.queue.pop_front() else {
-                continue;
+                break;
             };
-            let Some(p) = self.registry.get(&id).cloned() else {
-                continue;
+            let Some(p) = self.registry.get(id).cloned() else {
+                break;
             };
             effects.extend(self.start_queued(&p, q));
         }

@@ -563,6 +563,24 @@ impl App {
             return self.conclude(p, *d, q.prompt);
         }
         let Some(ask) = q.ask else {
+            // It may have become unavailable while it waited (ADR 0028).
+            let gone = if p.enabled {
+                self.availability(p).err()
+            } else {
+                Some("disabled".into())
+            };
+            if let Some(why) = gone {
+                let why = format!("{} is unavailable: {why}", p.id);
+                self.push("roundtable", why.clone(), LineKind::Error);
+                // A handoff's turn settles its intent; a user message records its delivery.
+                if self.handoff.as_ref().is_some_and(|h| h.key == q.origin) {
+                    return self.handoff_settle("failed", Some(why));
+                }
+                return self
+                    .waiting_delivery(&p.id, "blocked", q.origin)
+                    .into_iter()
+                    .collect();
+            }
             // Rechecked: the writer or the lock may have changed while it waited.
             let writable =
                 q.writable && self.registry.writer() == Some(p.id.as_str()) && !self.locked();
