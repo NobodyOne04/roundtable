@@ -495,3 +495,291 @@ async fn cleaning_a_model_without_a_mirror_still_reports_its_id() {
         Event::WorktreesDone { ids, failed, .. } if ids == ["llama"] && failed.is_empty()
     ));
 }
+
+#[test]
+fn tokens_are_written_at_once_and_only_over_the_one_to_be_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    fs::write(&rt.models_path, TWO_MODELS).unwrap();
+    let token = |id: &str, replaces: Option<&str>, instance: &str| crate::registry::NewToken {
+        id: id.into(),
+        replaces: replaces.map(Into::into),
+        instance: instance.into(),
+    };
+    let write = |rt: &mut Runtime, tokens| {
+        run_effect(rt, Effect::EditRegistry(FileEdit::Tokens(tokens)));
+        let registry = Registry::parse(&fs::read_to_string(&rt.models_path).unwrap()).unwrap();
+        ["claude", "codex"].map(|id| registry.get(id).unwrap().instance.clone().unwrap())
+    };
+    let both = vec![token("claude", None, "C1"), token("codex", None, "T1")];
+    assert_eq!(write(&mut rt, both), ["C1", "T1"]);
+    // A second edit for the same entry, and one for an entry that is gone.
+    let late = vec![token("codex", None, "T2"), token("ghost", None, "G")];
+    assert_eq!(write(&mut rt, late), ["C1", "T1"]);
+}
+
+/// `run_effect` against the registry the app holds.
+fn run_effect_on(rt: &mut Runtime, app: &App, effect: Effect) -> VecDeque<Event> {
+    let (tx, _rx) = mpsc::channel(8);
+    let mut local = VecDeque::new();
+    rt.effect(effect, app, &tx, &mut local, &mut vec![]);
+    local
+}
+
+#[test]
+fn an_edit_the_app_would_refuse_writes_nothing_and_announces_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    let tokened = TWO_MODELS.replace("id = \"claude\"", "id = \"claude\"\ninstance = \"T1\"");
+    let app = App::new(Registry::parse(&tokened).unwrap(), Default::default());
+    let add = FileEdit::Add(crate::registry::NewModel {
+        id: "llama".into(),
+        base_url: "https://example.org/v1".into(),
+        model: "m".into(),
+        key: None,
+        context_window: None,
+        instance: "T9".into(),
+    });
+    // The hand edit on disk, not yet applied: stripped, then swapped.
+    for disk in [TWO_MODELS.to_string(), tokened.replace("T1", "T2")] {
+        for effect in [
+            remove_codex(),
+            Effect::EditRegistry(FileEdit::Default("codex".into())),
+        ] {
+            fs::write(&rt.models_path, &disk).unwrap();
+            let mut events = run_effect_on(&mut rt, &app, effect);
+            assert!(
+                matches!(events.make_contiguous(), [Event::Notice(why)] if why.contains("`instance` token"))
+            );
+            assert_eq!(fs::read_to_string(&rt.models_path).unwrap(), disk);
+        }
+        let mut events = run_effect_on(&mut rt, &app, Effect::EditRegistry(add.clone()));
+        assert!(
+            matches!(events.make_contiguous(), [Event::Notice(why)] if why.contains("llama not added"))
+        );
+        assert_eq!(fs::read_to_string(&rt.models_path).unwrap(), disk);
+    }
+}
+
+#[test]
+fn the_last_model_can_be_removed_and_one_added_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    fs::write(
+        &rt.models_path,
+        "[[model]]\nid = \"codex\"\nkind = \"cli\"\ncmd = \"codex\"\n",
+    )
+    .unwrap();
+    run_effect(&mut rt, remove_codex());
+    let events = run_effect(
+        &mut rt,
+        Effect::EditRegistry(FileEdit::Add(crate::registry::NewModel {
+            id: "llama".into(),
+            base_url: "https://example.org/v1".into(),
+            model: "m".into(),
+            key: None,
+            context_window: None,
+            instance: "T1".into(),
+        })),
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ModelAdded(id) if id == "llama"))
+    );
+    let text = fs::read_to_string(&rt.models_path).unwrap();
+    assert!(Registry::parse(&text).unwrap().get("llama").is_some());
+}
+
+#[test]
+fn a_removal_before_any_message_opens_no_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    let mut app = App::default();
+    let without = Registry::parse(
+        TWO_MODELS
+            .split("[[model]]\nid = \"codex\"")
+            .next()
+            .unwrap(),
+    );
+    for effect in app.update(Event::Registry(Ok((without.unwrap(), Default::default())))) {
+        if matches!(effect, Effect::Record { .. }) {
+            run_effect(&mut rt, effect);
+        }
+    }
+    assert!(rt.thread.is_none());
+}
+
+/// The watcher saw the file change: what the loop and the app do about it.
+fn file_changed(rt: &mut Runtime, app: &mut App) -> Vec<Effect> {
+    match rt.inbound(Event::RegistryFileChanged, app, &mut VecDeque::new()) {
+        Some(event) => app.update(event),
+        None => vec![],
+    }
+}
+
+/// Sends `go`, has claude ask to run a command, and gives back what that raised.
+fn approval(app: &mut App, request: &str) -> Vec<Effect> {
+    app.update(Event::Agent(
+        "claude".into(),
+        crate::agent::PEvent::Approval(crate::agent::ApprovalRequest {
+            request_id: request.into(),
+            tool: "Bash".into(),
+            input: serde_json::json!({ "command": "make" }),
+            summary: "make".into(),
+            rule: Some("make:*".into()),
+        }),
+    ))
+}
+
+fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> Vec<Effect> {
+    app.update(Event::Key(KeyEvent::new(code, modifiers)))
+}
+
+#[test]
+fn a_blank_models_file_is_not_applied_and_the_old_text_applies_again() {
+    for blank in ["", " \n\t\n"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = runtime(dir.path());
+        for cmd in ["claude", "codex"] {
+            rt.checked.insert(cmd.into(), Ok("v".into()));
+        }
+        fs::write(&rt.models_path, registry::DEFAULT_FILE).unwrap();
+        let (registry, checks) = rt.load_registry().unwrap();
+        let mut app = App::new(registry, checks);
+        for code in [KeyCode::Char('g'), KeyCode::Enter] {
+            press(&mut app, code, KeyModifiers::NONE);
+        }
+        approval(&mut app, "R1");
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+
+        fs::write(&rt.models_path, blank).unwrap();
+        let effects = file_changed(&mut rt, &mut app);
+        assert!(effects.is_empty(), "{effects:?}");
+        assert!(
+            app.lines
+                .last()
+                .unwrap()
+                .text
+                .contains("models.toml is blank")
+        );
+        // A command meanwhile writes nothing into it either.
+        let events = run_effect(
+            &mut rt,
+            Effect::EditRegistry(FileEdit::Default("codex".into())),
+        );
+        assert!(matches!(&events[0], Event::Notice(why) if why.contains("blank")));
+        assert_eq!(fs::read_to_string(&rt.models_path).unwrap(), blank);
+
+        fs::write(&rt.models_path, registry::DEFAULT_FILE).unwrap();
+        let back = rt
+            .reload_registry(&app)
+            .expect("read again, though it was applied before");
+        let effects = app.update(Event::Registry(back));
+        assert!(
+            effects.iter().all(|e| !matches!(
+                e,
+                Effect::SaveRemoved(_) | Effect::EditRegistry(_) | Effect::Record { .. }
+            )),
+            "same identities, nothing removed: {effects:?}"
+        );
+        assert!(!dir.path().join("removed.json").exists());
+        assert_eq!(
+            fs::read_to_string(&rt.models_path).unwrap(),
+            registry::DEFAULT_FILE
+        );
+        assert!(
+            approval(&mut app, "R2")
+                .iter()
+                .any(|e| matches!(e, Effect::AnswerApproval { allow: true, .. })),
+            "the grant is still there"
+        );
+    }
+}
+
+#[test]
+fn a_file_of_comments_alone_is_a_real_edit() {
+    assert!(not_blank("# nothing seated\n").is_ok());
+    assert!(not_blank("\n  \n").is_err());
+}
+
+#[test]
+fn an_edit_of_a_file_that_does_not_parse_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    let text = format!("{TWO_MODELS}[talk]\nallow = {{ claude = [\"ghost\"] }}\n");
+    fs::write(&rt.models_path, &text).unwrap();
+    for edit in [
+        FileEdit::Default("codex".into()),
+        FileEdit::Talk(false),
+        FileEdit::Enabled {
+            id: "codex".into(),
+            enabled: false,
+        },
+        FileEdit::Allow {
+            from: "codex".into(),
+            targets: vec!["claude".into()],
+        },
+    ] {
+        let mut events = run_effect(&mut rt, Effect::EditRegistry(edit));
+        assert!(
+            matches!(events.make_contiguous(), [Event::Notice(why)] if why.contains("no model `ghost`")),
+        );
+        assert_eq!(fs::read_to_string(&rt.models_path).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_refused_file_runs_no_preflight() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    let tokened = TWO_MODELS.replace("id = \"claude\"", "id = \"claude\"\ninstance = \"T1\"");
+    let mut app = App::new(Registry::parse(&tokened).unwrap(), Default::default());
+    let before = app.lines.len();
+    // The token is gone, and a command not checked yet came with it.
+    let next = TWO_MODELS.replace("cmd = \"codex\"", "cmd = \"/nowhere/codex\"");
+    fs::write(&rt.models_path, next).unwrap();
+    file_changed(&mut rt, &mut app);
+    assert!(rt.checked.is_empty(), "{:?}", rt.checked);
+    assert_eq!(app.lines.len(), before + 1);
+    assert!(app.lines[before].text.contains("lost its `instance` token"));
+}
+
+#[test]
+fn inline_entries_get_no_token_and_the_reason_says_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    let text = "model = [{ id = \"codex\", kind = \"cli\", cmd = \"codex\" }]\n";
+    fs::write(&rt.models_path, text).unwrap();
+    let edit = FileEdit::Tokens(vec![crate::registry::NewToken {
+        id: "codex".into(),
+        replaces: None,
+        instance: "T1".into(),
+    }]);
+    let mut events = run_effect(&mut rt, Effect::EditRegistry(edit));
+    assert!(
+        matches!(events.make_contiguous(), [Event::Notice(why)] if why.contains("is not a list of [[model]] tables"))
+    );
+    assert_eq!(fs::read_to_string(&rt.models_path).unwrap(), text);
+}
+
+#[test]
+fn a_resume_without_the_denylist_keeps_no_session_for_later_turns() {
+    for unreadable in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = runtime(dir.path());
+        let thread = rt.store.create_thread("old", dir.path()).unwrap();
+        thread
+            .save_sessions(&BTreeMap::from([("claude/x/dir".into(), "s".into())]))
+            .unwrap();
+        drop(thread);
+        let mut app = App::default();
+        if unreadable {
+            app.removed_unreadable("expected value".into());
+        }
+        let events = run_effect_on(&mut rt, &app, Effect::Resume(Some("1".into())));
+        assert!(matches!(events[0], Event::Resumed { .. }));
+        assert_eq!(rt.sessions.is_empty(), unreadable);
+    }
+}

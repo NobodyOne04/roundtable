@@ -101,11 +101,137 @@ impl App {
         self.push(
             "roundtable",
             format!(
-                "removed.json can't be read ({why}): /resume restores no thread grants and \
-                 /model remove is off. Fix or delete the file, then restart"
+                "removed.json can't be read ({why}): /resume shows the chat but restores no \
+                 grants, history, sessions or token counts, and no model can be removed. \
+                 Fix or delete the file, then restart"
             ),
             LineKind::Error,
         );
+    }
+
+    /// Whether nothing recorded for this entry may be restored (ADR 0029): it is exactly what
+    /// was removed, it carries a removed token, or it is back under a removed id with no token,
+    /// whatever it points to now.
+    pub(super) fn retired(&self, p: &Participant) -> bool {
+        p.instance
+            .as_deref()
+            .is_some_and(|token| self.removed.contains(&removed_token(&p.id, token)))
+            || self.removed.iter().any(|record| {
+                record.split_once('/').is_some_and(|(id, identity)| {
+                    id == p.id && (p.instance.is_none() || identity == p.identity)
+                })
+            })
+    }
+
+    /// Whether `/resume` may give this entry its history or session: not if it is retired, nor
+    /// while what was removed is unknown.
+    pub(super) fn restorable(&self, p: &Participant) -> bool {
+        !self.removed_unreadable && !self.retired(p)
+    }
+
+    pub(crate) fn removed_is_unreadable(&self) -> bool {
+        self.removed_unreadable
+    }
+
+    // shortcut: a clock read, a random id from inside the app (see `App::new`'s `run`).
+    fn token() -> String {
+        ulid::Ulid::generate().to_string()
+    }
+
+    /// A retired entry gets a fresh token, or it would have the identity it had before, or
+    /// restore nothing for good (ADR 0029).
+    pub(super) fn retoken(&self) -> Vec<Effect> {
+        let tokens: Vec<NewToken> = self
+            .registry
+            .participants
+            .iter()
+            .filter(|p| self.retired(p))
+            .map(|p| NewToken {
+                id: p.id.clone(),
+                replaces: p.instance.clone(),
+                instance: Self::token(),
+            })
+            .collect();
+        if tokens.is_empty() {
+            return vec![];
+        }
+        vec![Effect::EditRegistry(FileEdit::Tokens(tokens))]
+    }
+
+    /// Why the live registry can't become `next`. Asked before a command writes the file and
+    /// again when the file is read, so a refused change is never written.
+    pub(crate) fn check_reload(&self, next: &Registry) -> Result<(), String> {
+        // A token may only go with its entry (ADR 0029, decision 5); a retired one is replaced.
+        for p in &next.participants {
+            let Some(old) = self
+                .registry
+                .get(&p.id)
+                .filter(|old| old.instance.is_some())
+            else {
+                continue;
+            };
+            let how = if p.instance.is_none() {
+                "lost its"
+            } else if p.instance != old.instance && !self.retired(old) {
+                "had another put in place of its"
+            } else {
+                continue;
+            };
+            return Err(format!(
+                "model `{}` {how} `instance` token; put it back, or remove the whole entry and \
+                 add it again",
+                p.id
+            ));
+        }
+        // A removal that can't be recorded would be forgotten by the next run.
+        let dropped = self
+            .registry
+            .participants
+            .iter()
+            .find(|p| next.get(&p.id).is_none());
+        if self.removed_unreadable
+            && let Some(p) = dropped
+        {
+            return Err(format!(
+                "it drops model `{}`, which can't be recorded while removed.json can't be read; \
+                 put the entry back, fix removed.json, restart, then remove the model",
+                p.id
+            ));
+        }
+        Ok(())
+    }
+
+    /// A read of `models.toml`.
+    pub(super) fn reload(&mut self, next: Registry, checks: Checks) -> Vec<Effect> {
+        if let Err(why) = self.check_reload(&next) {
+            let why = format!("models.toml not applied, the previous registry stays: {why}");
+            self.push("roundtable", why, LineKind::Error);
+            return vec![];
+        }
+        self.apply_registry(next, checks, true)
+    }
+
+    /// `id` is leaving the table, however it was removed: its grants go, and a tombstone
+    /// keeps them and its history from coming back (ADR 0029, 0032).
+    fn tombstone(&mut self, id: &str) -> Vec<Effect> {
+        let Some(p) = self.registry.get(id) else {
+            return vec![];
+        };
+        let (identity, name) = (p.identity.clone(), p.name.clone());
+        let token = p.instance.as_deref().map(|t| removed_token(id, t));
+        self.grants.retain(|g| g.participant != id);
+        self.removed_names.insert(id.to_string(), name.clone());
+        let record = record(
+            router(),
+            vec![self.party(id)],
+            transcript::Kind::Settle,
+            json!({ "removed": id, "identity": identity, "name": name }),
+        )
+        .durable();
+        self.removed.insert(format!("{id}/{identity}"));
+        self.removed.extend(token);
+        // Never with an unreadable `removed.json`: no removal gets this far then.
+        vec![record, Effect::SaveRemoved(self.removed.clone())]
     }
 
     /// Whether the saved `writer` or `default` names `id`, even while that does nothing
@@ -152,36 +278,18 @@ impl App {
         vec![Effect::EditRegistry(FileEdit::Remove(id.into()))]
     }
 
-    /// The file no longer has `id` (ADR 0032). The removal writes a tombstone, so grants of the
-    /// removed identity do not come back on resume (ADR 0029). The id stays reserved until its
-    /// mirror is cleaned.
+    /// The file no longer has `id` (ADR 0032): now the removal takes effect. The id stays
+    /// reserved until its mirror is cleaned.
     pub(super) fn removed(&mut self, id: &str) -> Vec<Effect> {
-        let Some(identity) = self.registry.get(id).map(|p| p.identity.clone()) else {
+        if self.registry.get(id).is_none() {
             return vec![];
-        };
+        }
         self.removing.insert(id.to_string());
         let mut next = self.registry.clone();
         next.participants.retain(|p| p.id != id);
         let checks = self.checks.clone();
         let mut effects = self.settle_queued(id, "the model was removed", "refused");
-        self.grants.retain(|g| g.participant != id);
         effects.extend(self.apply_registry(next, checks, true));
-        let name = self
-            .registry
-            .get(id)
-            .map_or(id, |p| p.name.as_str())
-            .to_string();
-        self.removed_names.insert(id.to_string(), name.clone());
-        let tombstone = record(
-            router(),
-            vec![self.party(id)],
-            transcript::Kind::Settle,
-            json!({ "removed": id, "identity": identity, "name": name }),
-        )
-        .durable();
-        effects.push(tombstone);
-        self.removed.insert(identity);
-        effects.push(Effect::SaveRemoved(self.removed.clone()));
         // Its mirror goes too (ADR 0032): the same cleanup as `/worktrees clean <id>`, which
         // skips a mirror that is still busy.
         effects.push(Effect::Worktrees {
@@ -579,6 +687,7 @@ impl App {
     /// reports `ModelAdded`, which runs `/model test`.
     pub(super) fn add_finish(&mut self, a: Adding) -> Vec<Effect> {
         self.adding = None;
+        let instance = Self::token();
         if let Some(cmd) = a.cmd {
             // A CLI agent takes the first free id from its command: claude, claude-2, …
             let id = (1..)
@@ -604,8 +713,7 @@ impl App {
                     model: (!a.model.is_empty()).then_some(a.model),
                     name: a.name,
                     ask: a.ask,
-                    // shortcut: a clock read, a random id from inside the app (see `App::new`'s `run`).
-                    instance: ulid::Ulid::generate().to_string(),
+                    instance,
                 },
             ))];
         }
@@ -617,6 +725,7 @@ impl App {
                 model: a.model,
                 key: a.key,
                 context_window: a.window,
+                instance,
             },
         ))]
     }
@@ -700,7 +809,9 @@ impl App {
                 effects.extend(self.unseat(&p.id));
             }
             // A changed model is a new try: the failure no longer applies (ADR 0028).
-            if before.as_ref().is_some_and(|old| old.model != p.model)
+            if before
+                .as_ref()
+                .is_some_and(|old| old.model != p.model || identity_changed)
                 && let Some(seat) = self.seat_mut(&p.id)
             {
                 seat.model_failed = None;
@@ -711,6 +822,7 @@ impl App {
                 seat.model_failed = None;
                 seat.replaced = true;
                 seat.session = None;
+                seat.thread_tokens = (0, 0);
                 effects.extend(seat.forget());
             }
         }
@@ -724,11 +836,13 @@ impl App {
         for id in gone {
             notes.push(format!("{id} left"));
             effects.extend(self.unseat(&id));
+            effects.extend(self.tombstone(&id));
             // Coming back later is a fresh start, whatever it points to then.
             if let Some(seat) = self.seat_mut(&id) {
                 seat.model_failed = None;
                 seat.replaced = true;
                 seat.session = None;
+                seat.thread_tokens = (0, 0);
                 effects.extend(seat.forget());
             }
         }
@@ -817,6 +931,7 @@ impl App {
         for warning in warnings {
             self.push("roundtable", warning, LineKind::Error);
         }
+        effects.extend(self.retoken());
         effects
     }
 
@@ -850,6 +965,10 @@ impl App {
     }
 
     pub(super) fn availability(&self, p: &Participant) -> Result<(), String> {
+        // Until its new token is applied it has the removed instance's identity (ADR 0029).
+        if self.retired(p) {
+            return Err("its new `instance` token could not be written to models.toml yet".into());
+        }
         // A model that failed as a model stays unavailable until its entry changes (ADR 0028).
         if let Some(why) = self
             .seats
@@ -869,4 +988,10 @@ impl App {
             None => Err("not checked yet".into()),
         }
     }
+}
+
+/// The `removed.json` record of a removed token. An identity has no `:` or `/`, and in
+/// `id/identity` the part before the `/` is an id, which has no `:`.
+fn removed_token(id: &str, token: &str) -> String {
+    format!("token:{id}/{token}")
 }

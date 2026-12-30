@@ -167,6 +167,16 @@ pub fn prepare(outside_repo: bool) -> Result<Prepared> {
     Ok(Prepared { app, runtime })
 }
 
+/// A blank `models.toml` parses as a table with no models, but is what a save caught halfway
+/// looks like, and dropping every entry can't be undone (ADR 0029). Comments alone count as
+/// an edit.
+fn not_blank(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("models.toml is blank: restore it, or keep a comment line in it".into());
+    }
+    Ok(())
+}
+
 /// The denylist in `removed.json`; no file means nothing was removed yet.
 fn read_removed(root: &Path) -> Result<std::collections::BTreeSet<String>, String> {
     match fs::read(root.join("removed.json")) {
@@ -380,8 +390,10 @@ impl Runtime {
         let thread = match &mut self.thread {
             Some(thread) => thread,
             // Only a message opens a thread; registry notes before it go to the log only.
-            None if event.kind == transcript::Kind::Status => {
-                tracing::info!(payload = %event.payload, "status before any thread");
+            None if event.kind == transcript::Kind::Status
+                || event.payload.get("removed").is_some() =>
+            {
+                tracing::info!(payload = %event.payload, "registry change before any thread");
                 return Ok(());
             }
             None => {
@@ -445,7 +457,7 @@ impl Runtime {
     }
 
     /// `None` when the file is unchanged since the last read or write.
-    fn reload_registry(&mut self) -> Option<Result<(Registry, Checks), String>> {
+    fn reload_registry(&mut self, app: &App) -> Option<Result<(Registry, Checks), String>> {
         let text = match fs::read_to_string(&self.models_path) {
             Ok(text) => text,
             Err(err) => return Some(Err(format!("reading models.toml: {err}"))),
@@ -455,10 +467,15 @@ impl Runtime {
             return None;
         }
         self.models_hash = Some(hash);
-        Some(Registry::parse(&text).map(|registry| {
+        if let Err(why) = not_blank(&text) {
+            return Some(Err(why));
+        }
+        Some(Registry::parse(&text).and_then(|registry| {
             self.track_env_keys(&registry);
+            // Before the preflights: a refused file must not run its commands.
+            app.check_reload(&registry)?;
             let checks = self.checks(&registry);
-            (registry, checks)
+            Ok((registry, checks))
         }))
     }
 
@@ -480,45 +497,49 @@ impl Runtime {
     }
 
     /// Writes a command's change into `models.toml`, keeping comments (ADR 0011).
-    fn edit_registry(&mut self, edit: &FileEdit) -> Result<String, String> {
+    fn edit_registry(&mut self, app: &App, edit: &FileEdit) -> Result<String, String> {
         let text = fs::read_to_string(&self.models_path).map_err(|e| e.to_string())?;
+        // Writing into it would make a file that drops every entry.
+        not_blank(&text)?;
         let text = match edit {
             FileEdit::Enabled { id, enabled } => registry::set_enabled(&text, id, *enabled),
             FileEdit::Default(id) => registry::set_default(&text, id),
             FileEdit::AddCli(new) => {
                 return registry::add_cli(&text, new)
-                    .and_then(|text| Registry::parse(&text).map(|_| text))
-                    .map_err(|e| format!("{} not added, nothing written: {e}", new.id))
-                    .and_then(|text| self.write_models(text));
+                    .and_then(|text| self.write_models(app, text))
+                    .map_err(|e| format!("{} not added, nothing written: {e}", new.id));
             }
             FileEdit::Remove(id) => {
                 return registry::remove_model(&text, id)
-                    .and_then(|text| Registry::parse(&text).map(|_| text))
-                    .and_then(|text| self.write_models(text))
+                    .and_then(|text| self.write_models(app, text))
                     .map_err(|e| format!("{id} not removed, nothing written: {e}"));
+            }
+            FileEdit::Tokens(tokens) => {
+                return registry::set_instances(&text, tokens)
+                    .and_then(|text| self.write_models(app, text))
+                    .map_err(|e| format!("no new `instance` token written, nothing changed: {e}"));
             }
             FileEdit::Talk(on) => registry::set_talk_enabled(&text, *on),
             FileEdit::Allow { from, targets } => registry::set_allow(&text, from, targets),
-            // The whole candidate is validated as any reload is; nothing is written if it
-            // fails (ADR 0022).
             FileEdit::Add(new) => {
                 return registry::add_model(&text, new)
-                    .and_then(|text| Registry::parse(&text).map(|_| text))
-                    .map_err(|e| format!("{} not added, nothing written: {e}", new.id))
-                    .and_then(|text| self.write_models(text));
+                    .and_then(|text| self.write_models(app, text))
+                    .map_err(|e| format!("{} not added, nothing written: {e}", new.id));
             }
         }
         .map_err(|e| format!("{e} (fix models.toml; the change applies in this session only)"))?;
-        self.write_models(text)
+        self.write_models(app, text)
+            .map_err(|e| format!("nothing written, the change applies in this session only: {e}"))
     }
 
     /// Writes `models.toml` and remembers its fingerprint, so the watcher skips our write.
-    fn write_models(&mut self, text: String) -> Result<String, String> {
+    fn write_models(&mut self, app: &App, text: String) -> Result<String, String> {
+        // Every edit is validated whole, as a reload is (ADR 0011, 0022).
+        let registry = Registry::parse(&text)?;
+        app.check_reload(&registry)?;
         transcript::write_atomic(&self.models_path, text.as_bytes()).map_err(|e| e.to_string())?;
         self.models_hash = Some(registry::fingerprint(&text));
-        if let Ok(registry) = Registry::parse(&text) {
-            self.track_env_keys(&registry);
-        }
+        self.track_env_keys(&registry);
         Ok(text)
     }
 
@@ -883,6 +904,7 @@ pub async fn run(mut terminal: DefaultTerminal, prepared: Prepared) -> Result<()
     // the start width: the pane layout and `h`/`Tab` depend on it.
     let mut local: VecDeque<Event> = VecDeque::new();
     local.push_back(Event::Resize(terminal.size().map_or(WIDE, |s| s.width)));
+    local.push_back(Event::Started);
     let mut input = tokio::spawn(read_terminal(tx.clone()));
     // `/log`'s temp file while its editor has the terminal (ADR 0024): no drawing then. The
     // guard keeps interrupts away from roundtable for the whole hand-over.
@@ -936,7 +958,7 @@ pub async fn run(mut terminal: DefaultTerminal, prepared: Prepared) -> Result<()
                 }
                 Event::Resize(terminal.size().map_or(WIDE, |s| s.width))
             }
-            other => match rt.inbound(other, &mut local) {
+            other => match rt.inbound(other, &app, &mut local) {
                 Some(event) => event,
                 None => continue,
             },

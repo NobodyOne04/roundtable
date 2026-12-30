@@ -95,12 +95,14 @@ impl App {
             // A removed model's identity drops the grants it had so far (ADR 0029, 0032): a
             // model re-added later does not inherit them.
             if e.kind == transcript::Kind::Settle {
-                if let Some(identity) = e.payload["identity"].as_str() {
-                    self.grants.retain(|g| g.identity != identity);
-                }
+                // By id when the line names one (all it was ever granted; another model may
+                // share the identity), else by identity.
                 if let Some(id) = e.payload["removed"].as_str() {
+                    self.grants.retain(|g| g.participant != id);
                     let name = e.payload["name"].as_str().unwrap_or(id);
                     self.removed_names.insert(id.to_string(), name.to_string());
+                } else if let Some(identity) = e.payload["identity"].as_str() {
+                    self.grants.retain(|g| g.identity != identity);
                 }
                 continue;
             }
@@ -111,7 +113,7 @@ impl App {
             ) && self
                 .registry
                 .get(&e.from.id)
-                .is_some_and(|p| p.identity == identity)
+                .is_some_and(|p| p.identity == identity && !self.retired(p))
                 && !self.removed.contains(&identity)
                 && !self.removed_unreadable
             {
@@ -133,6 +135,7 @@ impl App {
             .registry
             .participants
             .iter()
+            .filter(|p| self.restorable(p))
             .map(|p| (p.id.clone(), p.identity.clone()))
             .collect();
         let same = |party: &transcript::Party| {
@@ -274,6 +277,9 @@ impl App {
     /// Native CLI sessions, keyed by the identity they were made with.
     fn restore_sessions(&mut self, sessions: &BTreeMap<String, String>) {
         for p in self.registry.participants.clone() {
+            if !self.restorable(&p) {
+                continue;
+            }
             // `id/identity/cwd` (ADR 0016), or `id/identity` from before it: the loop picks
             // the one for the folder the turn runs in, and starts over when there is none.
             let bare = format!("{}/{}", p.id, p.identity);
