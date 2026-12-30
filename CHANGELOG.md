@@ -40,6 +40,7 @@
 - A cancelled, repointed or replaced turn can no longer be approved, by you or by a thread rule: its waiting cards are denied and expire at once (ADR 0018)
 - Archived threads start no `/compact` or `/handoff`, and `/model add` questions can be answered there (ADR 0035)
 - `/handoff` (ADR 0020): Esc, `x`, quit, or disabling, removing or repointing either model ends it for good, each with one `settle` line; a late or queued turn sends nothing and leaves the default
+- `/handoff` (ADR 0020): once the summary is done, changing or disabling the model that wrote it no longer blocks the handoff; when the target changes, the summary still running for it is cancelled
 - `/model remove` is refused while `writer` or `default` names the model, disabled or not; it takes effect only after `models.toml` is written, the id stays reserved until its mirror is cleaned, and an unwritable or unreadable `removed.json` is shown (ADR 0032)
 - A turn's usage is credited to the model and destination that ran it, also after a repoint, on `/resume` and for a late `/compact` result (ADR 0033)
 - Outside git, a `.git` here or above that can't be checked keeps edits locked instead of counting as absent (ADR 0044)

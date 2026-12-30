@@ -1204,8 +1204,10 @@ fn esc_stops_handoff_even_with_completion_in_queue() {
     );
     assert_eq!(a.registry.default(), Some("claude"));
     assert!(
-        a.lines.iter().any(|l| l.kind == LineKind::Handoff),
-        "the cut summary stays one collapsed line"
+        a.lines
+            .iter()
+            .any(|l| l.kind == LineKind::Handoff && l.who == "  claude → codex (handoff summary)"),
+        "the cut summary stays one collapsed line, labelled like a finished one"
     );
 }
 
@@ -1316,13 +1318,7 @@ fn ends_once(reached: Reached, what: &str, status: &str, act: impl Fn(&mut App) 
     all.extend(act(&mut a));
     let settled_at = all.len();
     let after = complete_all(&mut a);
-    assert!(
-        !after.iter().any(|e| matches!(
-            e,
-            Effect::StartTurn { prompt, .. } if prompt.contains("handoff")
-        )),
-        "{case}: sent after it ended"
-    );
+    assert!(started(&after).is_empty(), "{case}: sent after it ended");
     all.extend(after);
     // The intent's write reporting back late starts nothing either.
     if matches!(reached, Reached::Saving) {
@@ -1400,6 +1396,10 @@ fn a_handoff_whose_model_changed_settles_blocked_once() {
     for at in [Saving, Summary, Dispatch, SummaryQueued, DispatchQueued] {
         for (what, file) in &changes {
             assert_ne!(file, DEFAULT_FILE, "{what}");
+            // Its summary is done: see the next test.
+            if *what == "summarizer repointed" && matches!(at, Dispatch | DispatchQueued) {
+                continue;
+            }
             ends_once(at, what, "blocked", |a| reload(a, file));
             // Switched back before the old turn reports: still over.
             ends_once(at, what, "blocked", |a| {
@@ -1409,6 +1409,39 @@ fn a_handoff_whose_model_changed_settles_blocked_once() {
             });
         }
     }
+}
+
+#[test]
+fn a_summarizer_changed_after_its_summary_does_not_block_the_handoff() {
+    let repointed = DEFAULT_FILE.replace(
+        "cmd = \"claude\"\n",
+        "cmd = \"claude\"\nmodel = \"other\"\n",
+    );
+    let disabled = DEFAULT_FILE.replace(
+        "role = \"lead\"\nenabled = true",
+        "role = \"lead\"\nenabled = false",
+    );
+    for at in [Reached::Dispatch, Reached::DispatchQueued] {
+        for file in [&repointed, &disabled] {
+            assert_ne!(file, DEFAULT_FILE);
+            let (mut a, mut all) = handoff_at(at);
+            all.extend(reload(&mut a, file));
+            all.extend(complete_all(&mut a));
+            assert_eq!(settlements(&all), ["complete"], "{at:?}");
+            assert_eq!(a.registry.default(), Some("codex"), "{at:?}");
+        }
+    }
+}
+
+#[test]
+fn a_blocked_handoff_cancels_its_summary_and_nothing_else() {
+    let other = DEFAULT_FILE.replace("cmd = \"codex\"\n", "cmd = \"codex\"\nmodel = \"other\"\n");
+    let cancel = Effect::CancelTurn(TaskKey::Turn("claude".into()));
+    let (mut a, _) = handoff_at(Reached::Summary);
+    assert!(reload(&mut a, &other).contains(&cancel));
+    // claude is busy with the user's own message, the summary only queued.
+    let (mut a, _) = handoff_at(Reached::SummaryQueued);
+    assert!(!reload(&mut a, &other).contains(&cancel));
 }
 
 #[test]
