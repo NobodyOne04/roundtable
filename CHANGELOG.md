@@ -37,6 +37,7 @@
 - Linux keychain: zbus 6.11.1 for RUSTSEC-2026-0740 (one message could cut a program off from D-Bus or use up its memory)
 - Linux keychain: zbus 6.9.0 for RUSTSEC-2026-0724 (a message with an unknown header field could cut a program off from D-Bus)
 - A cancelled, repointed or replaced turn can no longer be approved, by you or by a thread rule: its waiting cards are denied and expire at once (ADR 0018)
+- Archived threads start no `/compact` or `/handoff`, and `/model add` questions can be answered there (ADR 0035)
 - `/handoff` (ADR 0020): Esc, `x`, quit, or disabling, removing or repointing either model ends it for good, each with one `settle` line; a late or queued turn sends nothing and leaves the default
 - `/model remove` is refused while `writer` or `default` names the model, disabled or not; it takes effect only after `models.toml` is written, the id stays reserved until its mirror is cleaned, and an unwritable or unreadable `removed.json` is shown (ADR 0032)
 - A turn's usage is credited to the model and destination that ran it, also after a repoint, on `/resume` and for a late `/compact` result (ADR 0033)
