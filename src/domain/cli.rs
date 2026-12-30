@@ -5,7 +5,7 @@
 pub enum Kind {
     Claude,
     Codex,
-    /// The Antigravity CLI: only ever read-only (ADR 0045).
+    /// The Antigravity CLI (Gemini, ADR 0045).
     Agy,
 }
 

@@ -295,13 +295,6 @@ impl Registry {
                 }
             }
         }
-        if let Some(id) = &raw.writer
-            && participants
-                .iter()
-                .any(|p| p.id == *id && p.adapter == Adapter::Cli(cli::Kind::Agy))
-        {
-            errors.push(format!("writer `{id}`: agy is read-only (ADR 0045)"));
-        }
         let editor = match raw.editor.as_deref().map(shell_words::split) {
             None => vec![],
             Some(Ok(words)) => words,
@@ -354,9 +347,7 @@ impl Registry {
     pub fn writer(&self) -> Option<&str> {
         let id = self.writer.as_deref()?;
         self.get(id)
-            .filter(|p| {
-                p.enabled && matches!(p.adapter, Adapter::Cli(kind) if kind != cli::Kind::Agy)
-            })
+            .filter(|p| p.enabled && matches!(p.adapter, Adapter::Cli(_)))
             .map(|p| p.id.as_str())
     }
 
@@ -421,9 +412,7 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
                     ]
                     .contains(&mode.as_str()),
                     cli::Kind::Codex => ["read-only", "workspace-write"].contains(&mode.as_str()),
-                    cli::Kind::Agy => {
-                        return Err(at("agy takes no `permission_mode`: it is read-only"));
-                    }
+                    cli::Kind::Agy => ["plan", "accept-edits"].contains(&mode.as_str()),
                 };
                 if !ok {
                     return Err(at(&format!(
@@ -435,9 +424,6 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
                 return Err(at("`auto_review` is for codex only"));
             }
             if kind == cli::Kind::Agy {
-                if e.ask == Some(true) {
-                    return Err(at("agy has no `ask` tool"));
-                }
                 let repos = e.repos.as_deref().unwrap_or_default();
                 if repos.is_empty() || !repos.iter().all(|r| is_github_repo(r)) {
                     return Err(at(
@@ -512,9 +498,7 @@ fn participant(e: RawEntry) -> Result<Participant, String> {
         role: e.role,
         permission_mode: e.permission_mode,
         auto_review: e.auto_review,
-        ask: e
-            .ask
-            .unwrap_or(matches!(adapter, Adapter::Cli(kind) if kind != cli::Kind::Agy)),
+        ask: e.ask.unwrap_or(matches!(adapter, Adapter::Cli(_))),
         repos: e
             .repos
             .unwrap_or_default()
@@ -724,6 +708,8 @@ pub struct NewCli {
     pub model: Option<String>,
     pub name: Option<String>,
     pub ask: bool,
+    /// agy only (ADR 0045); empty for the others.
+    pub repos: Vec<String>,
     /// The identity token (ADR 0029), a fresh ULID.
     pub instance: String,
 }
@@ -749,6 +735,9 @@ pub fn add_cli(text: &str, new: &NewCli) -> Result<String, String> {
         table["name"] = toml_edit::value(name.as_str());
     }
     table["ask"] = toml_edit::value(new.ask);
+    if !new.repos.is_empty() {
+        table["repos"] = toml_edit::value(new.repos.iter().collect::<toml_edit::Array>());
+    }
     table["instance"] = toml_edit::value(new.instance.as_str());
     table["enabled"] = toml_edit::value(true);
     models.push(table);
@@ -960,7 +949,7 @@ mod tests {
     }
 
     #[test]
-    fn agy_needs_its_repos_and_is_never_the_writer() {
+    fn agy_needs_its_repos_and_can_be_the_writer() {
         let file = |extra: &str| {
             format!(
                 "[[model]]\nid = \"helium\"\nkind = \"cli\"\ncmd = \"agy\"\n\
@@ -976,25 +965,23 @@ mod tests {
             ["github.com/nobodyone04/nvim"],
             "compared lowercase"
         );
-        assert!(!p.ask, "no `ask` tool");
+        assert!(p.ask, "asks like the other agents");
         for (extra, why) in [
             ("", "agy needs `repos`"),
             ("repos = []", "agy needs `repos`"),
             ("repos = [\"nvim\"]", "agy needs `repos`"),
             ("repos = [\"github.com/a/*\"]", "agy needs `repos`"),
-            (&format!("{repos}\nask = true"), "no `ask` tool"),
             (&format!("{repos}\nauto_review = true"), "codex only"),
-            (&format!("{repos}\npermission_mode = \"plan\""), "read-only"),
+            (
+                &format!("{repos}\npermission_mode = \"auto\""),
+                "not allowed",
+            ),
         ] {
             let err = Registry::parse(&file(extra)).unwrap_err();
             assert!(err.contains(why), "{extra}: {err}");
         }
         let writer = format!("writer = \"helium\"\n{}", file(repos));
-        assert!(
-            Registry::parse(&writer)
-                .unwrap_err()
-                .contains("agy is read-only")
-        );
+        assert_eq!(Registry::parse(&writer).unwrap().writer(), Some("helium"));
         let claude = DEFAULT_FILE.replace("role = \"lead\"", repos);
         assert!(Registry::parse(&claude).unwrap_err().contains("agy only"));
     }

@@ -39,7 +39,15 @@ pub(crate) async fn run(
                 path.display()
             )
         }),
-        Kind::Agy => agy::refusal(&turn).or_else(|| agy_home(&turn).err()),
+        // Off the loop's threads: it walks the whole mirror for links.
+        Kind::Agy => {
+            let turn = turn.clone();
+            tokio::task::spawn_blocking(move || {
+                agy::refusal(&turn).or_else(|| agy_home(&turn).err())
+            })
+            .await
+            .unwrap_or_else(|err| Some(err.to_string()))
+        }
     };
     if let Some(why) = refused {
         let _ = tx.send(Event::Agent(id.clone(), PEvent::Error(why))).await;
@@ -52,15 +60,20 @@ pub(crate) async fn run(
     run_command(id, kind, cmd, input, tx, cancel, answers).await;
 }
 
-/// agy's private home (ADR 0045), with its login linked in.
+/// agy's private home (ADR 0045), set up for this turn.
 fn agy_home(turn: &Turn) -> Result<(), String> {
     let home = turn.agy.as_ref().map(|seat| seat.home.as_path());
     let (Some(home), Some(user)) = (home, dirs::home_dir()) else {
         return Err("no home folder for agy".into());
     };
-    crate::infra::transcript::private_dir(home)
-        .map_err(|err| format!("agy's private home: {err}"))?;
-    agy::link_login(&user, home)
+    let failed = |err: std::io::Error| format!("agy's private home: {err}");
+    crate::infra::transcript::private_dir(home).map_err(failed)?;
+    agy::link_home(&user, home, turn.writable)?;
+    if let Some(text) = agy::mcp_config(&user, turn)? {
+        crate::infra::transcript::write_atomic(&home.join(agy::MCP_CONFIG), text.as_bytes())
+            .map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// The runner, separate from `command` so tests can drive it with a fake CLI.

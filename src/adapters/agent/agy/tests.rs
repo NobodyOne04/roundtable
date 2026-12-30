@@ -126,7 +126,7 @@ fn turn(root: &Path) -> Turn {
 }
 
 #[test]
-fn a_turn_starts_only_read_only_in_a_mirror_of_a_listed_repo_without_agy_config() {
+fn a_turn_starts_only_in_a_listed_repo_and_a_read_only_one_only_without_agy_config() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("sub")).unwrap();
     let ok = turn(dir.path());
@@ -137,19 +137,29 @@ fn a_turn_starts_only_read_only_in_a_mirror_of_a_listed_repo_without_agy_config(
         change(&mut turn);
         refusal(&turn).unwrap_or_default()
     };
-    assert!(refused(&|t| t.writable = true).contains("read-only"));
-    assert!(refused(&|t| t.mirror = false).contains("mirror"));
     assert!(refused(&|t| t.agy = None).contains("no seat"));
     let other = |t: &mut Turn| {
         t.agy.as_mut().unwrap().repos = vec!["github.com/nobodyone04/other".into()];
     };
     assert!(refused(&other).contains("not in its `repos`"));
+    let other_writer = |t: &mut Turn| {
+        t.writable = true;
+        other(t);
+    };
+    assert!(refused(&other_writer).contains("not in its `repos`"));
 
     // In the launch folder, in the root above it, and as a dangling link.
     for at in ["sub/.gemini", ".agents"] {
         let path = dir.path().join(at);
         std::os::unix::fs::symlink("/nowhere", &path).unwrap();
         assert!(refusal(&ok).unwrap().contains("hooks"), "{at}");
+        let mut writer = ok.clone();
+        writer.writable = true;
+        assert_eq!(
+            refusal(&writer),
+            None,
+            "the owner's own setup, as for the others"
+        );
         std::fs::remove_file(path).unwrap();
     }
     git(dir.path(), &["remote", "remove", "origin"]);
@@ -198,9 +208,124 @@ fn the_command_denies_every_write_and_gets_a_private_home_and_a_short_environmen
 }
 
 #[test]
+fn a_mirror_with_a_link_out_of_it_is_refused() {
+    use std::os::unix::fs::symlink;
+    let (dir, out) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::create_dir_all(dir.path().join("sub/deep")).unwrap();
+    std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+    std::fs::write(out.path().join("secret"), "s").unwrap();
+    let ok = turn(dir.path());
+    symlink("../../a.txt", dir.path().join("sub/deep/inside")).unwrap();
+    assert_eq!(refusal(&ok), None, "a link inside the repo is fine");
+    let link = dir.path().join("sub/deep/leak");
+    for to in [
+        out.path().join("secret"),
+        out.path().to_path_buf(),
+        "/nowhere".into(),
+    ] {
+        symlink(&to, &link).unwrap();
+        assert!(refusal(&ok).unwrap().contains("leads out"), "{to:?}");
+        std::fs::remove_file(&link).unwrap();
+    }
+}
+
+fn bridge() -> AskBridge {
+    AskBridge {
+        exe: "/bin/roundtable".into(),
+        socket: "/tmp/s".into(),
+        caller: "helium".into(),
+        token: "TOKEN".into(),
+        config_file: "/tmp/c.json".into(),
+    }
+}
+
+fn settings(turn: &Turn) -> (Vec<String>, Value) {
+    let (cmd, _) = super::super::command(Kind::Agy, turn);
+    let args: Vec<String> = cmd
+        .as_std()
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let at = args.iter().position(|a| a == "--settings").unwrap() + 1;
+    let settings = serde_json::from_str(&args[at]).unwrap();
+    (args, settings)
+}
+
+#[test]
+fn the_writer_edits_with_the_owners_home_and_runs_commands_only_in_the_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut turn = turn(dir.path());
+    turn.writable = true;
+    let (args, writer) = settings(&turn);
+    assert_eq!(args[0], "--gemini_dir=/private/home/.gemini");
+    assert!(args.windows(2).any(|w| w == ["--mode", "accept-edits"]));
+    assert!(args.iter().any(|a| a == "--sandbox"));
+    assert!(!args.iter().any(|a| a.contains("skip-permissions")));
+    assert_eq!(writer["toolPermission"], "proceed-in-sandbox");
+    assert_eq!(writer["enableTerminalSandbox"], true);
+    let (cmd, _) = super::super::command(Kind::Agy, &turn);
+    assert!(cmd.as_std().get_envs().all(|(k, _)| k != "HOME"), "kept");
+
+    turn.permission_mode = Some("plan".into());
+    let (args, plan) = settings(&turn);
+    assert!(args.windows(2).any(|w| w == ["--mode", "plan"]));
+    assert_eq!(plan["toolPermission"], "request-review");
+}
+
+#[test]
+fn a_turn_that_may_ask_gets_only_roundtables_tool_and_its_note_leads_the_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut turn = turn(dir.path());
+    turn.ask = Some(bridge());
+    turn.note = Some("you may ask opus".into());
+    let (args, read_only) = settings(&turn);
+    let permissions = &read_only["permissions"];
+    assert_eq!(permissions["allow"][0], "mcp(roundtable/ask)");
+    assert!(
+        !permissions["deny"].to_string().contains("mcp"),
+        "deny wins"
+    );
+    assert!(permissions["deny"].to_string().contains("write_file(*)"));
+    assert!(
+        !args.concat().contains("TOKEN"),
+        "never on the command line"
+    );
+    let (_, input) = super::super::command(Kind::Agy, &turn);
+    let input = String::from_utf8(input).unwrap();
+    assert!(
+        input.find("may ask opus") < input.find("secret plan"),
+        "{input}"
+    );
+
+    // Read-only: roundtable's server alone. The writer: the owner's own ones too.
+    let user = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(user.path().join(CONFIG)).unwrap();
+    let theirs = r#"{"mcpServers":{"memory":{"command":"m"}}}"#;
+    std::fs::write(user.path().join(MCP_CONFIG), theirs).unwrap();
+    let servers = |turn: &Turn| -> Vec<String> {
+        let text = mcp_config(user.path(), turn)
+            .unwrap()
+            .unwrap_or("{}".into());
+        let config: Value = serde_json::from_str(&text).unwrap();
+        let servers = config["mcpServers"].as_object().cloned();
+        servers.unwrap_or_default().keys().cloned().collect()
+    };
+    assert_eq!(servers(&turn), ["roundtable"]);
+    turn.writable = true;
+    assert_eq!(servers(&turn), ["memory", "roundtable"]);
+    turn.ask = None;
+    assert_eq!(servers(&turn), ["memory"]);
+    turn.writable = false;
+    assert_eq!(mcp_config(user.path(), &turn), Ok(None));
+    turn.writable = true;
+    std::fs::write(user.path().join(MCP_CONFIG), "{oops").unwrap();
+    assert!(mcp_config(user.path(), &turn).is_err());
+}
+
+#[test]
 fn the_login_is_linked_and_a_missing_one_is_said() {
     let (user, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let why = link_login(user.path(), home.path()).unwrap_err();
+    let why = link_home(user.path(), home.path(), false).unwrap_err();
     assert!(why.contains("not logged in"), "{why}");
     for rel in LOGIN {
         std::fs::create_dir_all(user.path().join(rel).parent().unwrap()).unwrap();
@@ -210,11 +335,31 @@ fn the_login_is_linked_and_a_missing_one_is_said() {
     std::fs::create_dir_all(home.path().join(".gemini")).unwrap();
     std::fs::write(home.path().join(LOGIN[0]), "copy").unwrap();
     for _ in 0..2 {
-        link_login(user.path(), home.path()).unwrap();
+        link_home(user.path(), home.path(), false).unwrap();
         for rel in LOGIN {
             let at = std::fs::read_link(home.path().join(rel)).unwrap();
             assert_eq!(at, user.path().join(rel));
         }
     }
     assert!(!home.path().join(KEYCHAINS).exists(), "none to link");
+
+    // The owner's config is there for a writer's turn only, and never touched by the cleanup.
+    std::fs::create_dir_all(user.path().join(CONFIG).join("skills")).unwrap();
+    for rel in [".gemini/config/hooks.json", RULES, MCP_CONFIG] {
+        std::fs::write(user.path().join(rel), "mine").unwrap();
+    }
+    link_home(user.path(), home.path(), true).unwrap();
+    let hooks = home.path().join(CONFIG).join("hooks.json");
+    assert!(hooks.is_symlink() && home.path().join(RULES).is_symlink());
+    assert!(home.path().join(CONFIG).join("skills").is_symlink());
+    assert!(
+        !home.path().join(MCP_CONFIG).exists(),
+        "written by the caller"
+    );
+    link_home(user.path(), home.path(), false).unwrap();
+    let left = std::fs::read_dir(home.path().join(CONFIG)).unwrap().count();
+    assert!(left == 0 && !home.path().join(RULES).is_symlink());
+    assert!(user.path().join(CONFIG).join("skills").is_dir());
+    let kept = std::fs::read_to_string(user.path().join(CONFIG).join("hooks.json"));
+    assert_eq!(kept.unwrap(), "mine");
 }

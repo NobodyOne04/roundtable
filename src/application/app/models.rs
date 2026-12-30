@@ -429,6 +429,7 @@ impl App {
             cmd: None,
             name: None,
             ask: true,
+            repos: vec![],
         });
         self.add_ask()
     }
@@ -440,11 +441,12 @@ impl App {
         };
         let question = match a.step {
             AddStep::Provider => {
-                "add a model: provider? ollama · lmstudio · openrouter · other, or claude / codex (Esc cancels)".into()
+                "add a model: provider? ollama · lmstudio · openrouter · other, or claude / codex / agy (Esc cancels)".into()
             }
             AddStep::CliModel => "model? Enter for the CLI's default, or its name".into(),
             AddStep::CliName => "name? Enter for none (shown instead of the id)".into(),
             AddStep::CliAsk => "may it ask other models? y/n (Enter for y)".into(),
+            AddStep::Repos => "which repos may it see? What agy reads goes to Google. github.com/owner/repo, several with commas".into(),
             AddStep::Url => "base URL? (http(s)://…/v1)".into(),
             AddStep::NeedsKey => "does it need a key? y/n".into(),
             AddStep::Key => {
@@ -499,7 +501,7 @@ impl App {
             app.add_ask()
         };
         match a.step {
-            AddStep::Provider if answer == "claude" || answer == "codex" => {
+            AddStep::Provider if ["claude", "codex", "agy"].contains(&answer) => {
                 a.cmd = Some(answer.to_string());
                 a.step = AddStep::CliModel;
             }
@@ -677,6 +679,16 @@ impl App {
                     "n" | "no" => false,
                     _ => return retry(self, "y or n".into()),
                 };
+                if a.cmd.as_deref() != Some("agy") {
+                    return self.add_finish(a);
+                }
+                a.step = AddStep::Repos;
+            }
+            AddStep::Repos => {
+                a.repos = answer.split(',').map(|r| r.trim().to_string()).collect();
+                if let Some(bad) = a.repos.iter().find(|r| !crate::registry::is_github_repo(r)) {
+                    return retry(self, format!("`{bad}` is not github.com/owner/repo"));
+                }
                 return self.add_finish(a);
             }
             AddStep::Window => {
@@ -755,6 +767,7 @@ impl App {
                     model: (!a.model.is_empty()).then_some(a.model),
                     name: a.name,
                     ask: a.ask,
+                    repos: a.repos,
                     instance,
                 },
             ))];

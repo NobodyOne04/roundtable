@@ -95,6 +95,11 @@ impl AskBridge {
 /// may run a whole turn.
 const ASK_TIMEOUT_MS: &str = "900000";
 
+/// The note in front of the prompt, for a CLI with no other place for it.
+fn noted(note: &str, prompt: &str) -> String {
+    format!("[roundtable note]\n{note}\n[end of note]\n\n{prompt}")
+}
+
 /// The command for a turn, plus what goes on its stdin. The prompt always travels on stdin:
 /// no quoting issues, no length limit, not visible in `ps`.
 pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
@@ -246,10 +251,7 @@ pub fn command(kind: Kind, turn: &Turn) -> (Command, Vec<u8>) {
                 .as_ref()
                 .filter(|_| turn.writable && turn.ask.is_some())
             {
-                Some(note) => format!(
-                    "[roundtable note]\n{note}\n[end of note]\n\n{}",
-                    turn.prompt
-                ),
+                Some(note) => noted(note, &turn.prompt),
                 None => turn.prompt.clone(),
             };
             (cmd, prompt.into_bytes())

@@ -831,11 +831,13 @@ struct Adding {
     model: String,
     window: Option<u64>,
     id: String,
-    /// A CLI agent (ADR 0034): its command (`claude` or `codex`). `model` is then the CLI's
+    /// A CLI agent (ADR 0034): its command (`claude`, `codex` or `agy`). `model` is then the CLI's
     /// model, empty for its default.
     cmd: Option<String>,
     name: Option<String>,
     ask: bool,
+    /// agy only: the repos it may see (ADR 0045).
+    repos: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -855,6 +857,8 @@ enum AddStep {
     CliName,
     /// Whether it may ask other models (ADR 0035).
     CliAsk,
+    /// agy only: the repos it may see (ADR 0045).
+    Repos,
 }
 
 /// A CLI agent's window when the registry gives none: what Claude and Codex have today.

@@ -454,7 +454,10 @@ impl Runtime {
         let agy = (kind == agent::Kind::Agy).then(|| agent::agy::Seat {
             repos,
             home: self.data_root.join("agy").join(&id),
-            root: worktree::cwd(&self.data_root, &self.checkout, &id, Path::new("")),
+            root: match &mirror {
+                Some(_) => worktree::cwd(&self.data_root, &self.checkout, &id, Path::new("")),
+                None => self.checkout.clone(),
+            },
         });
         let turn = Turn {
             agy,

@@ -1,6 +1,7 @@
-//! agy, the Antigravity CLI (ADR 0045): a read-only seat, only in the repos its entry lists,
-//! because what it reads goes to Google. Plan mode alone does not keep it from writing: the
-//! deny list and a home with nothing but its login do.
+//! agy, the Antigravity CLI (ADR 0045): a seat like the others, but only in the repos its entry
+//! lists, because what it reads goes to Google. Read-only turns run in a private home with a
+//! deny list, since plan mode alone does not keep agy from writing; the writer's turns run with
+//! the owner's own setup, their commands only inside agy's sandbox.
 
 use super::*;
 
@@ -9,9 +10,9 @@ use super::*;
 pub struct Seat {
     /// The repos it may see (`github.com/owner/repo`, lowercase).
     pub repos: Vec<String>,
-    /// Its private home: links to agy's login, and its own conversations.
+    /// Its private home: links to agy's login, its conversations, its config for this turn.
     pub home: PathBuf,
-    /// Its mirror's root: the only folder it may read.
+    /// The root of the mirror (or checkout) it runs in: all a read-only turn may read.
     pub root: PathBuf,
 }
 
@@ -22,8 +23,14 @@ const LOGIN: [&str; 3] = [
     ".gemini/antigravity-cli/installation_id",
 ];
 const KEYCHAINS: &str = "Library/Keychains";
+/// agy's global config and rules.
+const CONFIG: &str = ".gemini/config";
+const RULES: &str = ".gemini/GEMINI.md";
+pub const MCP_CONFIG: &str = ".gemini/config/mcp_config.json";
+/// The one MCP tool roundtable grants; who may ask whom is the router's decision (ADR 0007).
+const ASK: &str = "mcp(roundtable/ask)";
 
-/// All agy gets of roundtable's environment: no key of another model, no git override.
+/// All a read-only turn gets of roundtable's environment: no key of another model, no git override.
 const ENV: [&str; 6] = ["PATH", "LANG", "LC_ALL", "TMPDIR", "USER", "LOGNAME"];
 
 /// `github.com/owner/repo`, lowercase, for any form of a GitHub remote URL.
@@ -67,23 +74,60 @@ pub fn refusal(turn: &Turn) -> Option<String> {
     let Some(seat) = &turn.agy else {
         return Some("agy has no seat settings".into());
     };
-    if turn.writable || !turn.mirror {
-        return Some("agy runs read-only, in its own mirror (ADR 0045)".into());
-    }
     if let Err(why) = repo_allowed(&turn.cwd, &seat.repos) {
         return Some(why);
     }
+    // The writer works in the owner's checkout with the owner's setup, hooks included.
+    if turn.writable {
+        return None;
+    }
     // A hook in there runs as agy starts, whatever the deny list says.
-    turn.cwd
+    let hooks = turn
+        .cwd
         .ancestors()
         .take_while(|dir| dir.starts_with(&seat.root))
         .flat_map(|dir| [dir.join(".agents"), dir.join(".gemini")])
         .find(|path| path.symlink_metadata().is_ok())
-        .map(|path| format!("{} exists: agy would run its hooks", path.display()))
+        .map(|path| format!("{} exists: agy would run its hooks", path.display()));
+    // The writer's own read-only turns are in the checkout, which it reads whole anyway.
+    hooks.or_else(|| turn.mirror.then(|| link_out(&seat.root)).flatten())
 }
 
-/// Links agy's login from `user` (the user's home) into `home`; never reads or copies it.
-pub fn link_login(user: &Path, home: &Path) -> Result<(), String> {
+/// A link in `root` that leads out of it or nowhere: agy's allow rule names the path, not
+/// where it ends, so following one could send any file to Google. Unreadable counts as one.
+fn link_out(root: &Path) -> Option<String> {
+    let bad = |path: &Path, why: &str| Some(format!("{}: {why} (ADR 0045)", path.display()));
+    let Ok(real) = root.canonicalize() else {
+        return bad(root, "can't be checked for links");
+    };
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return bad(&dir, "can't be checked for links");
+        };
+        for entry in entries {
+            let Some((path, kind)) = entry
+                .ok()
+                .and_then(|e| e.file_type().ok().map(|kind| (e.path(), kind)))
+            else {
+                return bad(&dir, "can't be checked for links");
+            };
+            if kind.is_dir() {
+                dirs.push(path);
+            } else if kind.is_symlink()
+                && !path.canonicalize().is_ok_and(|to| to.starts_with(&real))
+            {
+                return bad(&path, "a link that leads out of the repo or nowhere");
+            }
+        }
+    }
+    None
+}
+
+/// Sets `home` up for one turn: agy's login linked in (never read or copied), and an empty
+/// config, or for the writer the owner's own (rules, skills, hooks), linked too.
+pub fn link_home(user: &Path, home: &Path, writable: bool) -> Result<(), String> {
+    let failed = |err: std::io::Error| format!("agy's private home: {err}");
     let link = |rel: &str| -> std::io::Result<()> {
         let (from, to) = (user.join(rel), home.join(rel));
         if std::fs::read_link(&to).is_ok_and(|at| at == from) {
@@ -102,34 +146,119 @@ pub fn link_login(user: &Path, home: &Path) -> Result<(), String> {
         if !user.join(rel).is_file() {
             return Err("agy is not logged in: run `agy login`".into());
         }
-        link(rel).map_err(|err| format!("agy's private home: {err}"))?;
+        link(rel).map_err(failed)?;
     }
     if user.join(KEYCHAINS).is_dir() {
-        link(KEYCHAINS).map_err(|err| format!("agy's private home: {err}"))?;
+        link(KEYCHAINS).map_err(failed)?;
+    }
+    // Rebuilt every turn, so nothing of a writer's turn is left for a read-only one.
+    // Removing a folder removes the links in it, never what they point at.
+    match std::fs::remove_dir_all(home.join(CONFIG)) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(failed(err)),
+        _ => {}
+    }
+    std::fs::create_dir_all(home.join(CONFIG)).map_err(failed)?;
+    if writable && user.join(RULES).exists() {
+        link(RULES).map_err(failed)?;
+    } else if home.join(RULES).symlink_metadata().is_ok() {
+        std::fs::remove_file(home.join(RULES)).map_err(failed)?;
+    }
+    if writable && let Ok(entries) = std::fs::read_dir(user.join(CONFIG)) {
+        for entry in entries {
+            let name = entry.map_err(failed)?.file_name();
+            let name = name.to_string_lossy();
+            // Written by the caller, with the `ask` server (`mcp_config`).
+            if !name.starts_with("mcp_config") {
+                link(&format!("{CONFIG}/{name}")).map_err(failed)?;
+            }
+        }
     }
     Ok(())
 }
 
-pub(super) fn command(cmd: &mut Command, turn: &Turn) -> Vec<u8> {
-    let seat = turn.agy.clone().unwrap_or_default();
-    cmd.env_clear();
-    for var in ENV {
-        if let Some(value) = std::env::var_os(var) {
-            cmd.env(var, value);
+/// The turn's MCP servers, for `MCP_CONFIG` in its home: roundtable's `ask`, if it may ask,
+/// and for the writer the owner's own servers. `None` when there are none.
+pub fn mcp_config(user: &Path, turn: &Turn) -> Result<Option<String>, String> {
+    let mut config = json!({});
+    if turn.writable {
+        let path = user.join(MCP_CONFIG);
+        let text = match std::fs::read_to_string(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            text => text.map_err(|err| format!("{}: {err}", path.display()))?,
+        };
+        if !text.trim().is_empty() {
+            config = serde_json::from_str(&text)
+                .ok()
+                .filter(Value::is_object)
+                .ok_or_else(|| format!("{} is not a JSON object", path.display()))?;
         }
     }
-    cmd.env("HOME", &seat.home);
-    let settings = json!({"permissions": {
-        "allow": [format!("read_file({}/**)", seat.root.display())],
-        "deny": ["command(*)", "write_file(*)", "edit_file(*)", "execute_url(*)", "read_url(*)", "mcp(*)"],
-    }});
+    if let Some(ask) = &turn.ask {
+        let ours: Value = serde_json::from_str(&ask.claude_config()).map_err(|e| e.to_string())?;
+        if !config["mcpServers"].is_object() {
+            config["mcpServers"] = json!({});
+        }
+        config["mcpServers"]["roundtable"] = ours["mcpServers"]["roundtable"].clone();
+    }
+    Ok(config.get("mcpServers").map(|_| config.to_string()))
+}
+
+pub(super) fn command(cmd: &mut Command, turn: &Turn) -> Vec<u8> {
+    let seat = turn.agy.clone().unwrap_or_default();
+    let mut allow = vec![];
+    if turn.ask.is_some() {
+        allow.push(ASK.to_string());
+    }
+    let (mode, settings) = if turn.writable {
+        // The owner's real home (git identity, toolchains), with agy's own files in the seat's.
+        let mut dir = std::ffi::OsString::from("--gemini_dir=");
+        dir.push(seat.home.join(".gemini"));
+        cmd.arg(dir);
+        let mode = turn.permission_mode.as_deref().unwrap_or("accept-edits");
+        // Explicit, so a wider setting of the owner's can't apply. A headless turn has no one to
+        // approve: what would leave the sandbox is refused.
+        let commands = match mode {
+            "accept-edits" => "proceed-in-sandbox",
+            _ => "request-review",
+        };
+        let settings = json!({
+            "toolPermission": commands,
+            "enableTerminalSandbox": true,
+            "permissions": {"allow": allow},
+        });
+        (mode, settings)
+    } else {
+        cmd.env_clear();
+        for var in ENV {
+            if let Some(value) = std::env::var_os(var) {
+                cmd.env(var, value);
+            }
+        }
+        cmd.env("HOME", &seat.home);
+        allow.push(format!("read_file({}/**)", seat.root.display()));
+        let mut deny = vec![
+            "command(*)",
+            "write_file(*)",
+            "edit_file(*)",
+            "execute_url(*)",
+            "read_url(*)",
+        ];
+        // Deny beats allow; with `ask`, roundtable's is the only server the private home has.
+        if turn.ask.is_none() {
+            deny.push("mcp(*)");
+        }
+        (
+            "plan",
+            json!({"permissions": {"allow": allow, "deny": deny}}),
+        )
+    };
     cmd.args([
         "--input-format",
         "stream-json",
         "--output-format",
         "stream-json",
         "--mode",
-        "plan",
+        mode,
         "--sandbox",
         "--settings",
         &settings.to_string(),
@@ -142,7 +271,11 @@ pub(super) fn command(cmd: &mut Command, turn: &Turn) -> Vec<u8> {
     }
     // Last, with an empty value: a bare `-p` takes the next flag as its prompt.
     cmd.arg("-p=");
-    let line = json!({"event": "user", "message": {"content": turn.prompt}});
+    let prompt = match turn.note.as_ref().filter(|_| turn.ask.is_some()) {
+        Some(note) => noted(note, &turn.prompt),
+        None => turn.prompt.clone(),
+    };
+    let line = json!({"event": "user", "message": {"content": prompt}});
     format!("{line}\n").into_bytes()
 }
 
