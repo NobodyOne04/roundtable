@@ -33,7 +33,7 @@ what it reads goes to Google.
   - `search_web` works even when it is on the deny list;
   - a subagent did not write anything either, but its own refusal was not seen in the output;
   - a refusal can end the turn with `SUCCESS` and an empty answer.
-- **Every turn**, the prompt on stdin as one `{"event":"user",…}` line: `agy --input-format stream-json
+- **Every turn**, the prompt on stdin as one `{"event":"user",…}` line: `agy --no-server --input-format stream-json
   --output-format stream-json --mode <mode> --sandbox --settings <json> --model <model> [--conversation <id>] -p=`.
 - **agy's folder**: `<data_root>/agy/<id>/` (0700) holds links to agy's login (its login files and, on macOS, the
   Keychains folder; never read or copied), its conversations, and a config folder rebuilt for every turn.
@@ -58,6 +58,8 @@ what it reads goes to Google.
 - **Checked before a read-only turn starts**: no `.agents` or `.gemini` from the launch folder up to the root (a hook in
   there runs when agy starts, whatever the deny list says), and in a mirror no link that leads out of it or nowhere (the
   allow rule names the path, not where it ends). Either one refuses the turn.
+  The writer's own read-only turns skip the link check: they run in the checkout, where links out (a venv, `node_modules`)
+  are normal, so a link there can be followed out of it.
 - **Events**: `init` → session; `text_delta` → text; an `ACTIVE` tool step → tool line; `result` ends
   the turn. Tokens are the sum of the turn's steps, because `result.usage` counts the whole conversation
   after a resume. Not `SUCCESS`, or an empty answer, is a failed turn that names `denied_actions`.

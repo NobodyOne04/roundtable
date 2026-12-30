@@ -253,6 +253,8 @@ pub(super) fn command(cmd: &mut Command, turn: &Turn) -> Vec<u8> {
         )
     };
     cmd.args([
+        // Never a shared background server, which could keep another turn's settings.
+        "--no-server",
         "--input-format",
         "stream-json",
         "--output-format",

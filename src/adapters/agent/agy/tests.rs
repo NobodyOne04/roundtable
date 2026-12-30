@@ -246,6 +246,7 @@ fn settings(turn: &Turn) -> (Vec<String>, Value) {
         .get_args()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    assert!(args.iter().any(|a| a == "--no-server"), "in every turn");
     let at = args.iter().position(|a| a == "--settings").unwrap() + 1;
     let settings = serde_json::from_str(&args[at]).unwrap();
     (args, settings)
