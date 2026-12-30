@@ -35,6 +35,7 @@ fn runtime(root: &std::path::Path) -> Runtime {
         outside_repo: true,
         models_path: root.join("models.toml"),
         models_hash: None,
+        models_refused: false,
         checked: HashMap::new(),
     }
 }
@@ -442,19 +443,125 @@ fn a_removal_the_file_on_disk_refuses_writes_nothing() {
 
 #[test]
 fn a_failed_write_reports_no_removal() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let mut rt = runtime(dir.path());
-    let config = dir.path().join("config");
-    fs::create_dir(&config).unwrap();
-    rt.models_path = config.join("models.toml");
+    // The name fits, its temp file's doesn't: the write fails for any user, root too.
+    rt.models_path = dir.path().join("m".repeat(250));
     fs::write(&rt.models_path, TWO_MODELS).unwrap();
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o500)).unwrap();
     let events = run_effect(&mut rt, remove_codex());
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(read_removed(dir.path()), Ok(Default::default()), "undone");
     assert_eq!(events.len(), 1);
     assert!(matches!(&events[0], Event::Notice(why) if why.contains("codex not removed")));
     assert_eq!(fs::read_to_string(&rt.models_path).unwrap(), TWO_MODELS);
+}
+
+#[test]
+fn a_removal_is_recorded_before_the_file_drops_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    fs::write(&rt.models_path, TWO_MODELS).unwrap();
+    // The events are never handled: a crash right after the write.
+    run_effect(&mut rt, remove_codex());
+    let identity = Registry::parse(registry::DEFAULT_FILE)
+        .unwrap()
+        .get("codex")
+        .unwrap()
+        .identity
+        .clone();
+    let recorded = read_removed(dir.path()).unwrap();
+    assert!(
+        recorded.contains(&format!("codex/{identity}")),
+        "{recorded:?}"
+    );
+
+    // It can't be recorded: the model stays.
+    fs::write(&rt.models_path, TWO_MODELS).unwrap();
+    fs::remove_file(dir.path().join("removed.json")).unwrap();
+    fs::create_dir(dir.path().join("removed.json")).unwrap();
+    let events = run_effect(&mut rt, remove_codex());
+    assert!(matches!(&events[0], Event::Notice(why) if why.contains("codex not removed")));
+    assert_eq!(fs::read_to_string(&rt.models_path).unwrap(), TWO_MODELS);
+}
+
+#[test]
+fn a_dangling_denylist_link_is_unreadable_not_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(dir.path().join("gone"), dir.path().join("removed.json")).unwrap();
+    assert!(read_removed(dir.path()).is_err());
+}
+
+#[tokio::test]
+async fn a_mirror_that_cannot_be_checked_is_not_reported_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    let mirrors = worktree::checkout_dir(dir.path(), &rt.checkout);
+    fs::create_dir_all(mirrors.join("bare")).unwrap();
+    fs::write(mirrors.join("torn.json"), "{").unwrap();
+    for id in ["bare", "torn"] {
+        let (tx, mut rx) = mpsc::channel(8);
+        let clean = Effect::Worktrees {
+            clean: true,
+            id: Some(id.into()),
+        };
+        rt.effect(
+            clean,
+            &App::default(),
+            &tx,
+            &mut VecDeque::new(),
+            &mut vec![],
+        );
+        let Some(Event::WorktreesDone {
+            ids,
+            failed,
+            report,
+        }) = rx.recv().await
+        else {
+            panic!("{id}")
+        };
+        assert_eq!((ids, failed), (vec![id.to_string()], vec![id.to_string()]));
+        assert!(report.contains("left alone"), "{report}");
+    }
+    assert!(mirrors.join("bare").exists() && mirrors.join("torn.json").exists());
+    let mut left = worktree::ids(dir.path(), &rt.checkout);
+    left.sort();
+    assert_eq!(left, ["bare", "torn"], "still reserved after a restart");
+}
+
+#[test]
+fn a_file_refused_for_a_reserved_id_applies_once_its_mirror_is_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rt = runtime(dir.path());
+    for cmd in ["claude", "codex"] {
+        rt.checked.insert(cmd.into(), Ok("v".into()));
+    }
+    let one = TWO_MODELS
+        .split_inclusive("cmd = \"claude\"\n")
+        .next()
+        .unwrap();
+    fs::write(&rt.models_path, one).unwrap();
+    let (registry, checks) = rt.load_registry().unwrap();
+    let mut app = App::new(registry, checks);
+    app.reserve(["claude".to_string(), "codex".to_string()]);
+    fs::write(&rt.models_path, TWO_MODELS).unwrap();
+    file_changed(&mut rt, &mut app);
+    assert!(!app.cli_agents().contains(&"codex".to_string()));
+    let last = &app.lines.last().unwrap().text;
+    assert!(last.contains("/worktrees clean codex"), "{last}");
+
+    let done = |failed: Vec<String>| Event::WorktreesDone {
+        ids: vec!["codex".into()],
+        failed,
+        report: "codex: …".into(),
+    };
+    for (failed, back) in [(vec!["codex".to_string()], false), (vec![], true)] {
+        let mut local = VecDeque::from([done(failed)]);
+        while let Some(event) = local.pop_front() {
+            if let Some(event) = rt.inbound(event, &app, &mut local) {
+                app.update(event);
+            }
+        }
+        assert_eq!(app.cli_agents().contains(&"codex".to_string()), back);
+    }
 }
 
 #[test]
