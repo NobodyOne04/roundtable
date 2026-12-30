@@ -1821,6 +1821,10 @@ fn a_cli_agent_is_added_from_the_chat_with_its_own_token() {
         app.lines.iter().any(|l| l.text.contains("in use")),
         "refused"
     );
+    // Folded as the registry does: `ß` is `ss`.
+    app.registry.participants[1].name = "Straße".into();
+    type_line(&mut app, "STRASSE");
+    assert_eq!(app.adding.as_ref().unwrap().step, AddStep::CliName);
     type_line(&mut app, "reviewer");
     let effects = type_line(&mut app, "y");
     let added = effects.iter().find_map(|e| match e {
@@ -4783,6 +4787,14 @@ fn status_warns_on_an_untested_cli_version() {
         rows[1],
         "codex: CLI found (codex-cli 99.0.0), login and model not checked; \
          warning: untested version (tested: 0.171.0)"
+    );
+    // A rejected model keeps its CLI's version and warning in view.
+    app.seat_mut("codex").unwrap().model_failed = Some("unknown model".into());
+    type_line(&mut app, "/status");
+    assert_eq!(
+        last_text(&app).lines().nth(1).unwrap(),
+        "codex: unavailable: unknown model; CLI found (codex-cli 99.0.0), login and model not \
+         checked; warning: untested version (tested: 0.171.0)"
     );
     // A tested version as part of another one is not that version.
     assert!(

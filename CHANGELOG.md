@@ -46,6 +46,7 @@
 - A note between models is shown and logged as a note, not as an ask, also on `/resume` and in `/log` (ADR 0024, 0035)
 - Linux: a turn cancelled while its key lookup waits behind another one's unlock prompt no longer opens a prompt of its own (ADR 0043)
 - Two display names that completion reads as the same (`Straße`, `STRASSE`) are refused, naming both models; a `models.toml` that had such a pair no longer loads until one is renamed (ADR 0030)
+- `/status` keeps the CLI version and its warning next to a rejected model's reason (ADR 0004); `/model add` refuses a name that differs only by case or `ß` at the name question, not at the end
 - Archived-thread check matches asks to replies per run, and retries are forgotten on `/clear` (ADR 0035)
 - `/status` and `/model test` warn on an untested CLI version and no longer call a CLI ready: they say it was found, and that login and model were not checked (ADR 0004, 0008)
 - Tool lines show the whole call when expanded: an Edit shows its old and new text with real newlines, not a 100-character cut of raw JSON; the collapsed line names the file or command
