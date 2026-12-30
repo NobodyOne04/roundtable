@@ -2,12 +2,9 @@
 
 A terminal console where Claude Code, Codex and free models sit at one table, and you watch them talk.
 
-> **Status: early build.** The architecture is decided in [`docs/adr/`](docs/adr/README.md).
-> Built so far: a chat with Claude Code, Codex and any OpenAI-compatible model (Ollama,
-> OpenRouter, …), streaming replies, a `writer` that may edit files, the transcript on disk,
-> a live model registry (`/models`, `/model enable|disable|use`), and models asking each
-> other (`ask`, `/talk on|off`).
-> See [Roadmap](#roadmap).
+> **Status: in daily use.** Every planned step is built except `/fork` and an ACP adapter, which
+> wait for things outside this repo (see [Roadmap](#roadmap)). The decisions behind it are in
+> [`docs/adr/`](docs/adr/README.md).
 >
 > **Screen preview:** [docs/design/screen.html](docs/design/screen.html), the current design
 > in its colours (open the file in a browser; GitHub shows its source).
@@ -37,7 +34,7 @@ the reply, and the tokens it cost.
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Planned features
+## Features
 
 - `@claude`, `@codex`, `@all` to address participants; no mention goes to the default.
   With `@all`, every enabled participant answers you independently. `default = "all"`
@@ -45,18 +42,25 @@ the reply, and the tokens it cost.
   everyone with nobody editing.
 - Slash commands like Claude Code (`/help` lists them, `Tab` completes them and `@` ids):
   `/status`, `/usage [thread|today|all]`, `/context [id]`, `/models`,
-  `/model add`, `/model enable|disable|use|test <id>`, `/talk on|off|show|allow a->b|deny a->b`,
-  `/clear`, `/resume [n|id]`, `/log`, `/handoff`, `/compact [id]`,
-  `/exit`, `/quiet`. `Alt-Enter` adds a line, `PgUp`/`PgDn` scroll, `\/` sends a literal
+  `/model add`, `/model enable|disable|use|test|remove <id>`,
+  `/talk on|off|show|allow a->b|deny a->b`, `/clear`, `/resume [n|id]`, `/log`, `/handoff`,
+  `/compact [id]`, `/worktrees [clean [id]]`, `/exit`, `/quiet`. `Alt-Enter` adds a line, `PgUp`/`PgDn` scroll, `\/` sends a literal
   slash. `/fork` comes later ([ADR 0008](docs/adr/0008-slash-commands-and-mentions.adr)).
-- `/model add` adds a free model one question at a time
-  ([ADR 0022](docs/adr/0022-model-add.adr)): provider (`ollama`, `lmstudio`, `openrouter`
+- `/model add` adds a model one question at a time. `claude` or `codex` adds another agent on
+  that CLI ([ADR 0034](docs/adr/0034-instance-add-and-remove.adr)): its model, a unique name,
+  whether it may ask others. A free model ([ADR 0022](docs/adr/0022-model-add.adr)) needs:
+  provider (`ollama`, `lmstudio`, `openrouter`
   or `other` with its URL), a key reference if it needs one (`env:VAR` or
   `keyring:<name>`; the chat prints the command to store the key, which is never typed into
   roundtable), the model from the endpoint's list (or typed), an id, the context window.
   The URL is checked before any key goes to it, the whole file is validated with the new
   entry before it is written (comments kept), then `/model test` runs on it. `Esc` aborts
   with nothing written.
+- `/model remove <id>` takes a model out of `models.toml` and cleans its mirror
+  ([ADR 0032](docs/adr/0032-instance-lifecycle.adr)). It is refused while the model is the
+  default, the writer, named in `[talk] allow`, or answering. Its lines stay in the transcript,
+  marked `(removed)`; added again, it starts fresh, with none of its old approvals, history or
+  sessions.
 - `/compact [id]` keeps a free model's long thread from losing its start
   ([ADR 0021](docs/adr/0021-compact.adr)): the model summarizes its own history in chunks
   that fit its window, and from then on gets the summary, then the newer messages. Without
@@ -70,7 +74,9 @@ the reply, and the tokens it cost.
   sends the last `n` messages verbatim instead, after asking.
 - `/resume` reopens a past thread: the chat, each CLI's session and each free model's
   history come back, and new messages continue it. A thread from another checkout opens
-  read-only.
+  read-only. One that was closed while a model still waited for another's answer is archived: you
+  can read it, but it takes no new messages.
+- `/log` opens the whole thread as Markdown in your `editor`, notes between models included.
 - Add any free model with a few lines of config, no rebuild, no restart: the registry is
   hot, so edits to the file or `/model …` commands apply at once. An edit with an error
   is not applied at all; the chat shows the error and the old registry stays live.
@@ -145,10 +151,19 @@ its old session and history are not carried over.
 ## Build and run
 
 ```sh
-cargo build --release
+make release                         # or: cargo build --release --locked
 ./target/release/roundtable          # Ctrl-C twice, or Ctrl-D on an empty line, to quit
 ./target/release/roundtable --outside-repo   # let Codex run outside a git repo
 ```
+
+`make` lists every command. The ones for working on it:
+
+| Command | What it does |
+|---|---|
+| `make run` | debug build and run; options go in `ARGS`: `make run ARGS=--outside-repo` |
+| `make test` | all tests, or the matching ones: `make test T=handoff` |
+| `make snapshots` | accept changed UI snapshots, then review the `.snap` diff |
+| `make check` | what CI requires: format, clippy, layer rule, tests, `cargo audit` (needs `cargo install --locked cargo-audit`) |
 
 Type to talk to Claude; start a line with `@codex` or `@all` to address others. `Esc`
 cancels running replies and switches to Normal mode.
@@ -381,7 +396,7 @@ Built in dependency order, one ADR per PR ([index](docs/adr/README.md)):
 | 21 | [0026](docs/adr/0026-archminimal-colours.adr) | Archminimal colours on the ANSI palette, rounded borders | done |
 | 22 | [0035](docs/adr/0035-shared-space-and-point-to-point-messages.adr) | Asks between models: async, queued, owed replies, notes, nesting by depth (temporary; live check pending) | done |
 | 23 | [0029](docs/adr/0029-instance-identity.adr) | Instance identity: a re-added instance never inherits old approvals | done |
-| 24 | [0032](docs/adr/0032-instance-lifecycle.adr) | `/model remove`, refused while the instance is the default, the writer or in `[talk].allow` (mirror cleanup still manual) | done |
+| 24 | [0032](docs/adr/0032-instance-lifecycle.adr) | `/model remove`, refused while the instance is the default, the writer or in `[talk].allow`; its mirror is cleaned with it | done |
 | 25 | [0031](docs/adr/0031-writer-with-several-instances.adr) | One writer per checkout among several instances | done |
 | 26 | [0027](docs/adr/0027-agent-instances.adr) | An instance is one registry entry, with a `name` | done |
 | 27 | [0030](docs/adr/0030-instance-display-names.adr) | Display names, unique | done |
