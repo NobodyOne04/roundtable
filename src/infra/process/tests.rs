@@ -310,3 +310,51 @@ async fn one_over_long_stderr_line_is_kept_and_marked() {
         "{events:?}"
     );
 }
+
+#[tokio::test]
+async fn an_agy_turn_outside_its_repos_never_starts_the_cli() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (cli, ran) = (dir.path().join("agy"), dir.path().join("ran"));
+    std::fs::write(&cli, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let turn = Turn {
+        cmd: cli.to_string_lossy().into_owned(),
+        prompt: "hi".into(),
+        session: None,
+        cwd: dir.path().into(),
+        mirror: true,
+        outside_repo: false,
+        model: None,
+        writable: false,
+        permission_mode: None,
+        ask: None,
+        note: None,
+        auto_review: false,
+        scrub_env: vec![],
+        agy: Some(agy::Seat {
+            repos: vec!["github.com/me/listed".into()],
+            home: dir.path().join("home"),
+            root: dir.path().into(),
+        }),
+    };
+    let (tx, mut rx) = mpsc::channel(8);
+    run(
+        "helium".into(),
+        Kind::Agy,
+        turn,
+        tx,
+        CancellationToken::new(),
+        None,
+    )
+    .await;
+    let mut events = vec![];
+    while let Some(Event::Agent(_, event)) = rx.recv().await {
+        events.push(event);
+    }
+    assert!(
+        matches!(&events[..], [PEvent::Error(why), PEvent::Done(Outcome::Failed)] if why.contains("origin")),
+        "{events:?}"
+    );
+    assert!(!ran.exists() && !dir.path().join("home").exists());
+}

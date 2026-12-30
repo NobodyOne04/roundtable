@@ -1,0 +1,70 @@
+# 0045. agy (Antigravity CLI) as a read-only seat
+
+- Status: Accepted (owner, 2026-12-31)
+- Date: 2026-12-31
+- Amends: [0004](0004-cli-agent-adapters.adr) (a third CLI; its login is linked into a private home),
+  [0011](0011-hot-model-registry.adr) (`cmd = "agy"` and the `repos` field)
+
+The owner wants a Gemini model at the table, through the agy login they already have. This ADR
+adds `agy` as a third CLI kind that can read and answer, never write, and only in repos the
+owner lists, because what it reads goes to Google.
+
+## Technical details
+- **Why not ACP** ([0023](0023-acp-adapter.adr)): it accepts ACP v2 only, and agy 1.6.6 answers
+  `initialize` with v1 even when asked for v2. agy's own JSON stream is enough. 0023 stays as is.
+- **Entry**; any model from `agy models` works, first `gemini-helium-high`:
+  ```toml
+  [[model]]
+  id = "helium"
+  name = "Helium"
+  kind = "cli"
+  cmd = "agy"
+  model = "gemini-helium-high"
+  role = "reviewer"
+  repos = ["github.com/nobodyone04/nvim", "github.com/nobodyone04/claude"]
+  ```
+- **Seen on 2026-12-31** (agy 1.6.6, Helium High, throwaway repos):
+  - with no restrictions agy edits files and runs the shell without asking;
+  - `--mode plan` with the user's normal profile refused `write_file`, but reported other calls as
+    done without doing them: not a mode to rely on alone;
+  - with a private home and the deny list below, shell, file writes and a read outside the folder were
+    refused, nothing changed on disk, reading the repo and resuming a conversation worked;
+  - `search_web` works even when it is on the deny list;
+  - a subagent did not write anything either, but its own refusal was not seen in the output;
+  - a refusal can end the turn with `SUCCESS` and an empty answer.
+- **Command**, the prompt on stdin as one `{"event":"user",…}` line:
+  `agy --input-format stream-json --output-format stream-json --mode plan --sandbox --model <model>
+  --settings <json> [--conversation <id>] -p=`. `<json>` allows `read_file(<folder>/**)` and denies
+  `command(*)`, `write_file(*)`, `edit_file(*)`, `execute_url(*)`, `read_url(*)`, `mcp(*)`.
+- **Private home**: `HOME=<data_root>/agy/<id>/` (0700), holding only links to agy's login (its login
+  files and, on macOS, the Keychains folder) and agy's own conversations. The user's agy settings, rules,
+  hooks and MCP servers are therefore not loaded. roundtable links the login, never reads or copies it.
+  The environment is a short allowlist (`PATH`, `LANG`, `LC_ALL`, `TMPDIR`, `USER`, `LOGNAME`).
+- **Never the writer**: an agy entry as `writer` is refused by the registry, as are
+  `permission_mode` and `auto_review`. It runs in its mirror ([0016](0016-worktree-per-agent.adr));
+  outside git its turns are refused.
+- **`repos` is required** for agy and refused on other kinds. The checkout's `origin` must match an entry
+  (`github.com/owner/repo`, any GitHub URL form). No match, no `origin`, or a plain folder:
+  - the seat is `unavailable` there and `/status` says why;
+  - `@all` and `default = "all"` skip it; a direct `@helium` or an `ask` is refused with the reason;
+  - the runner checks again right before the process starts, so no other path can send it anything.
+- **Repo-made agy config**: a hook in a repo's `.agents` runs when agy starts, whatever the deny list says.
+  A mirror containing `.agents` or `.gemini` fails the turn before agy starts.
+- **Talk**: others may `ask` it, by the same matrix. It has no `ask` tool itself in this version.
+- **Events**: `init` → session; `text_delta` → text; an `ACTIVE` tool step → tool line; `result` ends
+  the turn. Tokens are the sum of the turn's steps, because `result.usage` counts the whole conversation
+  after a resume. Not `SUCCESS`, or an empty answer, is a failed turn that names `denied_actions`.
+  `RESOURCE_EXHAUSTED` on stderr reads as "quota used up". No plan window is shown: agy's stream has none.
+- **Tests**: a recorded two-turn fixture and a refused turn; the command line; registry rules; routing in a
+  listed, an unlisted and a plain folder; a hook in `.agents`. A live read-only probe is run by hand for each new
+  agy version, and the tested version is listed in the README.
+- **Consequences**: a third model family reviews, on the existing login. Costs: a third parser to maintain;
+  tracked files, the messages sent to the seat and its web searches go to Google; the read-only guarantee
+  rests on agy's own permission checks plus the mirror, not on the operating system.
+
+## Technologies and alternatives
+- Involved: agy 1.6.6 (`--output-format stream-json`, `--settings`, `--conversation`)
+- Alternatives:
+  - Gemini API with a key ([0005](0005-openai-compatible-models.adr)): no code, but separate billing and no access to the repo.
+  - ACP: needs 0023 changed to accept v1, and brings the same read-only question.
+  - The user's normal agy profile: simpler, but loads hooks, rules and MCP servers that can write.

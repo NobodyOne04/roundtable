@@ -513,7 +513,13 @@ impl Runtime {
                 .checked
                 .entry(cmd.clone())
                 .or_insert_with(|| agent::preflight(kind, cmd, &self.cwd, self.outside_repo))
-                .clone();
+                .clone()
+                .and_then(|version| {
+                    if kind == agent::Kind::Agy {
+                        agent::agy::repo_allowed(&self.cwd, &p.repos)?;
+                    }
+                    Ok(version)
+                });
             checks.insert(p.id.clone(), result);
         }
         checks

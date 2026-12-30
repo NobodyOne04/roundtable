@@ -351,6 +351,7 @@ impl Runtime {
             note,
             identity,
             mirror,
+            repos,
         } = effect
         else {
             return;
@@ -450,7 +451,13 @@ impl Runtime {
             self.approvals.insert(id.clone(), answer_tx);
             answer_rx
         });
+        let agy = (kind == agent::Kind::Agy).then(|| agent::agy::Seat {
+            repos,
+            home: self.data_root.join("agy").join(&id),
+            root: worktree::cwd(&self.data_root, &self.checkout, &id, Path::new("")),
+        });
         let turn = Turn {
+            agy,
             cmd,
             prompt,
             session,
@@ -681,9 +688,13 @@ impl Runtime {
         tokio::spawn(async move {
             let started = std::time::Instant::now();
             let text = match target {
-                TestTarget::Cli { kind, cmd } => {
+                TestTarget::Cli { kind, cmd, repos } => {
                     let check = tokio::task::spawn_blocking(move || {
-                        agent::preflight(kind, &cmd, &cwd, outside)
+                        let version = agent::preflight(kind, &cmd, &cwd, outside)?;
+                        if kind == agent::Kind::Agy {
+                            agent::agy::repo_allowed(&cwd, &repos)?;
+                        }
+                        Ok(version)
                     })
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));

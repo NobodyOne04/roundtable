@@ -13,7 +13,7 @@ A terminal console where Claude Code, Codex and free models sit at one table, an
 
 One chat, several participants:
 
-- **Agents**: Claude Code and Codex, driven through their own CLIs and your own logins.
+- **Agents**: Claude Code, Codex and agy (Gemini, read-only), driven through their own CLIs and your own logins.
   They edit files and run tools.
 - **Models**: any OpenAI-compatible endpoint: Ollama, LM Studio, OpenRouter free models,
   Groq, Gemini. Chat only: they answer, review and give second opinions; they don't edit
@@ -134,6 +134,25 @@ enabled = true
 enabled = true
 allow = { claude = ["codex", "llama"], codex = [] }
 ```
+
+**agy (Gemini), read-only** (ADR 0045). Add it by hand, with any model from `agy models`; it uses
+your agy login:
+
+```toml
+[[model]]
+id = "helium"
+kind = "cli"
+cmd = "agy"
+model = "gemini-helium-high"
+repos = ["github.com/you/repo"]   # required: the only repos it may see
+```
+
+What it reads goes to Google: the repo's tracked and new files that git doesn't ignore, the messages sent
+to it, and its web searches, which can't be turned off. So it sits only in a checkout whose `origin` is in `repos`;
+anywhere else `@all` skips it and `@helium` says why. It can't be the `writer`, has no `ask` tool (others
+may ask it), and runs in its mirror with shell, file writes, MCP and your own agy settings, rules and hooks off.
+A repo with an `.agents` or `.gemini` folder is refused, because agy would run its hooks. This relies on agy's own
+permission checks: after an agy update, repeat ADR 0045's read-only probe before trusting it.
 
 Free models answer in the chat like the agents, from their own history (what you sent them
 and what they replied), trimmed oldest-first to fit `context_window` (default 8192) while
@@ -318,10 +337,10 @@ caught only when you send: `no one called @Opus: Opus is @claude`.
 ## Requirements
 
 - macOS or Linux.
-- The agent CLIs, installed and logged in. Tested with Claude Code 2.1.331 and 2.1.332, and
-  codex-cli 0.171.0 (0.172.0 for the plan-limit reader; its two-turn recording is pending).
+- The agent CLIs, installed and logged in. Tested with Claude Code 2.1.331 and 2.1.332,
+  agy 1.6.6, and codex-cli 0.171.0 (0.172.0 for the plan-limit reader; its two-turn recording is pending).
   Their JSON output changes between versions, so others may misbehave: `/status` and
-  `/model test` warn on any version but 2.1.331, 2.1.332 and 0.171.0. Both only run
+  `/model test` warn on any version but 2.1.331, 2.1.332, 1.6.6 and 0.171.0. Both only run
   `--version`; neither checks that the CLI is logged in or that the model answers. A model that may ask
   is told whom with `--system-prompt-snapshot off`, which needs Claude Code 2.1.333 or later.
 - Start it inside a git repo; outside one, Codex is unavailable unless you pass

@@ -45,12 +45,13 @@ impl App {
         }
     }
 
-    /// The provider a speaker belongs to, for its colour (ADR 0036): `claude`, `codex`, or
+    /// The provider a speaker belongs to, for its colour (ADR 0036): `claude`, `codex`, `agy`, or
     /// `openai` for a free model; `None` for the ones that are not models.
     pub fn provider_of(&self, id: &str) -> Option<&'static str> {
         self.registry.get(id).map(|p| match p.adapter {
             Adapter::Cli(cli::Kind::Claude) => "claude",
             Adapter::Cli(cli::Kind::Codex) => "codex",
+            Adapter::Cli(cli::Kind::Agy) => "agy",
             Adapter::OpenAi => "openai",
         })
     }
@@ -390,6 +391,7 @@ impl App {
             Adapter::Cli(kind) => TestTarget::Cli {
                 kind,
                 cmd: p.cmd.clone().unwrap_or_else(|| kind.cmd().into()),
+                repos: p.repos.clone(),
             },
             Adapter::OpenAi => TestTarget::Http {
                 base_url: p.base_url.clone().unwrap_or_default(),

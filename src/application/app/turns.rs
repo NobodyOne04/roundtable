@@ -464,6 +464,7 @@ impl App {
             ask_tool,
             note,
             identity: p.identity.clone(),
+            repos: p.repos.clone(),
             mirror: self.registry.writer() != Some(p.id.as_str()),
         });
         effects

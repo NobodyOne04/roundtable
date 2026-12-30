@@ -182,7 +182,11 @@ impl std::fmt::Debug for Secret {
 #[derive(Debug, Clone, PartialEq)]
 pub enum TestTarget {
     /// Rerun the CLI's preflight (version, repo and config checks).
-    Cli { kind: cli::Kind, cmd: String },
+    Cli {
+        kind: cli::Kind,
+        cmd: String,
+        repos: Vec<String>,
+    },
     /// One minimal request to the chat API.
     Http {
         base_url: String,
@@ -280,6 +284,8 @@ pub enum Effect {
         identity: String,
         /// Not the writer: runs in its own synced worktree, inside git (ADR 0016).
         mirror: bool,
+        /// agy only: the repos it may see (ADR 0045).
+        repos: Vec<String>,
     },
     /// Answer an approval request of `id`'s running turn on its stdin (ADR 0018).
     AnswerApproval {

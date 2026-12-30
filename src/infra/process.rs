@@ -10,7 +10,9 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::adapters::agent::{Kind, Turn, codex_limits, codex_project_config, command, parse};
+use crate::adapters::agent::{
+    Kind, Parser, Turn, agy, codex_limits, codex_project_config, command,
+};
 use crate::app::Event;
 use crate::domain::turn::{Outcome, PEvent};
 
@@ -29,13 +31,17 @@ pub(crate) async fn run(
 ) {
     // Checked at every launch, not only at startup: a project config added later would
     // otherwise load into a read-only turn.
-    if kind == Kind::Codex
-        && let Some(path) = codex_project_config(&turn.cwd)
-    {
-        let why = format!(
-            "{} exists; Codex turns are refused (ADR 0004)",
-            path.display()
-        );
+    let refused = match kind {
+        Kind::Claude => None,
+        Kind::Codex => codex_project_config(&turn.cwd).map(|path| {
+            format!(
+                "{} exists; Codex turns are refused (ADR 0004)",
+                path.display()
+            )
+        }),
+        Kind::Agy => agy::refusal(&turn).or_else(|| agy_home(&turn).err()),
+    };
+    if let Some(why) = refused {
         let _ = tx.send(Event::Agent(id.clone(), PEvent::Error(why))).await;
         let _ = tx
             .send(Event::Agent(id, PEvent::Done(Outcome::Failed)))
@@ -44,6 +50,17 @@ pub(crate) async fn run(
     }
     let (cmd, input) = command(kind, &turn);
     run_command(id, kind, cmd, input, tx, cancel, answers).await;
+}
+
+/// agy's private home (ADR 0045), with its login linked in.
+fn agy_home(turn: &Turn) -> Result<(), String> {
+    let home = turn.agy.as_ref().map(|seat| seat.home.as_path());
+    let (Some(home), Some(user)) = (home, dirs::home_dir()) else {
+        return Err("no home folder for agy".into());
+    };
+    crate::infra::transcript::private_dir(home)
+        .map_err(|err| format!("agy's private home: {err}"))?;
+    agy::link_login(&user, home)
 }
 
 /// The runner, separate from `command` so tests can drive it with a fake CLI.
@@ -125,6 +142,7 @@ async fn run_command(
     let stderr_task = tokio::spawn(stderr_tail(stderr));
     let mut lines = BufReader::new(stdout).lines();
 
+    let mut parser = Parser::new(kind);
     let mut session: Option<String> = None;
     // Only the CLI's own end-of-turn event (Claude's `result`, Codex's `turn.completed`) says
     // the turn finished: a closed pipe alone does not.
@@ -137,7 +155,7 @@ async fn run_command(
             _ = cancel.cancelled() => break Outcome::Interrupted,
             line = lines.next_line() => match line {
                 Ok(Some(line)) => {
-                    let batch = parse(kind, &line);
+                    let batch = parser.line(&line);
                     // A turn ends well only if the line that ends it carries no error.
                     let batch_failed = batch
                         .iter()
@@ -209,7 +227,9 @@ async fn run_command(
     if outcome == Outcome::Failed {
         // Stderr is always shown: an earlier recoverable error must not hide the real reason.
         let (text, front_cut) = stderr_task.await.unwrap_or_default();
-        if !text.is_empty() {
+        if kind == Kind::Agy && text.contains("RESOURCE_EXHAUSTED") {
+            emit(PEvent::Error("agy's quota is used up".into())).await;
+        } else if !text.is_empty() {
             emit(PEvent::Stderr { text, front_cut }).await;
         } else if ended_early && !reported {
             emit(PEvent::Error(format!(

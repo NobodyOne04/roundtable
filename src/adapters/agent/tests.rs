@@ -1,6 +1,10 @@
 use super::*;
 use crate::domain::turn::is_model_failure;
 
+fn parse_line(kind: Kind, line: &str) -> Vec<PEvent> {
+    Parser::new(kind).line(line)
+}
+
 fn fixture(name: &str) -> Vec<PEvent> {
     let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
     let kind = if name.starts_with("claude") {
@@ -11,7 +15,7 @@ fn fixture(name: &str) -> Vec<PEvent> {
     std::fs::read_to_string(path)
         .unwrap()
         .lines()
-        .flat_map(|l| parse(kind, l))
+        .flat_map(|l| parse_line(kind, l))
         .collect()
 }
 
@@ -95,12 +99,12 @@ fn codex_recorded_turn() {
 #[test]
 fn claude_rate_limit_events_become_limits() {
     let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.5,"resetsAt":1795620000,"status":"allowed"}}}}"#;
-    let [PEvent::Limits(l)] = &parse(Kind::Claude, line)[..] else {
-        panic!("{:?}", parse(Kind::Claude, line))
+    let [PEvent::Limits(l)] = &parse_line(Kind::Claude, line)[..] else {
+        panic!("{:?}", parse_line(Kind::Claude, line))
     };
     assert_eq!(l.five_hour.unwrap().resets_at, 1795620000);
     // The recorded fixtures carry the event without data: nothing comes of it.
-    assert!(parse(Kind::Claude, r#"{"type":"rate_limit_event"}"#).is_empty());
+    assert!(parse_line(Kind::Claude, r#"{"type":"rate_limit_event"}"#).is_empty());
 }
 
 #[test]
@@ -144,8 +148,8 @@ fn the_file_is_read_backwards_in_bounded_chunks() {
 
 #[test]
 fn unknown_and_broken_lines_are_skipped() {
-    assert!(parse(Kind::Claude, r#"{"type":"brand_new_event"}"#).is_empty());
-    assert!(parse(Kind::Codex, "not json").is_empty());
+    assert!(parse_line(Kind::Claude, r#"{"type":"brand_new_event"}"#).is_empty());
+    assert!(parse_line(Kind::Codex, "not json").is_empty());
 }
 
 #[test]
@@ -170,7 +174,7 @@ fn any_project_codex_config_fails_closed() {
 #[test]
 fn codex_errors_surface() {
     assert_eq!(
-        parse(Kind::Codex, r#"{"type":"error","message":"usage limit"}"#),
+        parse_line(Kind::Codex, r#"{"type":"error","message":"usage limit"}"#),
         [PEvent::Error("usage limit".into())]
     );
 }
@@ -178,6 +182,7 @@ fn codex_errors_surface() {
 #[test]
 fn commands_are_read_only_and_resume() {
     let turn = Turn {
+        agy: None,
         cmd: "claude".into(),
         prompt: "hi".into(),
         session: Some("S1".into()),
@@ -217,6 +222,7 @@ fn commands_are_read_only_and_resume() {
 #[test]
 fn the_writer_turn_drops_read_only_flags_and_uses_its_mode() {
     let mut turn = Turn {
+        agy: None,
         cmd: "claude".into(),
         prompt: "hi".into(),
         session: None,
@@ -275,6 +281,7 @@ fn the_writer_turn_drops_read_only_flags_and_uses_its_mode() {
 #[test]
 fn codex_gets_the_ask_server_through_config_and_env_not_argv() {
     let mut turn = Turn {
+        agy: None,
         cmd: "codex".into(),
         prompt: "hi".into(),
         session: None,
@@ -347,6 +354,7 @@ fn codex_gets_the_ask_server_through_config_and_env_not_argv() {
 #[test]
 fn a_caller_gets_only_the_roundtable_server_and_only_the_ask_tool() {
     let turn = Turn {
+        agy: None,
         cmd: "claude".into(),
         prompt: "hi".into(),
         session: None,
@@ -425,6 +433,7 @@ fn a_caller_gets_only_the_roundtable_server_and_only_the_ask_tool() {
     );
     // The writer keeps its own `developer_instructions`: its note leads the prompt instead.
     let writer = Turn {
+        agy: None,
         writable: true,
         ..turn.clone()
     };
@@ -459,20 +468,23 @@ fn recorded_approval_request_and_answer() {
             .unwrap()
             .to_string()
     };
-    let [PEvent::Approval(request)] = &parse(Kind::Claude, &line("< "))[..] else {
-        panic!("{:?}", parse(Kind::Claude, &line("< ")))
+    let [PEvent::Approval(request)] = &parse_line(Kind::Claude, &line("< "))[..] else {
+        panic!("{:?}", parse_line(Kind::Claude, &line("< ")))
     };
     assert_eq!(request.tool, "Bash");
     assert_eq!(request.summary, "echo done > b.txt");
     // Unreadable (no tool name): answered, never left waiting.
     let odd = r#"{"type":"control_request","request_id":"Q","request":{"subtype":"can_use_tool","input":{}}}"#;
-    assert_eq!(parse(Kind::Claude, odd), [PEvent::Unreadable("Q".into())]);
+    assert_eq!(
+        parse_line(Kind::Claude, odd),
+        [PEvent::Unreadable("Q".into())]
+    );
     // A long command is marked as shortened on the card.
     let long = format!(
         r#"{{"type":"control_request","request_id":"L","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"{}"}}}}}}"#,
         "x".repeat(600)
     );
-    let [PEvent::Approval(r)] = &parse(Kind::Claude, &long)[..] else {
+    let [PEvent::Approval(r)] = &parse_line(Kind::Claude, &long)[..] else {
         panic!()
     };
     // The adapter keeps the whole text; the loop cuts it after hiding keys.
@@ -512,7 +524,7 @@ fn recorded_approval_request_and_answer() {
 fn an_error_result_keeps_its_usage_and_says_it_failed() {
     let line = r#"{"type":"result","is_error":true,"result":"bad","usage":{"input_tokens":1,"output_tokens":2}}"#;
     assert_eq!(
-        parse(Kind::Claude, line),
+        parse_line(Kind::Claude, line),
         [
             PEvent::Failed("bad".into()),
             PEvent::Usage {
@@ -544,7 +556,7 @@ fn a_model_error_is_told_from_a_transient_one() {
 #[test]
 fn tool_input_keeps_its_code_with_real_newlines() {
     let edit = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"src/ui.rs","old_string":"let a = 1;\nlet b = 2;","new_string":"let a = 3;"}}]}}"#;
-    let [PEvent::Tool(line)] = &parse(Kind::Claude, edit)[..] else {
+    let [PEvent::Tool(line)] = &parse_line(Kind::Claude, edit)[..] else {
         panic!()
     };
     assert_eq!(
@@ -559,7 +571,7 @@ fn oversized_tool_input_is_omitted_not_cut() {
         r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"Write","input":{{"content":"{}"}}}}]}}}}"#,
         "x".repeat(20_000)
     );
-    let [PEvent::Tool(line)] = &parse(Kind::Claude, &big)[..] else {
+    let [PEvent::Tool(line)] = &parse_line(Kind::Claude, &big)[..] else {
         panic!()
     };
     assert!(
@@ -583,6 +595,7 @@ fn finds_the_codex_session_file_by_thread_id() {
 #[test]
 fn other_models_env_keys_are_removed_but_a_clis_own_login_stays() {
     let turn = Turn {
+        agy: None,
         cmd: "claude".into(),
         prompt: "hi".into(),
         session: None,
