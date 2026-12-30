@@ -83,6 +83,7 @@
 - ADRs 0015 (vim keys) and 0024 (`/log`) accepted
 - `default = "all"` (or `/model use all`): a message without an @mention goes to everyone, read-only like `@all`; `@<id>` still picks one, and only the writer named alone may edit
 - Speaker colours: you are cyan, Codex (the reviewer) is green
+- README brought up to date: what is built, `/model remove`, adding CLI agents, archived threads, the `make` commands
 - README matches the ADRs: roadmap in build order with progress, worktree decision, hot-registry and disable behaviour, chat-only models, requirements
 - ADRs 0010 and 0011 accepted
 - ADRs 0001, 0002, 0004, 0005, 0007, 0008, 0009 accepted; 0003 (SQLite) and 0006 (registry) rejected
