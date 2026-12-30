@@ -78,7 +78,7 @@ impl App {
             seat.session = None;
             cancels.extend(seat.forget());
             seat.queue.clear();
-            seat.thread_tokens = (0, 0);
+            seat.forget_tokens();
         }
         cancels
     }
@@ -184,11 +184,11 @@ impl App {
                     }
                     self.push(&who, text("text"), LineKind::Reply(outcome));
                     // Another destination's tokens are not this one's (ADR 0033).
-                    if same(&e.from)
+                    if let Some(now) = current.get(&e.from.id)
                         && let Some(seat) = self.seat_mut(&e.from.id)
                     {
-                        seat.thread_tokens.0 += e.tokens_in.unwrap_or(0);
-                        seat.thread_tokens.1 += e.tokens_out.unwrap_or(0);
+                        let tokens = (e.tokens_in.unwrap_or(0), e.tokens_out.unwrap_or(0));
+                        seat.count(e.from.identity.as_deref(), Some(now), tokens);
                     }
                     let prompt = pending.remove(&e.from.id);
                     if outcome == Outcome::Complete

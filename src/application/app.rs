@@ -710,12 +710,31 @@ struct Seat {
     turn_identity: Option<String>,
     /// The model the running turn was started with: its usage is that model's (ADR 0033).
     turn_model: Option<String>,
-    /// Tokens sent and received in this thread (for `/context`).
+    /// Tokens sent and received in this thread (for `/context`), by the current destination.
     thread_tokens: (u64, u64),
+    /// The same for destinations this model pointed to before, by identity: switching back
+    /// shows what `/resume` would (ADR 0033).
+    other_tokens: BTreeMap<String, (u64, u64)>,
     compaction: Compaction,
 }
 
 impl Seat {
+    /// Adds a turn's tokens to the destination that ran it.
+    fn count(&mut self, by: Option<&str>, current: Option<&str>, tokens: (u64, u64)) {
+        let total = match by {
+            by if by == current => &mut self.thread_tokens,
+            Some(by) => self.other_tokens.entry(by.into()).or_default(),
+            None => return,
+        };
+        total.0 += tokens.0;
+        total.1 += tokens.1;
+    }
+
+    fn forget_tokens(&mut self) {
+        self.thread_tokens = (0, 0);
+        self.other_tokens.clear();
+    }
+
     /// Estimated tokens of a free model's memory: the checkpoint's summary and the history.
     fn used(&self) -> u64 {
         let summary = self.compaction.checkpoint.as_ref();
