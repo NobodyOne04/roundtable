@@ -921,6 +921,61 @@ pub fn list(data_root: &Path, checkout: &Path) -> Vec<(String, Record)> {
     found
 }
 
+/// Mirrors of `checkout` that `list` leaves out because nothing vouches for them, with why: a
+/// record that can't be read or names something else, or a folder without one. `Err`: the
+/// folder that holds them can't be read.
+pub fn unverified(data_root: &Path, checkout: &Path) -> Result<Vec<(String, String)>, String> {
+    let dir = checkout_dir(data_root, checkout);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries.collect::<Result<Vec<_>, _>>(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => Err(e),
+    }
+    .map_err(|e| format!("mirrors can't be listed: {}: {e}", dir.display()))?;
+    let known: HashSet<String> = list(data_root, checkout)
+        .into_iter()
+        .filter(|(_, record)| record.source == checkout)
+        .map(|(id, _)| id)
+        .collect();
+    let mut found = vec![];
+    for entry in entries {
+        let path = entry.path();
+        let record = path.extension().is_some_and(|e| e == "json");
+        let Some(id) = path.file_stem().and_then(OsStr::to_str) else {
+            continue;
+        };
+        if known.contains(id) {
+            continue;
+        }
+        if record {
+            let why = format!("its record can't be used, left alone: {}", path.display());
+            found.push((id.to_string(), why));
+        } else if entry.file_type().is_ok_and(|t| t.is_dir())
+            && fs::symlink_metadata(path.with_extension("json")).is_err()
+        {
+            let why = format!("it has no record, left alone: {}", path.display());
+            found.push((id.to_string(), why));
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// The ids that still have a mirror of `checkout`, verified or not.
+pub fn ids(data_root: &Path, checkout: &Path) -> Vec<String> {
+    list(data_root, checkout)
+        .into_iter()
+        .filter(|(_, record)| record.source == checkout)
+        .map(|(id, _)| id)
+        .chain(
+            unverified(data_root, checkout)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(id, _)| id),
+        )
+        .collect()
+}
+
 /// Removes one mirror `list` returned, and its record. A mirror git never registered (a
 /// crash during creation) is just deleted.
 pub fn remove(id: &str, record: &Record) -> Result<String, String> {

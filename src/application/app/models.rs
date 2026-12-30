@@ -109,6 +109,30 @@ impl App {
         );
     }
 
+    /// Ids whose removal an earlier run did not finish: their mirrors are still there, so they
+    /// stay reserved (ADR 0032, decision 3).
+    pub fn reserve(&mut self, ids: impl IntoIterator<Item = String>) {
+        let registry = &self.registry;
+        self.removing
+            .extend(ids.into_iter().filter(|id| registry.get(id).is_none()));
+    }
+
+    /// What `removed.json` must hold before `next` may be written: a crash between the two
+    /// files then leaves a model that starts fresh, never one that gets its grants back.
+    pub(crate) fn removed_with(&self, next: &Registry) -> std::collections::BTreeSet<String> {
+        let mut removed = self.removed.clone();
+        for p in &self.registry.participants {
+            if next.get(&p.id).is_none() {
+                removed.extend(removal_records(p));
+            }
+        }
+        removed
+    }
+
+    pub(crate) fn removed_so_far(&self) -> &std::collections::BTreeSet<String> {
+        &self.removed
+    }
+
     /// Whether nothing recorded for this entry may be restored (ADR 0029): it is exactly what
     /// was removed, it carries a removed token, or it is back under a removed id with no token,
     /// whatever it points to now.
@@ -183,6 +207,17 @@ impl App {
                 p.id
             ));
         }
+        // Its old mirror is still there: a new model under the id would meet it (ADR 0032).
+        if let Some(p) = next
+            .participants
+            .iter()
+            .find(|p| self.registry.get(&p.id).is_none() && self.removing.contains(&p.id))
+        {
+            return Err(format!(
+                "`{id}` is reserved until its old mirror is cleaned: /worktrees clean {id}",
+                id = p.id
+            ));
+        }
         // A removal that can't be recorded would be forgotten by the next run.
         let dropped = self
             .registry
@@ -218,7 +253,7 @@ impl App {
             return vec![];
         };
         let (identity, name) = (p.identity.clone(), p.name.clone());
-        let token = p.instance.as_deref().map(|t| removed_token(id, t));
+        let records = removal_records(p);
         self.grants.retain(|g| g.participant != id);
         self.removed_names.insert(id.to_string(), name.clone());
         let record = record(
@@ -228,8 +263,7 @@ impl App {
             json!({ "removed": id, "identity": identity, "name": name }),
         )
         .durable();
-        self.removed.insert(format!("{id}/{identity}"));
-        self.removed.extend(token);
+        self.removed.extend(records);
         // Never with an unreadable `removed.json`: no removal gets this far then.
         vec![record, Effect::SaveRemoved(self.removed.clone())]
     }
@@ -590,7 +624,9 @@ impl App {
                     return retry(self, why);
                 }
                 if self.removing.contains(&id) {
-                    let why = format!("`{id}` is reserved until its mirror is cleaned");
+                    let why = format!(
+                        "`{id}` is reserved until its mirror is cleaned: /worktrees clean {id}"
+                    );
                     return retry(self, why);
                 }
                 if crate::registry::RESERVED.contains(&id.as_str()) {
@@ -988,6 +1024,13 @@ impl App {
             None => Err("not checked yet".into()),
         }
     }
+}
+
+/// What `removed.json` keeps of a removed entry: its identity and its token.
+fn removal_records(p: &Participant) -> Vec<String> {
+    let mut records = vec![format!("{}/{}", p.id, p.identity)];
+    records.extend(p.instance.as_deref().map(|t| removed_token(&p.id, t)));
+    records
 }
 
 /// The `removed.json` record of a removed token. An identity has no `:` or `/`, and in

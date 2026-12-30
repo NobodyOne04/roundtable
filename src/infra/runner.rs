@@ -120,6 +120,7 @@ pub fn prepare(outside_repo: bool) -> Result<Prepared> {
         outside_repo,
         models_path,
         models_hash: None,
+        models_refused: false,
         checked: HashMap::new(),
     };
     let (registry, checks, load_error) = match runtime.load_registry() {
@@ -132,6 +133,11 @@ pub fn prepare(outside_repo: bool) -> Result<Prepared> {
     match read_removed(&root) {
         Ok(identities) => app.load_removed(identities),
         Err(why) => app.removed_unreadable(why),
+    }
+    // A mirror left without its entry is a removal that did not finish (ADR 0032). With no
+    // readable registry every mirror would look like one.
+    if load_error.is_none() {
+        app.reserve(worktree::ids(&runtime.data_root, &runtime.checkout));
     }
     // The last known plan limits (ADR 0014); a missing or unreadable file just means none.
     if let Ok(bytes) = fs::read(root.join("limits.json"))
@@ -181,7 +187,13 @@ fn not_blank(text: &str) -> Result<(), String> {
 fn read_removed(root: &Path) -> Result<std::collections::BTreeSet<String>, String> {
     match fs::read(root.join("removed.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        // A link to a missing file is not "nothing removed yet".
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                && fs::symlink_metadata(root.join("removed.json")).is_err() =>
+        {
+            Ok(Default::default())
+        }
         Err(err) => Err(err.to_string()),
     }
 }
@@ -375,6 +387,8 @@ pub(crate) struct Runtime {
     /// Fingerprint of the `models.toml` text last applied or written, so own writes and
     /// unrelated changes in the folder are not reloaded.
     models_hash: Option<String>,
+    /// The app refused that text: read again once a mirror cleanup frees an id.
+    models_refused: bool,
     /// Preflight per CLI command, so a reload doesn't rerun it for known commands.
     checked: HashMap<String, Result<String, String>>,
 }
@@ -472,13 +486,17 @@ impl Runtime {
             return None;
         }
         self.models_hash = Some(hash);
+        self.models_refused = false;
         if let Err(why) = not_blank(&text) {
             return Some(Err(why));
         }
         Some(Registry::parse(&text).and_then(|registry| {
             self.track_env_keys(&registry);
             // Before the preflights: a refused file must not run its commands.
-            app.check_reload(&registry)?;
+            if let Err(why) = app.check_reload(&registry) {
+                self.models_refused = true;
+                return Err(why);
+            }
             let checks = self.checks(&registry);
             Ok((registry, checks))
         }))
@@ -544,7 +562,21 @@ impl Runtime {
         app.check_reload(&registry)?;
         // The file a symlink names, not the link: the rename would replace it.
         let path = fs::canonicalize(&self.models_path).map_err(|e| e.to_string())?;
-        transcript::write_atomic(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+        let removed = app.removed_with(&registry);
+        let removes = removed != *app.removed_so_far();
+        if removes {
+            self.save_json("removed.json", &removed)
+                .map_err(|e| format!("removed.json not saved: {e}"))?;
+        }
+        if let Err(err) = transcript::write_atomic(&path, text.as_bytes()) {
+            if removes && let Err(undo) = self.save_json("removed.json", app.removed_so_far()) {
+                return Err(format!(
+                    "{err}; removed.json still lists the model ({undo}), so after a restart it \
+                     starts fresh"
+                ));
+            }
+            return Err(err.to_string());
+        }
         self.models_hash = Some(registry::fingerprint(&text));
         self.track_env_keys(&registry);
         Ok(text)

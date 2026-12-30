@@ -71,6 +71,11 @@ impl Runtime {
                 for id in &ids {
                     self.cleaning.remove(id);
                 }
+                // The file may have been refused for an id freed now: read again after this.
+                if self.models_refused && ids.iter().any(|id| !failed.contains(id)) {
+                    self.models_hash = None;
+                    local.push_back(Event::RegistryFileChanged);
+                }
                 Event::WorktreesDone {
                     ids,
                     failed,
@@ -314,7 +319,11 @@ impl Runtime {
         }
     }
 
-    fn save_json(&self, name: &str, value: &impl serde::Serialize) -> std::io::Result<()> {
+    pub(super) fn save_json(
+        &self,
+        name: &str,
+        value: &impl serde::Serialize,
+    ) -> std::io::Result<()> {
         let path = self.data_root.join(name);
         serde_json::to_vec_pretty(value)
             .map_err(std::io::Error::other)
@@ -599,10 +608,31 @@ impl Runtime {
             .filter(|(who, _)| clean && !busy.contains(who))
             .map(|(who, _)| who.clone())
             .collect();
+        // What can't be checked is not clean: said, and never freed or deleted.
+        let mut failed = vec![];
+        let mut lines = vec![];
+        match worktree::unverified(&self.data_root, &self.checkout) {
+            Ok(unverified) => {
+                for (who, why) in unverified {
+                    if id.as_ref().is_none_or(|id| *id == who) {
+                        lines.push(format!("{who}: {why}"));
+                        failed.push(who);
+                    }
+                }
+            }
+            Err(why) => {
+                lines.push(why);
+                failed.extend(id.clone());
+            }
+        }
+        if clean {
+            ids.extend(failed.iter().cloned());
+        }
         // A named id with no mirror is clean already: reported, so the app frees it.
         if clean
             && let Some(id) = &id
             && found.is_empty()
+            && failed.is_empty()
             && !self.cleaning.contains(id)
         {
             ids.push(id.clone());
@@ -614,8 +644,6 @@ impl Runtime {
         let removing = clean.then(|| self.syncs.clone());
         // Sizes and removals walk whole trees: off the loop.
         tokio::task::spawn_blocking(move || {
-            let mut lines = vec![];
-            let mut failed = vec![];
             for (who, record) in &found {
                 if busy.contains(who) {
                     lines.push(format!("{who}: kept, its turn or a removal is running"));
