@@ -616,16 +616,23 @@ fn other_models_env_keys_are_removed_but_a_clis_own_login_stays() {
 }
 
 #[test]
-fn every_tested_version_has_a_turn_fixture_and_is_in_the_readme() {
+fn every_tested_version_has_both_turn_fixtures_and_is_in_the_readme() {
     let readme = include_str!("../../../README.md");
     for kind in Kind::ALL {
         for version in kind.tested_versions() {
-            let fixture = format!(
-                "{}/tests/fixtures/{}-{version}-turn1.jsonl",
-                env!("CARGO_MANIFEST_DIR"),
-                kind.id()
-            );
-            assert!(std::path::Path::new(&fixture).exists(), "{fixture}");
+            // Its resumed turn was never recorded; every newer version needs both.
+            let turns: &[u8] = match *version {
+                "0.171.0" => &[1],
+                _ => &[1, 2],
+            };
+            for turn in turns {
+                let fixture = format!(
+                    "{}/tests/fixtures/{}-{version}-turn{turn}.jsonl",
+                    env!("CARGO_MANIFEST_DIR"),
+                    kind.id()
+                );
+                assert!(std::path::Path::new(&fixture).exists(), "{fixture}");
+            }
             assert!(readme.contains(version), "README lacks {version}");
         }
     }

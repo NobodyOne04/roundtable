@@ -163,6 +163,11 @@ impl App {
         for p in &self.registry.participants {
             let state = match (p.enabled, self.availability(p), self.checks.get(&p.id)) {
                 (false, ..) => "disabled".to_string(),
+                // The CLI was found though its model failed: its version may be why (ADR 0004).
+                (true, Err(why), Some(Ok(version))) => match p.adapter {
+                    Adapter::Cli(kind) => format!("unavailable: {why}; {}", kind.found(version)),
+                    Adapter::OpenAi => format!("unavailable: {why}"),
+                },
                 (true, Err(why), _) => format!("unavailable: {why}"),
                 (true, Ok(()), Some(Ok(version))) => match p.adapter {
                     Adapter::Cli(kind) => kind.found(version),

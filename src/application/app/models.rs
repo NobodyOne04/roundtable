@@ -619,9 +619,13 @@ impl App {
             AddStep::CliName => {
                 let name = answer.trim();
                 if !name.is_empty() {
-                    let taken = self.registry.participants.iter().any(|p| {
-                        p.id.eq_ignore_ascii_case(name) || p.name.eq_ignore_ascii_case(name)
-                    });
+                    // As the registry compares them, so the write can't refuse it later.
+                    let fold = crate::domain::registry::fold;
+                    let taken = self
+                        .registry
+                        .participants
+                        .iter()
+                        .any(|p| [&p.id, &p.name].iter().any(|n| fold(n) == fold(name)));
                     if taken {
                         return retry(self, format!("`{name}` is in use"));
                     }
