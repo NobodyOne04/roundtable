@@ -9,9 +9,14 @@ pub(super) type Refused = Vec<(String, String)>;
 impl Runtime {
     /// What the app sees of `event`, or `None` when the loop handled it alone. Every
     /// participant's output, any model or CLI, is cleaned of every known key here.
-    pub(super) fn inbound(&mut self, event: Event, local: &mut VecDeque<Event>) -> Option<Event> {
+    pub(super) fn inbound(
+        &mut self,
+        event: Event,
+        app: &App,
+        local: &mut VecDeque<Event>,
+    ) -> Option<Event> {
         let event = match event {
-            Event::RegistryFileChanged => Event::Registry(self.reload_registry()?),
+            Event::RegistryFileChanged => Event::Registry(self.reload_registry(app)?),
             Event::AskIncoming { request, reply } => {
                 // Only a live turn's own token may ask, as itself.
                 if self.ask_tokens.get(&request.token) != Some(&request.caller) {
@@ -254,13 +259,20 @@ impl Runtime {
                     )));
                 }
             }
-            Effect::Resume(which) => local.push_back(self.resume(which.as_deref())),
+            Effect::Resume(which) => {
+                let event = self.resume(which.as_deref());
+                // The app restores none then; a later turn in another folder mustn't find one.
+                if app.removed_is_unreadable() && matches!(event, Event::Resumed { .. }) {
+                    self.sessions.clear();
+                }
+                local.push_back(event);
+            }
             Effect::TestModel { id, target } => self.test_model(id, target, tx),
             Effect::ConfirmQuiet(marker) => {
                 let result = self.confirm_quiet(&marker, local);
                 local.push_back(result);
             }
-            Effect::EditRegistry(edit) => match self.edit_registry(&edit) {
+            Effect::EditRegistry(edit) => match self.edit_registry(app, &edit) {
                 // The file may carry hand edits the app hasn't applied yet (say, a
                 // revoked writer): apply the whole written file, not just the command.
                 Ok(text) => {

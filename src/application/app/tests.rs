@@ -943,7 +943,8 @@ fn a_participant_that_leaves_and_returns_starts_fresh() {
         .replace("codex = []", "gone = []")
         .replace("claude = [\"codex\"]", "claude = [\"gone\"]");
     reload(&mut app, &without);
-    reload(&mut app, DEFAULT_FILE);
+    let effects = reload(&mut app, DEFAULT_FILE);
+    write_tokens(&mut app, DEFAULT_FILE.into(), &effects);
     let effects = type_line(&mut app, "@codex back");
     assert!(
         effects
@@ -1488,6 +1489,19 @@ fn an_archived_thread_starts_no_compaction() {
 }
 
 #[test]
+fn nothing_is_compacted_while_the_denylist_is_unreadable() {
+    let mut a = App::default();
+    reload(&mut a, &format!("{DEFAULT_FILE}{LLAMA}"));
+    a.removed_unreadable("expected value".into());
+    exchange(&mut a, "hi", "hello");
+    for line in ["/compact llama", "/compact"] {
+        let effects = type_line(&mut a, line);
+        assert!(effects.is_empty(), "{line}: {effects:?}");
+        assert!(last_text(&a).contains("removed.json can't be read"));
+    }
+}
+
+#[test]
 fn an_archived_thread_asks_no_handoff_question() {
     let (mut a, _) = archived_thread();
     for line in ["/handoff codex", "/handoff codex raw"] {
@@ -1590,7 +1604,8 @@ fn a_replacement_identity_starts_available() {
         assert!(started(&type_line(&mut a, "@codex again")).is_empty());
         a.input.clear();
         for file in &files {
-            reload(&mut a, file);
+            let effects = reload(&mut a, file);
+            write_tokens(&mut a, file.clone(), &effects);
         }
         assert_eq!(started(&type_line(&mut a, "@codex hi")), ["codex"]);
     }
@@ -1615,7 +1630,8 @@ fn a_late_rejection_is_not_the_replacements() {
         type_line(&mut a, "@codex first");
         a.update(agent("codex", PEvent::Failed(REJECTED.into())));
         reload(&mut a, between);
-        reload(&mut a, DEFAULT_FILE);
+        let effects = reload(&mut a, DEFAULT_FILE);
+        write_tokens(&mut a, DEFAULT_FILE.into(), &effects);
         assert!(started(&type_line(&mut a, "@codex second")).is_empty());
         let effects = a.update(agent("codex", PEvent::Done(Outcome::Failed)));
         assert_eq!(started(&effects), ["codex"], "{between}");
@@ -3549,7 +3565,7 @@ fn speakers_show_their_names_and_removed_ones_say_so() {
     remove(&mut app, "llama");
     assert_eq!(
         app.display_who("llama → claude"),
-        "llama (removed) → claude"
+        "llama3.3 (removed) → claude"
     );
 }
 
@@ -3645,7 +3661,7 @@ fn a_denylisted_identity_gets_no_grants_in_any_thread() {
 fn a_removal_asks_for_the_denylist_to_be_saved() {
     let mut app = App::default();
     reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
-    let identity = app.registry.get("llama").unwrap().identity.clone();
+    let identity = format!("llama/{}", app.registry.get("llama").unwrap().identity);
     let effects = remove(&mut app, "llama");
     assert!(
         effects.contains(&Effect::SaveRemoved(std::collections::BTreeSet::from([
@@ -5184,6 +5200,530 @@ fn an_unreadable_denylist_restores_no_grants_and_refuses_removal() {
     assert!(a.registry.get("llama").is_some());
 }
 
+/// What the loop does for `retoken`'s edits: the written text, reloaded.
+fn write_tokens(app: &mut App, mut text: String, effects: &[Effect]) -> String {
+    for effect in effects {
+        if let Effect::EditRegistry(FileEdit::Tokens(tokens)) = effect {
+            text = crate::registry::set_instances(&text, tokens).unwrap();
+        }
+    }
+    reload(app, &text);
+    text
+}
+
+/// `/model add` of a free model named `llama`, up to the edit it asks for, applied to `text`.
+fn add_llama(app: &mut App, text: &str) -> String {
+    type_line(app, "/model add");
+    type_line(app, "other");
+    type_line(app, "https://example.org/v1");
+    let effects = type_line(app, "n");
+    listed(app, &effects, Ok(vec![("model-x", Some(8_000))]));
+    type_line(app, "1");
+    let new = added(&type_line(app, "llama"));
+    crate::registry::add_model(text, &new).unwrap()
+}
+
+/// A grant line, and the sessions of claude and codex, as `app` would have saved them.
+fn past_grant(app: &App, id: &str) -> transcript::EventLine {
+    transcript::EventLine {
+        seq: 10,
+        ts: 0,
+        turn: None,
+        parent: None,
+        from: transcript::Party {
+            id: id.into(),
+            identity: Some(app.registry.get(id).unwrap().identity.clone()),
+        },
+        to: vec![],
+        kind: transcript::Kind::Approval,
+        payload: json!({"grant": {"tool": "Bash", "rule": "make:*"}}),
+        tokens_in: None,
+        tokens_out: None,
+    }
+}
+
+fn past_session(app: &App, id: &str) -> BTreeMap<String, String> {
+    let identity = &app.registry.get(id).unwrap().identity;
+    BTreeMap::from([(format!("{id}/{identity}"), "old-session".to_string())])
+}
+
+#[test]
+fn recreated_writer_requires_fresh_grant() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    type_line(&mut a, "go");
+    a.update(agent("claude", bash("R1", "make", Some("make:*"))));
+    a.update(key(KeyCode::Char('a'), KeyModifiers::CONTROL));
+    a.update(key(KeyCode::Char('a'), KeyModifiers::NONE));
+    a.update(agent("claude", PEvent::Done(Outcome::Complete)));
+    reload(
+        &mut a,
+        "[[model]]\nid=\"codex\"\nkind=\"cli\"\ncmd=\"codex\"\n",
+    );
+    let effects = reload(&mut a, DEFAULT_FILE);
+    write_tokens(&mut a, DEFAULT_FILE.into(), &effects);
+    type_line(&mut a, "again");
+    let effects = a.update(agent("claude", bash("R2", "make all", None)));
+    assert_eq!(answers(&effects), vec![], "recreated writer must be asked");
+}
+
+#[test]
+fn a_legacy_entry_back_by_hand_gets_a_token_and_nothing_old() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    let grant = past_grant(&a, "claude");
+    let sessions = past_session(&a, "claude");
+    let old = a.registry.get("claude").unwrap().identity.clone();
+    reload(
+        &mut a,
+        "[[model]]\nid=\"codex\"\nkind=\"cli\"\ncmd=\"codex\"\n",
+    );
+    let effects = reload(&mut a, DEFAULT_FILE);
+    assert!(
+        matches!(&effects.iter().filter(|e| matches!(e, Effect::EditRegistry(_))).collect::<Vec<_>>()[..],
+            [Effect::EditRegistry(FileEdit::Tokens(t))] if t.len() == 1 && t[0].id == "claude"),
+        "only the returning entry: {effects:?}"
+    );
+    // Before the token is written, and if it never is: still nothing of the old one.
+    a.resume("past".into(), std::slice::from_ref(&grant), &sessions, None);
+    assert!(a.grants.is_empty());
+    assert_eq!(a.seat_mut("claude").unwrap().session, None);
+    let removed = a.removed.clone();
+
+    let text = write_tokens(&mut a, DEFAULT_FILE.into(), &effects);
+    assert_ne!(a.registry.get("claude").unwrap().identity, old);
+    assert!(
+        text.contains("# roundtable model registry"),
+        "comments kept"
+    );
+
+    // A restart: the denylist and the written file.
+    let mut b = App::default();
+    b.load_removed(removed);
+    reload(&mut b, &text);
+    assert!(b.update(Event::Started).is_empty(), "tokened once");
+    b.resume("past".into(), &[grant], &sessions, None);
+    assert!(b.grants.is_empty());
+    assert_eq!(b.seat_mut("claude").unwrap().session, None);
+}
+
+#[test]
+fn an_entry_added_back_while_not_running_is_tokened_at_start() {
+    let mut a = App::default();
+    a.load_removed(
+        [format!(
+            "claude/{}",
+            a.registry.get("claude").unwrap().identity
+        )]
+        .into(),
+    );
+    let effects = a.update(Event::Started);
+    assert!(
+        matches!(&effects[..], [Effect::EditRegistry(FileEdit::Tokens(t))] if t[0].id == "claude"),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn an_untouched_legacy_entry_keeps_everything_across_reloads() {
+    let mut a = App::default();
+    // `twin` has codex's config, so also its identity.
+    let twin = "\n[[model]]\nid=\"twin\"\nkind=\"cli\"\ncmd=\"codex\"\n";
+    let text = format!("{DEFAULT_FILE}{LLAMA}{twin}");
+    reload(&mut a, &text);
+    let identity = a.registry.get("codex").unwrap().identity.clone();
+    let grant = past_grant(&a, "codex");
+    let sessions = past_session(&a, "codex");
+    let history = past_thread(&a);
+    let without_twin = format!("{DEFAULT_FILE}{LLAMA}");
+    let effects = reload(&mut a, &without_twin);
+    assert!(
+        effects
+            .iter()
+            .all(|e| !matches!(e, Effect::EditRegistry(_)))
+    );
+    // The twin's tombstone is in the thread too.
+    let mut tombstone = grant.clone();
+    tombstone.seq = 11;
+    tombstone.kind = transcript::Kind::Settle;
+    tombstone.payload = json!({"removed": "twin", "identity": identity});
+    let mut events = history;
+    events.extend([grant, tombstone]);
+    a.resume("past".into(), &events, &sessions, None);
+    assert_eq!(a.registry.get("codex").unwrap().identity, identity);
+    assert_eq!(a.grants.len(), 1);
+    assert_eq!(
+        a.seat_mut("codex").unwrap().session.as_deref(),
+        Some("old-session")
+    );
+    assert!(!chats(&type_line(&mut a, "@llama hello"))[0].1.is_empty());
+}
+
+#[test]
+fn readding_http_model() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    let identity = |text: &str| {
+        let registry = Registry::parse(text).unwrap();
+        registry.get("llama").unwrap().identity.clone()
+    };
+    let first = add_llama(&mut a, DEFAULT_FILE);
+    let second = add_llama(&mut a, DEFAULT_FILE);
+    assert_ne!(identity(&first), identity(&second));
+}
+
+#[test]
+fn recreated_chat_starts_empty_on_resume() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    let old = add_llama(&mut a, DEFAULT_FILE);
+    reload(&mut a, &old);
+    let mut history = past_thread(&a);
+    // A checkpoint of the old entry is not restored either.
+    let mut checkpoint = history[0].clone();
+    checkpoint.seq = 6;
+    checkpoint.kind = transcript::Kind::Status;
+    checkpoint.payload = json!({"subkind": "compact", "summary": "old summary",
+        "upto": {"seq": 0}, "text": "compacted"});
+    history.push(checkpoint);
+    remove(&mut a, "llama");
+    let gone = crate::registry::remove_model(&old, "llama").unwrap();
+    reload(&mut a, &gone);
+    a.update(Event::WorktreesDone {
+        ids: vec!["llama".into()],
+        failed: vec![],
+        report: String::new(),
+    });
+    let new = add_llama(&mut a, &gone);
+    reload(&mut a, &new);
+    a.resume("past".into(), &history, &BTreeMap::new(), None);
+    assert!(
+        chats(&type_line(&mut a, "@llama hello"))[0].1.is_empty(),
+        "old history in new outbound chat"
+    );
+    assert!(a.seat_mut("llama").unwrap().compaction.checkpoint.is_none());
+}
+
+#[test]
+fn a_reload_that_strips_or_repeats_a_token_is_not_applied() {
+    let mut a = App::default();
+    let entry = |id: &str, token: &str| {
+        format!("[[model]]\nid=\"{id}\"\nkind=\"cli\"\ncmd=\"claude\"\n{token}")
+    };
+    reload(&mut a, &entry("x", "instance=\"T1\"\n"));
+    let identity = a.registry.get("x").unwrap().identity.clone();
+    reload(&mut a, &entry("x", ""));
+    assert_eq!(a.registry.get("x").unwrap().identity, identity);
+    assert!(
+        last_text(&a).contains("lost its `instance` token"),
+        "{}",
+        last_text(&a)
+    );
+    let twice = entry("x", "instance=\"T1\"\n") + &entry("y", "instance=\"T1\"\n");
+    assert!(Registry::parse(&twice).unwrap_err().contains("used twice"));
+}
+
+#[test]
+fn model_state_reset() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    type_line(&mut a, "@codex go");
+    a.update(agent(
+        "codex",
+        PEvent::Failed("model not found: gpt-x".into()),
+    ));
+    a.update(agent("codex", PEvent::Done(Outcome::Failed)));
+    reload(
+        &mut a,
+        "[[model]]\nid=\"other\"\nkind=\"cli\"\ncmd=\"claude\"",
+    );
+    reload(
+        &mut a,
+        &DEFAULT_FILE.replace(
+            "id = \"codex\"",
+            "id = \"codex\"\ninstance = \"01ARZ3NDEKTSV4RRFFQ69G5FAV\"",
+        ),
+    );
+    assert_eq!(started(&type_line(&mut a, "@codex go")), ["codex"]);
+}
+
+#[test]
+fn an_unreadable_denylist_refuses_a_reload_that_drops_a_model() {
+    let mut a = App::default();
+    reload(&mut a, &format!("{DEFAULT_FILE}{LLAMA}"));
+    a.removed_unreadable("expected value".into());
+    let effects = reload(&mut a, DEFAULT_FILE);
+    assert!(effects.is_empty(), "{effects:?}");
+    assert!(a.registry.get("llama").is_some());
+    assert!(
+        last_text(&a)
+            .ends_with("put the entry back, fix removed.json, restart, then remove the model"),
+        "{}",
+        last_text(&a)
+    );
+    assert!(
+        last_text(&a).contains("drops model `llama`"),
+        "{}",
+        last_text(&a)
+    );
+    // Other edits still apply.
+    reload(
+        &mut a,
+        &format!("{DEFAULT_FILE}{LLAMA}").replacen(
+            "cmd = \"codex\"",
+            "cmd = \"codex\"\nmodel = \"m\"",
+            1,
+        ),
+    );
+    assert_eq!(a.registry.get("codex").unwrap().model.as_deref(), Some("m"));
+}
+
+#[test]
+fn a_repointed_or_removed_model_starts_its_token_count_again() {
+    let repointed = DEFAULT_FILE.replacen("cmd = \"codex\"", "cmd = \"codex\"\nmodel = \"m\"", 1);
+    let gone = "[[model]]\nid=\"claude\"\nkind=\"cli\"\ncmd=\"claude\"\n";
+    for next in [repointed.as_str(), gone] {
+        let mut a = App::default();
+        reload(&mut a, DEFAULT_FILE);
+        a.seat_mut("codex").unwrap().thread_tokens = (5, 2);
+        reload(&mut a, DEFAULT_FILE);
+        assert_eq!(
+            a.seat_mut("codex").unwrap().thread_tokens,
+            (5, 2),
+            "unchanged"
+        );
+        reload(&mut a, next);
+        assert_eq!(a.seat_mut("codex").unwrap().thread_tokens, (0, 0), "{next}");
+    }
+}
+
+/// One finished exchange with `x` and a grant it was given, as `app` would have saved them.
+fn past_exchange_and_grant(app: &App) -> Vec<transcript::EventLine> {
+    let grant = past_grant(app, "x");
+    let x = grant.from.clone();
+    let mut sent = grant.clone();
+    sent.seq = 1;
+    sent.to = vec![x.clone()];
+    sent.kind = transcript::Kind::Delivery;
+    sent.payload = json!({"status": "sent", "text": "q"});
+    let mut reply = grant.clone();
+    reply.seq = 2;
+    reply.kind = transcript::Kind::Msg;
+    reply.payload = json!({"text": "a", "status": "complete"});
+    vec![sent, reply, grant]
+}
+
+/// Grants, `x`'s session and `x`'s history: all there, or all empty.
+fn assert_x_has(app: &mut App, everything: bool, when: &str) {
+    let grants = !app.grants.is_empty();
+    let seat = app.seat_mut("x").unwrap();
+    let state = (grants, seat.session.is_some(), !seat.history.is_empty());
+    assert_eq!(state, (everything, everything, everything), "{when}");
+}
+
+const X: &str = "[[model]]\nid=\"x\"\nkind=\"cli\"\ncmd=\"claude\"\n";
+
+#[test]
+fn a_tokenless_entry_back_with_an_older_config_restores_nothing() {
+    let mut a = App::default();
+    reload(&mut a, X);
+    let history = past_exchange_and_grant(&a);
+    let sessions = past_session(&a, "x");
+    a.resume("past".into(), &history, &sessions, None);
+    assert_x_has(&mut a, true, "before");
+    // Repointed, removed, then added back as it was, and the token is never written.
+    reload(&mut a, &format!("{X}model=\"other\"\n"));
+    reload(&mut a, "");
+    reload(&mut a, X);
+    assert_x_has(&mut a, false, "live, before the token");
+    a.resume("past".into(), &history, &sessions, None);
+    assert_x_has(&mut a, false, "resumed, before the token");
+}
+
+#[test]
+fn a_tokened_entry_under_a_removed_id_keeps_its_own() {
+    let mut a = App::default();
+    reload(&mut a, X);
+    reload(&mut a, "");
+    reload(&mut a, &format!("{X}instance=\"T2\"\n"));
+    let history = past_exchange_and_grant(&a);
+    let sessions = past_session(&a, "x");
+    a.resume("past".into(), &history, &sessions, None);
+    assert_x_has(&mut a, true, "its own thread");
+    // The very entry that was removed, token and all, is still the removed one.
+    reload(&mut a, "");
+    reload(&mut a, &format!("{X}instance=\"T2\"\n"));
+    a.resume("past".into(), &history, &sessions, None);
+    assert_x_has(&mut a, false, "removed identity");
+}
+
+#[test]
+fn a_removed_token_pasted_back_with_an_older_config_restores_nothing() {
+    let entry = format!("{X}instance=\"T1\"\n");
+    let mut a = App::default();
+    reload(&mut a, &entry);
+    let history = past_exchange_and_grant(&a);
+    let sessions = past_session(&a, "x");
+    reload(&mut a, &format!("{entry}model=\"other\"\n"));
+    reload(&mut a, "");
+    let removed = a.removed.clone();
+    reload(&mut a, &entry);
+    a.resume("past".into(), &history, &sessions, None);
+    assert_x_has(&mut a, false, "same run");
+    // The next run knows it from `removed.json` alone.
+    let mut b = App::default();
+    b.load_removed(removed);
+    reload(&mut b, &entry);
+    b.resume("past".into(), &history, &sessions, None);
+    assert_x_has(&mut b, false, "after a restart");
+}
+
+#[test]
+fn a_tombstone_drops_every_earlier_grant_of_its_id() {
+    let mut a = App::default();
+    reload(&mut a, X);
+    let mut history = past_exchange_and_grant(&a);
+    let mut tombstone = history[0].clone();
+    tombstone.seq = 11;
+    tombstone.kind = transcript::Kind::Settle;
+    tombstone.payload = json!({"removed": "x", "identity": "a-later-config"});
+    history.push(tombstone);
+    a.resume("past".into(), &history, &BTreeMap::new(), None);
+    assert!(a.grants.is_empty());
+}
+
+#[test]
+fn older_forms_of_removed_json_are_still_honoured() {
+    let mut a = App::default();
+    reload(&mut a, X);
+    let history = past_exchange_and_grant(&a);
+    let sessions = past_session(&a, "x");
+    let identity = a.registry.get("x").unwrap().identity.clone();
+    // A plain identity denies grants; `id/identity` retires the entry.
+    for (record, rest) in [(identity.clone(), true), (format!("x/{identity}"), false)] {
+        let saved = serde_json::to_string(&[record]).unwrap();
+        a.load_removed(serde_json::from_str(&saved).unwrap());
+        a.resume("past".into(), &history, &sessions, None);
+        assert!(a.grants.is_empty(), "{saved}");
+        let seat = a.seat_mut("x").unwrap();
+        assert_eq!(
+            (seat.session.is_some(), !seat.history.is_empty()),
+            (rest, rest),
+            "{saved}"
+        );
+    }
+}
+
+#[test]
+fn a_retired_token_pasted_back_is_replaced_and_keeps_what_follows() {
+    let entry = format!("{X}instance=\"T1\"\n");
+    let mut a = App::default();
+    reload(&mut a, &entry);
+    let old = a.registry.get("x").unwrap().identity.clone();
+    reload(&mut a, "# gone\n");
+    let effects = reload(&mut a, &entry);
+    let text = write_tokens(&mut a, entry, &effects);
+    let p = a.registry.get("x").unwrap().clone();
+    assert_ne!(p.instance.as_deref(), Some("T1"), "{}", last_text(&a));
+    assert_ne!(p.identity, old);
+    assert!(a.retoken().is_empty(), "no loop");
+    // What the fresh entry does from now on survives a restart and `/resume`.
+    let history = past_exchange_and_grant(&a);
+    let sessions = past_session(&a, "x");
+    let mut b = App::default();
+    b.load_removed(a.removed.clone());
+    reload(&mut b, &text);
+    assert!(b.update(Event::Started).is_empty());
+    b.resume("past".into(), &history, &sessions, None);
+    assert_x_has(&mut b, true, "after the new token");
+}
+
+#[test]
+fn a_reload_that_swaps_a_token_is_not_applied() {
+    let mut a = App::default();
+    reload(&mut a, &format!("{X}instance=\"T1\"\n"));
+    reload(&mut a, &format!("{X}instance=\"T2\"\n"));
+    assert_eq!(a.registry.get("x").unwrap().instance.as_deref(), Some("T1"));
+    assert!(
+        last_text(&a).contains("in place of its `instance` token"),
+        "{}",
+        last_text(&a)
+    );
+}
+
+#[test]
+fn two_returning_models_are_tokened_in_one_edit() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    reload(&mut a, "# gone\n");
+    let effects = reload(&mut a, DEFAULT_FILE);
+    let edits: Vec<_> = effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::EditRegistry(FileEdit::Tokens(t)) => Some(t.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(edits, [2]);
+}
+
+#[test]
+fn a_model_added_back_shows_none_of_the_old_token_counts() {
+    let mut a = App::default();
+    reload(&mut a, DEFAULT_FILE);
+    type_line(&mut a, "@codex go");
+    let mut old = past_grant(&a, "codex");
+    old.kind = transcript::Kind::Msg;
+    old.payload = json!({"text": "a", "status": "complete"});
+    (old.tokens_in, old.tokens_out) = (Some(5), Some(2));
+    reload(
+        &mut a,
+        "[[model]]\nid=\"other\"\nkind=\"cli\"\ncmd=\"claude\"\n",
+    );
+    let effects = reload(&mut a, DEFAULT_FILE);
+    write_tokens(&mut a, DEFAULT_FILE.into(), &effects);
+    // The removed model's turn ends late.
+    a.update(agent("codex", usage(7, 3)));
+    a.update(agent("codex", PEvent::Done(Outcome::Complete)));
+    assert_eq!(a.seat_mut("codex").unwrap().thread_tokens, (0, 0), "late");
+    a.resume("past".into(), &[old], &BTreeMap::new(), None);
+    assert_eq!(
+        a.seat_mut("codex").unwrap().thread_tokens,
+        (0, 0),
+        "resumed"
+    );
+}
+
+#[test]
+fn a_retired_entry_takes_no_turns_until_its_token_is_applied() {
+    let mut a = App::default();
+    reload(&mut a, X);
+    reload(&mut a, "# gone\n");
+    let effects = reload(&mut a, X);
+    // The write failed, so the token was never applied.
+    assert!(started(&type_line(&mut a, "@x go")).is_empty());
+    assert!(
+        last_text(&a).contains("new `instance` token could not be written"),
+        "{}",
+        last_text(&a)
+    );
+    assert!(a.everyone().is_empty());
+    write_tokens(&mut a, X.into(), &effects);
+    assert_eq!(started(&type_line(&mut a, "@x go")), ["x"]);
+}
+
+#[test]
+fn an_unreadable_denylist_restores_no_history_or_session_but_shows_the_chat() {
+    let mut a = App::default();
+    reload(&mut a, X);
+    let history = past_exchange_and_grant(&a);
+    let sessions = past_session(&a, "x");
+    a.removed_unreadable("expected value".into());
+    a.resume("past".into(), &history, &sessions, None);
+    assert_x_has(&mut a, false, "unknown what was removed");
+    assert!(a.lines.iter().any(|l| l.who.trim() == "x" && l.text == "a"));
+}
+
 fn usage(input: u64, output: u64) -> PEvent {
     PEvent::Usage {
         input,
@@ -5223,8 +5763,8 @@ fn a_turns_usage_belongs_to_the_model_that_ran_it() {
     assert_eq!((reply.tokens_in, reply.tokens_out), (Some(7), Some(3)));
     assert_eq!(
         app.seat_mut("claude").unwrap().thread_tokens,
-        (5, 2),
-        "the replacement isn't credited"
+        (0, 0),
+        "the replacement starts from zero"
     );
 }
 

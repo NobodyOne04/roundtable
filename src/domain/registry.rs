@@ -520,6 +520,8 @@ pub struct NewModel {
     pub model: String,
     pub key: Option<String>,
     pub context_window: Option<u64>,
+    /// The identity token (ADR 0029), a fresh ULID.
+    pub instance: String,
 }
 
 /// Appends `new` as a `[[model]]` entry, keeping comments and layout. The caller validates
@@ -544,6 +546,7 @@ pub fn add_model(text: &str, new: &NewModel) -> Result<String, String> {
     if let Some(window) = new.context_window {
         table["context_window"] = toml_edit::value(i64::try_from(window).unwrap_or(i64::MAX));
     }
+    table["instance"] = toml_edit::value(new.instance.as_str());
     table["enabled"] = toml_edit::value(true);
     models.push(table);
     Ok(doc.to_string())
@@ -591,6 +594,42 @@ pub fn set_enabled(text: &str, id: &str, enabled: bool) -> Result<String, String
         .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(id))
         .ok_or_else(|| format!("no model `{id}` in the file"))?;
     table["enabled"] = toml_edit::value(enabled);
+    Ok(doc.to_string())
+}
+
+/// A token for entry `id`, whose token is `replaces` (none, or a retired one).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewToken {
+    pub id: String,
+    pub replaces: Option<String>,
+    pub instance: String,
+}
+
+/// Writes each token into its entry (ADR 0029), keeping comments. An entry that is gone, or
+/// no longer has the token to be replaced, is left alone.
+pub fn set_instances(text: &str, tokens: &[NewToken]) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    let models = doc
+        .get_mut("model")
+        .and_then(|m| m.as_array_of_tables_mut())
+        .ok_or(
+            "`model` is not a list of [[model]] tables: write each entry as its own [[model]]",
+        )?;
+    for table in models.iter_mut() {
+        let id = table.get("id").and_then(|v| v.as_str());
+        let has = table.get("instance").and_then(|v| v.as_str());
+        if let Some(token) = tokens
+            .iter()
+            .find(|t| Some(t.id.as_str()) == id && t.replaces.as_deref() == has)
+        {
+            let mut value = toml_edit::Value::from(token.instance.as_str());
+            // A comment on the line stays with it.
+            if let Some(old) = table.get("instance").and_then(|v| v.as_value()) {
+                *value.decor_mut() = old.decor().clone();
+            }
+            table["instance"] = toml_edit::Item::Value(value);
+        }
+    }
     Ok(doc.to_string())
 }
 
@@ -694,7 +733,12 @@ pub fn remove_model(text: &str, id: &str) -> Result<String, String> {
         .position(|t| t.get("id").and_then(|v| v.as_str()) == Some(id))
         .ok_or_else(|| format!("no model `{id}` in models.toml"))?;
     models.remove(index);
-    Ok(doc.to_string())
+    let text = doc.to_string();
+    // A blank file is not applied (ADR 0029), and `/model add` could not write into it again.
+    if text.trim().is_empty() {
+        return Ok("# No models: add one with /model add\n".into());
+    }
+    Ok(text)
 }
 
 pub fn set_default(text: &str, id: &str) -> Result<String, String> {
@@ -785,6 +829,18 @@ mod tests {
         )
         .unwrap_err();
         assert!(twice.contains("instance token used twice"), "{twice}");
+    }
+
+    #[test]
+    fn replacing_a_token_keeps_the_comment_on_its_line() {
+        let text = "[[model]]\nid = \"x\"\ninstance = \"T1\" # mine\n";
+        let token = NewToken {
+            id: "x".into(),
+            replaces: Some("T1".into()),
+            instance: "T2".into(),
+        };
+        let out = set_instances(text, &[token]).unwrap();
+        assert!(out.contains("instance = \"T2\" # mine"), "{out}");
     }
 
     #[test]
@@ -1048,6 +1104,7 @@ mod tests {
             model: "llama3:8b".into(),
             key: None,
             context_window: Some(8192),
+            instance: "T1".into(),
         };
         let text = add_model(DEFAULT_FILE, &new).unwrap();
         assert!(

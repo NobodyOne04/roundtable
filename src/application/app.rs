@@ -12,7 +12,7 @@ use crate::domain::grants::ApprovalRequest;
 use crate::domain::grants::rule_covers;
 use crate::domain::transcript::{self, NewEvent, Party};
 use crate::domain::turn::{Outcome, PEvent, TaskKey, model_failure_reason};
-use crate::registry::{Adapter, Participant, Registry};
+use crate::registry::{Adapter, NewToken, Participant, Registry};
 
 /// Preflight result per participant id: the CLI version, or why it can't take turns.
 pub type Checks = BTreeMap<String, Result<String, String>>;
@@ -83,6 +83,8 @@ pub enum Event {
     },
     /// `/model add` wrote `id` to `models.toml` (the registry was applied just before).
     ModelAdded(String),
+    /// Once, when the loop starts: what the file read at start still needs written.
+    Started,
     /// `/model remove`'s edit is written: only now the removal takes effect (ADR 0032).
     ModelRemoved(String),
     /// A `/compact` of `id` ended (ADR 0021): the summary, or why it failed. `upto` is the
@@ -208,6 +210,8 @@ pub enum FileEdit {
         from: String,
         targets: Vec<String>,
     },
+    /// Writes fresh `instance` tokens (ADR 0029), all in one edit.
+    Tokens(Vec<NewToken>),
     /// `/model add` (ADR 0022): validated with the whole file before it is written.
     Add(crate::registry::NewModel),
 }
@@ -1062,7 +1066,8 @@ impl App {
                 kind,
                 request,
             } => self.asked(ask, caller, to, prompt, kind, request),
-            Event::Registry(Ok((registry, checks))) => self.apply_registry(registry, checks, true),
+            Event::Registry(Ok((registry, checks))) => self.reload(registry, checks),
+            Event::Started => self.retoken(),
             Event::Registry(Err(why)) => {
                 self.push(
                     "roundtable",
