@@ -34,6 +34,7 @@
 - The per-message turn limit (`max_turns`, `/turns`) and the turn count in the status line (ADR 0042): a team dialogue runs until it concludes; an old `max_turns = 0` still keeps talk off until `/talk on`. The token budget went in ADR 0040
 
 ### Fixed
+- Linux keychain: zbus 6.11.1 for RUSTSEC-2026-0740 (one message could cut a program off from D-Bus or use up its memory)
 - Linux keychain: zbus 6.9.0 for RUSTSEC-2026-0724 (a message with an unknown header field could cut a program off from D-Bus)
 - A cancelled, repointed or replaced turn can no longer be approved, by you or by a thread rule: its waiting cards are denied and expire at once (ADR 0018)
 - `/handoff` (ADR 0020): Esc, `x`, quit, or disabling, removing or repointing either model ends it for good, each with one `settle` line; a late or queued turn sends nothing and leaves the default
