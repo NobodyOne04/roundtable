@@ -152,7 +152,7 @@ impl App {
             seat.session = None;
             effects.extend(seat.forget());
             seat.queue.clear();
-            seat.thread_tokens = (0, 0);
+            seat.forget_tokens();
         }
         self.push("roundtable", "new thread".into(), LineKind::Info);
         effects

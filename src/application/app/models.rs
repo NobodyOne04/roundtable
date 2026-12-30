@@ -822,7 +822,11 @@ impl App {
                 seat.model_failed = None;
                 seat.replaced = true;
                 seat.session = None;
-                seat.thread_tokens = (0, 0);
+                let earlier = seat.other_tokens.remove(&p.identity).unwrap_or_default();
+                let left = std::mem::replace(&mut seat.thread_tokens, earlier);
+                if let Some(old) = &before {
+                    seat.other_tokens.insert(old.identity.clone(), left);
+                }
                 effects.extend(seat.forget());
             }
         }
@@ -842,7 +846,7 @@ impl App {
                 seat.model_failed = None;
                 seat.replaced = true;
                 seat.session = None;
-                seat.thread_tokens = (0, 0);
+                seat.forget_tokens();
                 effects.extend(seat.forget());
             }
         }
@@ -877,6 +881,7 @@ impl App {
                     turn_identity: None,
                     turn_model: None,
                     thread_tokens: (0, 0),
+                    other_tokens: BTreeMap::new(),
                     compaction: Compaction::default(),
                 });
             }

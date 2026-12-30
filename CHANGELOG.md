@@ -42,6 +42,7 @@
 - `/handoff` (ADR 0020): Esc, `x`, quit, or disabling, removing or repointing either model ends it for good, each with one `settle` line; a late or queued turn sends nothing and leaves the default
 - `/model remove` is refused while `writer` or `default` names the model, disabled or not; it takes effect only after `models.toml` is written, the id stays reserved until its mirror is cleaned, and an unwritable or unreadable `removed.json` is shown (ADR 0032)
 - A turn's usage is credited to the model and destination that ran it, also after a repoint, on `/resume` and for a late `/compact` result (ADR 0033)
+- Switching a model away and back in one thread shows its earlier token total again in `/context` and the context pane, as `/resume` does (ADR 0033)
 - Outside git, a `.git` here or above that can't be checked keeps edits locked instead of counting as absent (ADR 0044)
 - A note between models is shown and logged as a note, not as an ask, also on `/resume` and in `/log` (ADR 0024, 0035)
 - Linux: a turn cancelled while its key lookup waits behind another one's unlock prompt no longer opens a prompt of its own (ADR 0043)

@@ -792,12 +792,14 @@ impl App {
         }
         let origin = seat.origin;
         let usage = seat.usage;
-        // `/context` counts the current destination's tokens only, as `/resume` does (ADR 0033).
-        if let Some((tokens_in, tokens_out, ..)) = usage
-            && destination == seat.turn_identity
-        {
-            seat.thread_tokens.0 += tokens_in;
-            seat.thread_tokens.1 += tokens_out;
+        // Each destination's tokens are its own, as on `/resume` (ADR 0033).
+        if let Some((tokens_in, tokens_out, ..)) = usage {
+            let by = seat.turn_identity.clone();
+            seat.count(
+                by.as_deref(),
+                destination.as_deref(),
+                (tokens_in, tokens_out),
+            );
         }
         let writable = std::mem::take(&mut seat.writable);
         let link = Link {

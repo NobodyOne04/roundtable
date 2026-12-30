@@ -5769,6 +5769,53 @@ fn a_turns_usage_belongs_to_the_model_that_ran_it() {
 }
 
 #[test]
+fn switching_back_shows_the_earlier_destinations_total_again() {
+    let config = |m: &str| {
+        DEFAULT_FILE.replace(
+            "role = \"lead\"",
+            &format!("role = \"lead\"\nmodel = \"{m}\""),
+        )
+    };
+    let mut app = App::default();
+    let mut events = vec![];
+    for (model, tokens, total) in [
+        ("first", (5, 2), (5, 2)),
+        ("second", (7, 3), (7, 3)),
+        ("first", (1, 1), (6, 3)),
+        ("second", (1, 1), (8, 4)),
+    ] {
+        reload(&mut app, &config(model));
+        type_line(&mut app, "go");
+        app.update(agent("claude", usage(tokens.0, tokens.1)));
+        let effects = app.update(agent("claude", PEvent::Done(Outcome::Complete)));
+        assert_eq!(app.seat_mut("claude").unwrap().thread_tokens, total);
+        let mut line = past_grant(&app, "claude");
+        line.kind = transcript::Kind::Msg;
+        line.payload = records(&effects)[0].payload.clone();
+        (line.tokens_in, line.tokens_out) = (Some(tokens.0), Some(tokens.1));
+        events.push(line);
+    }
+    // A turn that ends after the switch is its own destination's.
+    type_line(&mut app, "go");
+    app.update(agent("claude", usage(10, 10)));
+    reload(&mut app, &config("first"));
+    app.update(agent("claude", PEvent::Done(Outcome::Interrupted)));
+    assert_eq!(app.seat_mut("claude").unwrap().thread_tokens, (6, 3));
+    reload(&mut app, &config("second"));
+    assert_eq!(app.seat_mut("claude").unwrap().thread_tokens, (18, 14));
+
+    // `/resume` counts the same way, and its totals follow a switch too.
+    app.resume("past".into(), &events, &BTreeMap::new(), None);
+    assert_eq!(app.seat_mut("claude").unwrap().thread_tokens, (8, 4));
+    reload(&mut app, &config("first"));
+    assert_eq!(app.seat_mut("claude").unwrap().thread_tokens, (6, 3));
+    // A new thread has no totals, whichever destination.
+    type_line(&mut app, "/clear");
+    reload(&mut app, &config("second"));
+    assert_eq!(app.seat_mut("claude").unwrap().thread_tokens, (0, 0));
+}
+
+#[test]
 fn resume_counts_only_the_current_destinations_tokens() {
     let mut app = App::default();
     reload(&mut app, &format!("{DEFAULT_FILE}{LLAMA}"));
