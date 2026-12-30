@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- `Makefile`: `make help` lists the build, run, test and check commands; `make check` runs what CI does
 - `/model add` adds a Claude or Codex agent from the chat: model, unique name, whether it may ask; each gets its own identity token (ADR 0034)
 - Instance names (`name` in `models.toml`, unique) and model errors that mark an instance unavailable until its model changes (ADR 0027, 0028, 0030)
 - `/model remove <id>` (ADR 0032): removes a model that is not the default, the writer, named in `[talk].allow`, or answering; its grants stay gone on resume (ADR 0029)

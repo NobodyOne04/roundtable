@@ -3,6 +3,7 @@
 Rust TUI console that runs Claude Code, Codex and OpenAI-compatible models in one chat and shows their conversation with each other.
 
 ## Commands
+- `make help` lists them all; `make check` runs what CI's `check` job does (with `cargo test` for nextest)
 - `cargo build`, `cargo run` (needs a real terminal; Ctrl-C twice quits; `--outside-repo` lets Codex run outside git)
 - `cargo nextest run` in CI; `cargo test` locally works the same
 - `cargo clippy --all-targets --locked -- -D warnings`, `cargo fmt --check`, `scripts/check-layers.sh` (ADR 0037 layer rule; CI job `check` runs all four)
