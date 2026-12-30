@@ -745,18 +745,20 @@ impl App {
         }
         for p in &next.participants {
             let targets = |allow: &BTreeMap<String, Vec<String>>| {
-                let mut ids = allow.get(&p.id).cloned().unwrap_or_default();
-                ids.sort();
-                ids.dedup();
-                ids
+                allow.get(&p.id).cloned().map(|mut ids| {
+                    ids.sort();
+                    ids.dedup();
+                    ids
+                })
             };
             let now = targets(&talk.allow);
             if targets(&old.allow) != now {
-                let who = match now.join(", ") {
-                    ids if ids.is_empty() => "no one".into(),
-                    ids => ids,
-                };
-                notes.push(format!("{} may now ask {who}", p.id));
+                // An empty entry still keeps the model from being removed (ADR 0032).
+                notes.push(match now {
+                    None => format!("{} is no longer listed in talk's allow", p.id),
+                    Some(ids) if ids.is_empty() => format!("{} may now ask no one", p.id),
+                    Some(ids) => format!("{} may now ask {}", p.id, ids.join(", ")),
+                });
             }
         }
         if (old.queue_max, old.max_depth) != (talk.queue_max, talk.max_depth) {
@@ -765,13 +767,28 @@ impl App {
                 talk.queue_max, talk.max_depth
             ));
         }
-        if self.registry.default() != next.default() {
-            let default = next.default().unwrap_or("not set");
-            notes.push(format!("default is now {default}"));
-        }
-        if self.registry.writer() != next.writer() {
-            let writer = next.writer().unwrap_or("not set");
-            notes.push(format!("writer is now {writer}"));
+        let live = &self.registry;
+        for (what, old, new) in [
+            (
+                "default",
+                (&live.default, live.default()),
+                (&next.default, next.default()),
+            ),
+            (
+                "writer",
+                (&live.writer, live.writer()),
+                (&next.writer, next.writer()),
+            ),
+        ] {
+            if old != new {
+                // An inactive one is not quoted: it may name no model at all.
+                let value = match new {
+                    (_, Some(id)) => id,
+                    (None, None) => "not set",
+                    (Some(_), None) => "set to a missing or disabled model",
+                };
+                notes.push(format!("{what} is now {value}"));
+            }
         }
         if self.registry.editor != next.editor {
             notes.push("editor changed".into());

@@ -4,6 +4,15 @@ use super::*;
 
 impl App {
     pub(super) fn submit(&mut self) -> Vec<Effect> {
+        // Nothing starts any more: a message would stay `queued` in the transcript for good.
+        if self.quitting {
+            self.push(
+                "roundtable",
+                "roundtable is quitting: nothing more is sent".into(),
+                LineKind::Error,
+            );
+            return vec![];
+        }
         let mut input = std::mem::take(&mut self.input);
         self.scroll = 0;
         // A `/model add` question is open: this line answers it (ADR 0022).
